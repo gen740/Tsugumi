@@ -113,10 +113,15 @@ TEST_F(AgentProjectFixture,
   Configure(model);
   model.Queue(AnthropicTool("inspect", "project_inspect", "{}"));
   model.Queue(AnthropicTool("read-draft", "project_file_read", read_arguments));
+  // The whole-document save is the files family's save action.
   model.Queue(AnthropicTool(
-      "implement", "project_save",
-      json::Encode(json::Members{{"base_rev", json::Get(snapshot, "rev")},
-                                 {"changes", json::Encode(changes)}})));
+      "implement", "tools",
+      json::Encode(json::Members{
+          {"family", Quote("files")},
+          {"action", Quote("save")},
+          {"arguments",
+           json::Encode(json::Members{{"base_rev", json::Get(snapshot, "rev")},
+                                      {"changes", json::Encode(changes)}})}})));
   model.Queue(AnthropicText("Generated Cards."));
   ASSERT_TRUE(Send(conversation, "Generate Cards: implement the Draft Cards.")
                   .Code()

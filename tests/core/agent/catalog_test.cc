@@ -114,13 +114,14 @@ TEST(AgentCatalog, EnumArgumentsNameTheAcceptedValues) {
       "log_range",
       R"({"run_id":"r","card":{"segments":["a"]},"stream":"output"})",
       1));
-  // The tool description names the streams and how to find an invocation.
+  // The schema names the accepted streams, describes them and requires the
+  // invocation a value read needs.
   const Catalog catalog;
-  EXPECT_TRUE(catalog.Find("log_range")
-                  ->spec.input_schema.contains("output (a Card's "
-                                               "stdout and stderr"));
-  EXPECT_TRUE(catalog.Find("run_value_read")
-                  ->spec.input_schema.contains("invocations"));
+  const auto log = catalog.Find("log_range")->spec.input_schema;
+  EXPECT_TRUE(log.contains(R"("enum":["output","journal","build"])")) << log;
+  EXPECT_TRUE(log.contains(R"("stream":{"description":)")) << log;
+  const auto value = json::Object(catalog.Find("run_value_read")->spec.input_schema);
+  EXPECT_TRUE(json::Get(value, "required").contains(R"("invocation")"));
 }
 
 TEST(AgentCatalog, MinimalRecordedReadsSupplyEveryRequiredArgument) {

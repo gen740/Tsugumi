@@ -218,8 +218,10 @@ TEST_F(AgentProjectFixture, AnUnfetchableLockInputIsANixFailureTheModelSees) {
   Configure(model);
   const auto conversation = Conversation("lock-failure");
   // The test evaluator cannot fetch any source, as for a URL that is gone.
-  model.Queue(AnthropicTool("lock", "nix_path_lock_update",
-                            R"({"name":"broken"})"));
+  // The lock update is the sdk family's lock_update action.
+  model.Queue(AnthropicTool(
+      "lock", "tools",
+      R"({"family":"sdk","action":"lock_update","arguments":{"name":"broken"}})"));
   model.Queue(AnthropicText("LOCK_FAILURE_REPORTED"));
   ASSERT_TRUE(Send(conversation, "Update the lock.").Code().empty());
   EXPECT_TRUE(WaitUntilIdle(conversation).contains("LOCK_FAILURE_REPORTED"));
@@ -1611,7 +1613,10 @@ TEST_F(AgentProjectFixture,
       "{\"base_rev\":" + Quote(initial_revision) +
       ",\"changes\":[{\"value_type\":\"SetProject\",\"value\":{\"json\":" +
       Quote(document) + "}}]}";
-  model.Queue(AnthropicTool("model-save", "project_save", arguments));
+  // The whole-document save is the files family's save action.
+  const auto call =
+      R"({"family":"files","action":"save","arguments":)" + arguments + "}";
+  model.Queue(AnthropicTool("model-save", "tools", call));
   model.Queue(AnthropicText("The project was renamed."));
   ASSERT_TRUE(Send(conversation, "Rename the project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
@@ -1627,22 +1632,22 @@ TEST_F(AgentProjectFixture,
     return Call(*external, A::RequestPayload::ToolCallRequest, [&](Builder& b) {
       return A::CreateToolCallRequest(
                  b, b.CreateString(conversation), b.CreateString(project_id),
-                 b.CreateString("project_save"), b.CreateString(input),
+                 b.CreateString("tools"), b.CreateString(input),
                  b.CreateString(call_id))
           .Union();
     });
   };
-  const auto receipt = replay(arguments).View();
+  const auto receipt = replay(call).View();
   EXPECT_FALSE(JsonBool(receipt, "/isError"));
   external.reset();
   human.reset();
   service.Stop();
   StartHost();
-  EXPECT_EQ(replay(arguments).View(), receipt);
+  EXPECT_EQ(replay(call).View(), receipt);
   EXPECT_EQ(JsonString(JsonString(Inspect(conversation).View(), "/text"),
                        "/value/rev"),
             revision);
-  auto changed = arguments;
+  auto changed = call;
   changed.replace(changed.find("RENAMED_BY_MODEL"),
                   std::string("RENAMED_BY_MODEL").size(), "SECOND_MUTATION");
   EXPECT_EQ(replay(changed).Code(), "conflict");
@@ -2340,7 +2345,8 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
       R"({"name":"Helper project","nixPath":[],"canvas":{"cards":[{"id":)" +
       Quote(id) + R"(}],"connections":[]}})";
   model.Queue(AnthropicTool(
-      "save-own", "project_save",
+      "save-own", "tools",
+      R"({"family":"files","action":"save","arguments":)"
       "{\"base_rev\":" + Quote(rev) +
           ",\"changes\":[{\"value_type\":\"SetProject\",\"value\":{\"json\":" +
           Quote(graph) +
@@ -2349,7 +2355,7 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
           Quote(R"({"type":"draft","symbol":"pencil.and.outline"})") +
           ",\"readme\":" + Quote(host::CardReadme(id)) +
           "}},{\"value_type\":\"PutSource\",\"value\":{\"path\":" +
-          Quote(path) + ",\"bytes\":[111,119,110]}}]}"));
+          Quote(path) + ",\"bytes\":[111,119,110]}}]}}"));
   model.Queue(AnthropicTool("read-own", "project_file_read",
                             "{\"path\":" + Quote(path) + "}"));
   model.Queue(AnthropicText("The new Card is readable and writable."));

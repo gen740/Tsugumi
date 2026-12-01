@@ -62,7 +62,9 @@ TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
         EXPECT_FALSE(unique.contains(name));
     } else {
       EXPECT_TRUE(unique.contains("project_edit"));
-      EXPECT_TRUE(unique.contains("project_save"));
+      // The whole-document save is a files action, not a core tool.
+      EXPECT_FALSE(unique.contains("project_save"));
+      EXPECT_EQ(catalog.FamilyTool("files", "save", role), "project_save");
       EXPECT_TRUE(unique.contains("run"));
       EXPECT_EQ(unique.contains("delegate"), can_delegate);
     }
@@ -102,6 +104,10 @@ TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
       json::Object(catalog.Find("project_validate")->spec.input_schema),
       "properties"));
   EXPECT_FALSE(validation.contains("changes"));
+  const auto save = json::Object(json::Get(
+      json::Object(catalog.Find("project_save")->spec.input_schema),
+      "properties"));
+  EXPECT_FALSE(save.contains("from_commit"));
 }
 
 TEST(ModelCatalog, FamilyModesRespectRolesAndRejectUnknownArguments) {

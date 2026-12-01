@@ -382,7 +382,7 @@ def test_tools_instructions_and_demo_catalog(plugin):
     names = [t["name"] for t in tools]
     assert "tsugumi_open" in names
     assert len(names) == len(set(names))
-    assert {"project_inspect", "project_save", "run", "run_record", "demo_read", "agent_decision_list", "agent_conversation_get"} <= set(names)
+    assert {"project_inspect", "project_edit", "run", "run_record", "demo_read", "agent_decision_list", "agent_conversation_get"} <= set(names)
     assert not {"agent_access", "agent_access_resolve", "agent_decision_resolve"} & set(names)
     # The plugin sees the same core tool catalog and Agent operations.
     assert {"tools", "delegate", "demo_list", "project_edit"} <= set(names)

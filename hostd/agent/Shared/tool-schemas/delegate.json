@@ -25,7 +25,7 @@
           "instruction": {
             "type": "string",
             "minLength": 1,
-            "description": "Task, Card ids, requirements and shared decisions; the helper receives no parent conversation."
+            "description": "The task; the helper does not see this conversation."
           },
           "read_cards": {
             "type": "array",
@@ -46,7 +46,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Executable Card paths, including every Card in the run plan; empty means none."
+            "description": "Runnable Card paths, covering the whole run plan; empty means none."
           },
           "depth": {
             "type": "integer",
@@ -56,7 +56,7 @@
           "count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Maximum children over this helper's lifetime."
+            "description": "Maximum helpers it may start."
           }
         }
       }

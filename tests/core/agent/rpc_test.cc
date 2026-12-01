@@ -249,10 +249,7 @@ TEST_F(AgentFixture, UnixAndWebSocketExposeTheSameAgentProtocol) {
     EXPECT_FALSE(unix_tools.contains(name)) << name;
   for (const auto& entry : unix_tools)
     EXPECT_FALSE(entry.first.starts_with("guide_")) << entry.first;
-  ASSERT_TRUE(unix_tools.contains("project_save"));
-  const auto save =
-      J::Object(J::Get(unix_tools.at("project_save"), "inputSchema"));
-  EXPECT_FALSE(J::Object(J::Get(save, "properties")).contains("from_commit"));
+  EXPECT_FALSE(unix_tools.contains("project_save"));
 }
 
 // Inspect the actual provider requests as well as the external RPC catalog.
@@ -314,13 +311,12 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
            [](Builder& b) { return A::CreateToolCatalogRequest(b).Union(); });
   EXPECT_EQ(names(external_catalog.View()), main_tools);
   for (const auto* name :
-       {"project_edit", "project_copy", "project_connect", "project_save"}) {
+       {"project_edit", "project_copy", "project_connect"}) {
     EXPECT_TRUE(main_tools.contains(name)) << name;
     EXPECT_TRUE(helper_tools.contains(name)) << name;
   }
   auto expected_helper_tools = main_tools;
   EXPECT_EQ(expected_helper_tools.erase("delegate"), 1u);
-  EXPECT_EQ(expected_helper_tools.erase("nix_path_lock_update"), 1u);
   EXPECT_EQ(expected_helper_tools.erase("template_list"), 1u);
   // A scoped helper reads its Cards' records, not artifacts by id.
   EXPECT_EQ(expected_helper_tools.erase("artifact_read"), 1u);
@@ -336,7 +332,6 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
                             ? std::set<std::string>{"guide_show"}
                             : std::set<std::string>{});
   }
-  EXPECT_TRUE(main_tools.contains("project_save"));
   for (const auto* name :
        {"delegate", "project_edit", "project_connect", "project_make_subgraph",
         "project_layout", "project_delete_cards", "project_copy", "project_save",

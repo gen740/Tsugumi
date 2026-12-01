@@ -52,12 +52,16 @@ call must emit. Edit the literal in params.nix to change a build-time value; a C
 A Code Card's default.nix receives { params, inputs }, where inputs contains upstream Nix exports by Card id within
 the same project level. A subgraph upstream appears under its own id with the merged exports of the inner Cards wired
 to its outputs; Merge passes on the exports all its inputs share, Collect those of its source, and feedback wires and
-Drafts nothing. Use Nix exports for pinned build inputs, hostPaths for local folders, and Artifacts for files produced
+Drafts nothing.
+
+A Code Card's PATH holds only the programs declared to its SDK builder (for example tools = [ pkgs.bash
+pkgs.coreutils ]); there is no /bin/sh, so a program that runs /bin/sh by path needs that path replaced in its Nix
+build. A Card's process output goes to the run's log (stream output). Use Nix exports for pinned build inputs, hostPaths for local folders, and Artifacts for files produced
 by a run.
 
 ## Nix sources and evaluation
 
-Declare nixPath names and URLs in tsugumi.json, then use nix_path_lock_update for one name or all names. Each
+Declare nixPath names and URLs in tsugumi.json, then update tsugumi.lock with tools family sdk action lock_update for one name or all names. Each
 external has its own declarations and lock.
 
 evaluate_nix evaluates in the saved Card's directory for the local system, with params and inputs in scope. Use
@@ -71,3 +75,30 @@ with inputs and outputs, both lists of {name, card, port}. Use project_edit on f
 a subgraph id, move its _card.json and update the canvas references in one project_edit. The Host moves its
 definition files and child project together. Deleting the Card in Card (tools family canvas action delete_cards) removes its
 child project with it.
+
+## Drafts
+
+A Draft is definitions/<id>/_card.json {"type": "draft", "symbol": "none"} and README.md (front matter with title and
+description, then Markdown with the person's plan), with its {"id"} and connections in tsugumi.json, all in one
+project_edit. A Draft has no ports: every wire end on it is {"card": "<id>"} without a port; the other end's real port
+name carries the meaning. A Draft and the Cards that need it do not run, and project_validate reports it with the code
+"draft".
+
+Implementing a Draft keeps its id: one project_edit sets its definition and sources, rebinds every incoming, outgoing
+and boundary wire end to a real port (ends on remaining Drafts stay without a port). Upstream Cards come first, since
+their outputs are the types downstream Cards read.
+
+## Comments
+
+_comments.json holds {"comments": [{"id", "text", "resolved", "resolution", ...}]}: what the person and the Agent
+write to each other about a Card. A comment with "finding": true records an observation, not a request. A new comment
+needs only "text"; project_edit changes one by its id. The save that does what a comment asks resolves it
+("resolved": true and a one-line "resolution"). Tsugumi fills "author", "edited_by", "state_by" and "cards", and the
+save result lists what it did to the comments. Inside a Card in Card, _comments.json is a source of its external.
+
+## Runs
+
+run {"base_rev": ..., "card": {"segments": ["<trigger id>"]}} runs the workflow from its trigger Card. A run builds
+and runs every Card upstream of what it reaches. Edits saved while a run is active reach the next run; files of a Card
+the run still evaluates are refused (busy) until it ends. log_range stream build holds Nix evaluation and build
+output, output the Card process's stdout and stderr, journal the run's own log.

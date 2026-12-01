@@ -206,8 +206,6 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
           name == "limit_bytes") {
         schema["minimum"] = std::to_string(protocol::kMinLogRangeBytes);
         schema["maximum"] = std::to_string(protocol::kMaxLogRangeBytes);
-        docs += " Accepted range is " + schema.at("minimum") + " to " +
-                schema.at("maximum") + " bytes.";
       }
       docs = ToolDescription(docs);
       if (!docs.empty()) schema["description"] = json::Quote(docs);
@@ -719,30 +717,26 @@ Catalog::Catalog() {
         }
       if (tool.spec.name == "card_id")
         tool.spec.description =
-            "Reserve a permanent Card id from name; returns id. project_path "
-            "selects an external project; omitted means root.";
+            "Reserve a new permanent Card id derived from name; returns id. "
+            "project_path: externals/<id>; omitted means the root.";
       if (tool.spec.name == "project_inspect")
         tool.spec.description =
-            "Returns the project's revision, Cards (type, title, ports with "
-            "their types, params, diagnostics), wires, files, settings, notes "
-            "and last run. detail: true returns the full snapshot (_card.json "
-            "and README.md of each Card, source hashes, resolved ports, "
-            "layout, execution services).";
+            "Read the project's revision, Cards (type, title, typed ports, "
+            "params, diagnostics), wires, files, settings, notes and last run. "
+            "detail: true returns the full snapshot.";
       if (tool.spec.name == "run_record")
         tool.spec.description +=
-            " Recorded values are decoded from their schema as JSON (value).";
+            " Values are decoded to JSON.";
       if (tool.spec.name == "run_value_read" ||
           tool.spec.name == "artifact_read")
         tool.spec.description +=
-            " Agent pages default to 2048 bytes; continue with next_offset.";
+            " Pages default to 2048 bytes.";
       if (tool.spec.name == "log_range")
-        tool.spec.description += " Agent pages default to 2048 bytes.";
+        tool.spec.description += " Pages default to 2048 bytes.";
       if (tool.spec.name == "run_history" ||
           tool.spec.name == "run_invocations" ||
           tool.spec.name == "artifact_list")
-        tool.spec.description +=
-            " Agent pages default to 8; continue with the "
-            "returned cursor or next_offset.";
+        tool.spec.description += " Pages default to 8 rows.";
       if (tool.spec.name == "project_save")
         tool.spec.description +=
             " " + (settings.saveNote() ? settings.saveNote()->str() : "");
@@ -797,12 +791,12 @@ auto Catalog::AllSpecs() const -> std::vector<ToolSpec> {
   for (const auto& tool : tools()) specs.push_back(tool.spec);
   specs.push_back(
       {"demo_list",
-       "List bundled demos with paths, names and one-line descriptions.",
+       "List bundled demos with their paths, names and descriptions.",
        R"({"type":"object","properties":{},"additionalProperties":false})"});
   specs.push_back(
       {"demo_read",
-       "Read a bundled demo or reference file (reference/cards.md, "
-       "reference/project-files.md); path is relative to demos/.",
+       "Read a bundled demo or reference file; path is relative to the "
+       "demos folder (reference/<name>.md for references).",
        R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
   {
     const auto* definition = SharedCatalog().guide()->showTool();
@@ -944,14 +938,10 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
             R"({"type":"object","additionalProperties":true})"}})}});
   const ToolSpec index{
       "tools",
-      "Fetch a family's actions and argument schemas (omit action), "
-      "or call action with arguments; returns that action's result.",
+      "Without action, list a family's actions and their argument schemas; "
+      "with action, call it with arguments and return its result.",
       schema};
-  // Keep narrow edit tools first and whole-document save last.
-  const auto save = std::find_if(
-      result.begin(), result.end(),
-      [](const auto& tool) { return tool.name == "project_save"; });
-  if (!families.empty()) result.insert(save, index);
+  if (!families.empty()) result.push_back(index);
   if (role == ModelRole::Guide)
     for (const auto& tool : all)
       if (tool.name == "guide_show") result.push_back(tool);

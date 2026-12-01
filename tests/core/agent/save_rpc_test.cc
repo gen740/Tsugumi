@@ -404,7 +404,12 @@ TEST_P(ScopedSourceOperation, SourceEditsLeaveLayoutsUntouched) {
   EXPECT_EQ(Read(root / "layout.bin"), FixtureLayout("{}"));
   ModelServer model;
   Configure(model);
-  model.Queue(AnthropicTool("save", tool, args));
+  // The whole-document save is the files family's save action.
+  model.Queue(AnthropicTool(
+      "save", GetParam() ? tool : "tools",
+      GetParam() ? args
+                 : R"({"family":"files","action":"save","arguments":)" + args +
+                       "}"));
   model.Queue(AnthropicText("Saved."));
   const auto delegated = Delegate(
       conversation,

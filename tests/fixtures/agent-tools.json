@@ -1,7 +1,7 @@
 [
   {
     "name": "project_edit",
-    "description": "Apply guarded changes atomically; returns the save result. Structured selectors use field for object members or match for array keys; old_value/new_value use present to distinguish absence from a JSON value. Text replacement expects one match unless expected_matches is given. File put/remove/move use inspected hashes or missing flags. Moving a subgraph’s _card.json within its project also moves the child project. Host path grants reference a name declared in the containing tsugumi.json. Examples: demo_read reference/cards.md.",
+    "description": "Apply guarded edits to project files atomically; returns the save result. A JSON edit's selector steps are field (object member) or match (array element); present false means absent. A text edit expects one match unless expected_matches. Moving a subgraph's _card.json moves its child project.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -170,24 +170,8 @@
     }
   },
   {
-    "name": "nix_path_lock_update",
-    "description": "Update tsugumi.lock for the root project, or an external selected by project_path (externals/<id>). Supply name to update one declaration, or omit it to update all declarations. Each updated declaration is resolved to its URL's current revision, even when the URL is unchanged; with a name, other entries keep their pins; without one, undeclared entries are removed. Each declaration resolves on its own: the ones that resolved are written and each failure is reported with its name. A URL for which Nix reports no revision or immutable URL is not locked.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "project_path": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false
-    }
-  },
-  {
     "name": "project_copy",
-    "description": "Copy files into Card sources without loading bytes into the model, import an attached project into externals (folder + id), or copy a Card and its complete definition closure from an attached project or bundled demo. source: attached (folder + files, folder + id, or folder + card + id), card or scratch (files), demo (demo = language-qualified demo_list path, card = source Card id, id = destination Card id); Card copies and project imports accept project_path, x, y. base_rev is the inspected revision.",
+    "description": "Copy without passing bytes through the model. source attached: folder + files, folder + id (a project into externals) or folder + card + id (a Card); card or scratch: files; demo: demo (a demo_list path) + card + id. Card and project copies take project_path, x, y. Returns paths, sizes and hashes.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -255,7 +239,7 @@
   },
   {
     "name": "project_connect",
-    "description": "Connect Card ports atomically. An output can feed several inputs. Replaces the wire at the destination input, or adds a wire to a Draft. Returns the save result. project_path selects an external project; omitted means root.",
+    "description": "Wire from_card.from_port to to_card.to_port, replacing the destination input's wire; a Draft end has an empty port. Returns the save result. project_path: externals/<id>; omitted means the root.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -290,7 +274,7 @@
   },
   {
     "name": "project_inspect",
-    "description": "Returns the project's revision, Cards (type, title, ports with their types, params, diagnostics), wires, files, settings, notes and last run. detail: true returns the full snapshot (_card.json and README.md of each Card, source hashes, resolved ports, layout, execution services).",
+    "description": "Read the project's revision, Cards (type, title, typed ports, params, diagnostics), wires, files, settings, notes and last run. detail: true returns the full snapshot.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -304,7 +288,7 @@
   },
   {
     "name": "card_id",
-    "description": "Reserve a permanent Card id from name; returns id. project_path selects an external project; omitted means root.",
+    "description": "Reserve a new permanent Card id derived from name; returns id. project_path: externals/<id>; omitted means the root.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -313,7 +297,7 @@
           "description": "Human name; the host derives the identifier stem."
         },
         "project_path": {
-          "description": "Project-relative directory: empty for the root, or externals/<id>/, repeated for nesting. May name a project being created in the same draft.",
+          "description": "\"\" (root) or externals/<id>/, repeated for nesting.",
           "type": "string"
         }
       },
@@ -325,12 +309,11 @@
   },
   {
     "name": "project_file_list",
-    "description": "List project files; depth = 0 (0..8), include_directories = false, limit = 100.",
+    "description": "List project files. depth 0..8 (default 0), include_directories default false, limit default 100.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "at_rev": {
-          "description": "Omitted: the latest revision.",
           "pattern": "^-?[0-9]+$",
           "type": "string"
         },
@@ -347,7 +330,7 @@
           "type": "integer"
         },
         "path": {
-          "description": "Relative to the project; \"\" or \".\" is the project folder.",
+          "description": "Project-relative; \"\" is the project folder.",
           "type": "string"
         }
       },
@@ -359,12 +342,11 @@
   },
   {
     "name": "project_file_read",
-    "description": "Read a file page; offset defaults to 0, limit_bytes to 262144 (max 1 MiB).",
+    "description": "Read a page of a project file. offset default 0; limit_bytes default 262144, max 1 MiB.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "at_rev": {
-          "description": "Omitted: the latest revision.",
           "pattern": "^-?[0-9]+$",
           "type": "string"
         },
@@ -390,7 +372,7 @@
   },
   {
     "name": "project_shell",
-    "description": "Run a command in a staged Card source workspace; successful source edits save atomically. Attached folders are at attached/<SHA-256(path)[0:16]>; scratch/ persists. timeout_ms defaults to 10000 (1..30000). Returns exit status, bounded stdout/stderr and full-output paths.",
+    "description": "Run a command in a staged copy of the project; edits to writable Card sources are saved atomically when it succeeds. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. timeout_ms 1..30000, default 10000. Returns the exit status, bounded stdout and stderr, and paths of the full output.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -409,7 +391,7 @@
   },
   {
     "name": "input_types",
-    "description": "Read resolved incoming sources and full types. output_port selects an upstream output instead.",
+    "description": "Read a Card's incoming wires with their sources and full FlatBuffers schemas, or with output_port, that output's.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -445,7 +427,7 @@
   },
   {
     "name": "evaluate_nix",
-    "description": "Evaluate a Nix expression on the local system in the saved Card's directory with its nixPath, params and inputs. Returns JSON. For Build SDK, evaluate (import ./. { inherit params inputs; }).api with build enabled to return the derivation's output files.",
+    "description": "Evaluate a Nix expression in a saved Card's directory on the local system, with its nixPath, params and inputs in scope; returns JSON.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -454,12 +436,11 @@
           "type": "string"
         },
         "build": {
-          "description": "Realize the derivation returned by the expression. Defaults to false.",
+          "description": "Build the derivation the expression returns and return its files.",
           "type": "boolean"
         },
         "card": {
           "additionalProperties": false,
-          "description": "Card path segments from the root project.",
           "properties": {
             "segments": {
               "type": "array",
@@ -475,7 +456,6 @@
           "type": "object"
         },
         "expression": {
-          "description": "Nix expression relative to this Card's definition directory.",
           "type": "string"
         }
       },
@@ -488,12 +468,11 @@
   },
   {
     "name": "project_validate",
-    "description": "Check the latest revision; targets = [] means everything; mode = executable.",
+    "description": "Check a revision. targets: Cards to check, empty for all; mode defaults to executable.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "at_rev": {
-          "description": "Omitted: the latest revision.",
           "pattern": "^-?[0-9]+$",
           "type": "string"
         },
@@ -529,44 +508,8 @@
     }
   },
   {
-    "name": "run_plan",
-    "description": "Preview the Cards a run reaches; propagate defaults to true.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "at_rev": {
-          "pattern": "^-?[0-9]+$",
-          "type": "string"
-        },
-        "card": {
-          "additionalProperties": false,
-          "properties": {
-            "segments": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_]{0,63}$"
-              }
-            }
-          },
-          "required": [
-            "segments"
-          ],
-          "type": "object"
-        },
-        "propagate": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "card"
-      ],
-      "type": "object"
-    }
-  },
-  {
     "name": "run",
-    "description": "Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds. A wait returns as soon as the run ends. For long builds, use 300 seconds per call if the client tool deadline allows. Returns still_running, wait_reason (ended, timeout or idle) and, while running, a suggested run_status call in continue. value.active lists the Cards in progress with their stage, from Nix evaluation on; finished_cards lists the Cards that have ended, with their state. A failed run lists up to five failed_cards with failures and log tails. failed_cards_more counts the rest. For all Cards use tools family runs action latest with run_id.",
+    "description": "Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone. wait_seconds waits until the run ends. Returns still_running, wait_reason, active and finished Cards, up to five failed_cards with log tails, and while running the run_status call to continue.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -591,7 +534,7 @@
           "type": "object"
         },
         "inputs": {
-          "description": "Typed starting values for a packed debug run.",
+          "description": "Starting values of a packed debug run.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -636,7 +579,7 @@
         "wait_seconds": {
           "type": "integer",
           "minimum": 0,
-          "description": "Wait up to this many seconds for the run to end (max 1800); default 0 returns immediately. The run goes on when the wait ends."
+          "description": "Seconds to wait for the run to end, max 1800, default 0; the run continues after the wait."
         }
       },
       "required": [
@@ -647,7 +590,7 @@
   },
   {
     "name": "run_status",
-    "description": "Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage, what a remote execution waits for or builds, the derivations being built, CPU time and time since their last output. A wait returns as soon as the run ends. For long builds, use 300 seconds per call if the client tool deadline allows. Returns still_running, wait_reason (ended, timeout or idle) and, while running, a suggested run_status call in continue. value.active lists the Cards in progress with their stage, from Nix evaluation on; finished_cards lists the Cards that have ended, with their state. A failed run lists up to five failed_cards with failures and log tails. failed_cards_more counts the rest. For all Cards use tools family runs action latest with run_id.",
+    "description": "Read a run's state: run_id, or omitted, the active run, else the latest started run. wait_seconds waits until the run ends. Returns still_running, wait_reason, active and finished Cards, up to five failed_cards with log tails, and while running the run_status call to continue.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -657,7 +600,7 @@
         "wait_seconds": {
           "type": "integer",
           "minimum": 0,
-          "description": "Wait up to this many seconds for the run to end (max 1800); default 0 returns immediately. The run goes on when the wait ends."
+          "description": "Seconds to wait for the run to end, max 1800, default 0; the run continues after the wait."
         }
       },
       "type": "object"
@@ -665,7 +608,7 @@
   },
   {
     "name": "run_history",
-    "description": "The project's runs, newest accepted first. Agent pages default to 8; continue with the returned cursor or next_offset.",
+    "description": "List the project's runs, newest first. Pages default to 8 rows.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -700,7 +643,7 @@
   },
   {
     "name": "run_invocations",
-    "description": "A Card's invocations in a run, ascending by number. Agent pages default to 8; continue with the returned cursor or next_offset.",
+    "description": "List a Card's invocations in a run, ascending. Pages default to 8 rows.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -739,7 +682,7 @@
   },
   {
     "name": "run_record",
-    "description": "Read a Card's invocation record; choose invocation or follow_latest=true. Recorded values are decoded from their schema as JSON (value).",
+    "description": "Read a Card's invocation record: port values, artifacts and failures. Give invocation or follow_latest=true. Values are decoded to JSON.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -779,12 +722,12 @@
   },
   {
     "name": "log_range",
-    "description": "Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail. Agent pages default to 2048 bytes.",
+    "description": "Read a run's log. invocation requires card. tail=true reads the end; next_offset continues. Pages default to 2048 bytes.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "before": {
-          "description": "Read up to limit_bytes immediately before this exclusive byte offset. Cannot be combined with tail or a nonzero offset.",
+          "description": "Read up to limit_bytes ending before this byte offset; not with tail or offset.",
           "pattern": "^-?[0-9]+$",
           "type": "string"
         },
@@ -809,7 +752,7 @@
           "type": "string"
         },
         "limit_bytes": {
-          "description": "Maximum number of bytes to read. Escaped as JSON, the text also fits: a log with many control characters returns a shorter slice. Accepted range is 4 to 1048576 bytes.",
+          "description": "Maximum bytes; the slice also fits this size escaped as JSON.",
           "maximum": 1048576,
           "minimum": 4,
           "type": "integer"
@@ -822,7 +765,7 @@
           "type": "string"
         },
         "stream": {
-          "description": "output (a Card's stdout and stderr, in the order written), journal or build.",
+          "description": "output: a Card process's stdout and stderr; build: a Card's Nix evaluation and build; journal: the run's own log.",
           "enum": [
             "output",
             "journal",
@@ -843,12 +786,12 @@
   },
   {
     "name": "artifact_list",
-    "description": "List a run's artifacts (invocation requires card), or look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken. Agent pages default to 8; continue with the returned cursor or next_offset.",
+    "description": "List a run's artifacts (invocation requires card), or the artifacts with artifact_ids. Each row says whether the artifact is broken. Pages default to 8 rows.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "artifact_ids": {
-          "description": "uuid text; without run_id.",
+          "description": "UUIDs; without run_id.",
           "items": {
             "type": "string"
           },
@@ -889,7 +832,7 @@
   },
   {
     "name": "artifact_read",
-    "description": "Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact. Agent pages default to 2048 bytes; continue with next_offset.",
+    "description": "Read a page of an artifact member. broken=true marks bytes from a damaged artifact. Pages default to 2048 bytes.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -907,7 +850,7 @@
           "type": "string"
         },
         "open_anyway": {
-          "description": "Read the current contents of a broken artifact only when the person chooses Open.",
+          "description": "Read a broken artifact's current contents; set when the person chooses Open.",
           "type": "boolean"
         }
       },
@@ -920,7 +863,7 @@
   },
   {
     "name": "tool_result_read",
-    "description": "Read saved tool output by call_id. Returns text, next_offset, total_bytes and eof; offsets are UTF-8 bytes, pages default/max 2048 bytes.",
+    "description": "Read a page of saved tool output by call_id; offsets are UTF-8 bytes, pages at most 2048 bytes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -943,7 +886,7 @@
   },
   {
     "name": "template_list",
-    "description": "List available Project and Host templates with their exact names and store identifiers.",
+    "description": "List Project and Host templates with their names and stores.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -952,7 +895,7 @@
   },
   {
     "name": "demo_list",
-    "description": "List bundled demos with paths, names and one-line descriptions.",
+    "description": "List bundled demos with their paths, names and descriptions.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -961,7 +904,7 @@
   },
   {
     "name": "demo_read",
-    "description": "Read a bundled demo or reference file (reference/cards.md, reference/project-files.md); path is relative to demos/.",
+    "description": "Read a bundled demo or reference file; path is relative to the demos folder (reference/<name>.md for references).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -977,7 +920,7 @@
   },
   {
     "name": "delegate",
-    "description": "Run helper tasks; returns reports, errors and trace locations. Each helper receives its instruction and the shared system prompt. Card sets are exact paths with no implicit descendants; supply all three sets for scoped work. Cards wired upstream of any Card in the sets are readable too. depth/count default to 0/0 and control child delegation. Details: helpers Skill.",
+    "description": "Run helper Agents in parallel, one per task; returns each final reply, errors and trace locations. Card sets are exact Card paths; Cards wired upstream of them are readable too.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1005,7 +948,7 @@
               "instruction": {
                 "type": "string",
                 "minLength": 1,
-                "description": "Task, Card ids, requirements and shared decisions; the helper receives no parent conversation."
+                "description": "The task; the helper does not see this conversation."
               },
               "read_cards": {
                 "type": "array",
@@ -1026,7 +969,7 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "Executable Card paths, including every Card in the run plan; empty means none."
+                "description": "Runnable Card paths, covering the whole run plan; empty means none."
               },
               "depth": {
                 "type": "integer",
@@ -1036,7 +979,7 @@
               "count": {
                 "type": "integer",
                 "minimum": 0,
-                "description": "Maximum children over this helper's lifetime."
+                "description": "Maximum helpers it may start."
               }
             }
           }
@@ -1046,7 +989,7 @@
   },
   {
     "name": "tools",
-    "description": "Fetch a family's actions and argument schemas (omit action), or call action with arguments; returns that action's result.",
+    "description": "Without action, list a family's actions and their argument schemas; with action, call it with arguments and return its result.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1074,241 +1017,6 @@
       "required": [
         "family"
       ],
-      "type": "object"
-    }
-  },
-  {
-    "name": "project_save",
-    "description": "Apply document changes atomically at base_rev. Whole-document changes for project creation or restructuring; small edits use project_edit. Stale base_rev is refused. PutDefinition keep_readme and keep_comments preserve the existing files; fill_description fills an empty description. PutSource base_hash guards replacement. Examples: demo_read reference/cards.md.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "base_rev": {
-          "pattern": "^-?[0-9]+$",
-          "type": "string"
-        },
-        "changes": {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "value": {
-                "anyOf": [
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "json": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "json"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "layout": {
-                        "oneOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "base64": {
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "base64"
-                            ],
-                            "additionalProperties": false
-                          }
-                        ]
-                      }
-                    },
-                    "required": [
-                      "layout"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "card_json": {
-                        "type": "string"
-                      },
-                      "comments_json": {
-                        "description": "The new _comments.json; omitted removes it unless keep_comments. Empty keeps it.",
-                        "type": "string"
-                      },
-                      "fill_description": {
-                        "type": "string",
-                        "description": "Fill an empty README.md description, preserving existing text."
-                      },
-                      "id": {
-                        "type": "string"
-                      },
-                      "keep_comments": {
-                        "type": "boolean"
-                      },
-                      "keep_readme": {
-                        "type": "boolean"
-                      },
-                      "readme": {
-                        "description": "The new README.md; omitted removes it unless keep_readme. Empty keeps it.",
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "card_json",
-                      "id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "id"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "base_hash": {
-                        "type": "string"
-                      },
-                      "bytes": {
-                        "oneOf": [
-                          {
-                            "type": "string"
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "base64": {
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "base64"
-                            ],
-                            "additionalProperties": false
-                          }
-                        ]
-                      },
-                      "path": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "bytes",
-                      "path"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "base_hash": {
-                        "type": "string"
-                      },
-                      "patches": {
-                        "items": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "offset": {
-                              "pattern": "^-?[0-9]+$",
-                              "type": "string"
-                            },
-                            "remove": {
-                              "pattern": "^-?[0-9]+$",
-                              "type": "string"
-                            },
-                            "text": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "text"
-                          ],
-                          "type": "object"
-                        },
-                        "type": "array"
-                      },
-                      "path": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "base_hash",
-                      "patches",
-                      "path"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "base_hash": {
-                        "type": "string"
-                      },
-                      "path": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "base_hash",
-                      "path"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "base_hash": {
-                        "type": "string"
-                      },
-                      "json": {
-                        "type": "string"
-                      },
-                      "path": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "path"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              "value_type": {
-                "enum": [
-                  "SetProject",
-                  "SetLayout",
-                  "PutDefinition",
-                  "RemoveDefinition",
-                  "PutSource",
-                  "PatchSource",
-                  "RemoveSource",
-                  "SetProjectLock"
-                ],
-                "type": "string"
-              }
-            },
-            "type": "object"
-          },
-          "type": "array"
-        }
-      },
       "type": "object"
     }
   }
