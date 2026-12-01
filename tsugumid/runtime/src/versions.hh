@@ -17,6 +17,8 @@
 #include "tsugumi/document/comments.hh"
 #include "tsugumi/protocol/tsugumi_generated.h"
 
+struct git_repository;
+
 namespace tsugumi {
 
 struct Document;
@@ -86,7 +88,8 @@ class Versions {
   // first commit of its definitions and trackedPaths opt-ins, always
   // excluding .tsugumi/. A demo's history file (.tsugumi-history) becomes its
   // commits, branches, tags and notes instead, ending in what is on disk. A
-  // repository already at the folder is used as it is.
+  // repository already at the folder is used as it is. When making the
+  // repository fails, the folder is left as it was (history file included).
   auto init() -> void;
   // Commits saved definitions and trackedPaths opt-ins when they differ from
   // HEAD (on a detached HEAD a branch is made first, so nothing is left
@@ -130,6 +133,8 @@ class Versions {
   static auto card_of(const std::string& path) -> std::optional<std::string>;
 
  private:
+  auto make_versions(git_repository* repo) -> void;
+
   std::filesystem::path root_;
   mutable std::mutex mu_;
 };

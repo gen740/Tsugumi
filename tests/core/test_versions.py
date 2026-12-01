@@ -475,6 +475,46 @@ def test_a_demo_history_becomes_its_versions(tmp_path, core_factory):
 
 
 
+def test_a_history_that_fails_to_import_is_kept_for_the_next_opening(tmp_path, core_factory):
+    """A history file that stops partway (here a commit names an unknown
+    parent) fails the opening and leaves the folder as it was: the history
+    file stays and no repository is left, so the next opening imports it."""
+    root = tmp_path / "p"
+    builtin_project(root, text="final")
+
+    def write_history(parent: str):
+        history = {
+            "commits": [
+                {"id": "plan", "message": "計画", "time": 1793700000},
+                {"id": "final", "parents": [parent], "message": "採用", "time": 1793701200, "tag": "adopted"},
+            ],
+            "branches": [{"name": "main", "commit": "final"}],
+            "head": "main",
+        }
+        data = build_buffer("runtime_state", "Tsugumi.State.History", history)
+        (root / ".tsugumi-history").write_bytes(data)
+        return data
+
+    broken = write_history("missing")
+    daemon = Daemon(root)
+    try:
+        daemon.start(expect_exit=True)
+        assert daemon.proc.returncode != 0
+        startup = read_startup_error(daemon.control / "server.startup-error")
+        assert "unknown parent missing" in startup["message"], startup
+    finally:
+        daemon.close()
+    assert (root / ".tsugumi-history").read_bytes() == broken
+    assert not (root / ".git").exists()
+    assert not (root / ".gitignore").exists()
+
+    write_history("plan")
+    c = core_factory(project_root=root).connect()
+    g = graph(c)
+    assert {text(x.summary) for x in g.commits} == {"計画", "採用"}
+    assert not (root / ".tsugumi-history").exists()
+
+
 @pytest.mark.parametrize("language", ["en", "ja"])
 def test_the_casa_demo_carries_its_trials(tmp_path, core_factory, language):
     """The Cas A project exposes its trials and can return to its original Drafts."""

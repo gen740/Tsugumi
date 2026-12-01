@@ -182,14 +182,29 @@ auto Versions::init() -> void {
                               GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0)
     return;
   check(git_repository_init(GitOut(r), root_.c_str(), false), "init");
-  if (!stdfs::exists(root_ / ".gitignore"))
-    fs::write_atomic(root_ / ".gitignore", kIgnore, 0644);
+  const bool made_ignore = !stdfs::exists(root_ / ".gitignore");
+  // The repository counts as made only once everything is in it: a failure
+  // takes back what this opening made, so the next opening starts again
+  // from the same folder, history file included.
+  try {
+    if (made_ignore) fs::write_atomic(root_ / ".gitignore", kIgnore, 0644);
+    make_versions(r.get());
+  } catch (...) {
+    // A folder this cannot be taken back from fails with that error instead.
+    r.reset();
+    stdfs::remove_all(root_ / ".git");
+    if (made_ignore) stdfs::remove(root_ / ".gitignore");
+    throw;
+  }
+}
+
+// The first commit, or a demo's whole history file: the file goes away only
+// after its last branch, note and tag are in the repository.
+auto Versions::make_versions(git_repository* repo) -> void {
   auto history = fs::read_file(root_ / kHistoryFile);
-  std::error_code ec;
-  stdfs::remove(root_ / kHistoryFile, ec);
-  auto tip = stage_project(r.get(), root_);
+  auto tip = stage_project(repo, root_);
   if (!history) {
-    commit_tree(r.get(), tip, {}, version_record::commit(version_record::Kind::create), "HEAD");
+    commit_tree(repo, tip, {}, version_record::commit(version_record::Kind::create), "HEAD");
     return;
   }
   // A demo's history: each commit is the files on disk with its differences,
@@ -209,7 +224,7 @@ auto Versions::init() -> void {
     Index idx;
     check(git_index_new(GitOut(idx)), "index");
     Tree tip_tree;
-    check(git_tree_lookup(GitOut(tip_tree), r.get(), &tip), "tree");
+    check(git_tree_lookup(GitOut(tip_tree), repo, &tip), "tree");
     check(git_index_read_tree(idx.get(), tip_tree.get()), "read tree");
     for (const auto& path : c->removed)
       git_index_remove_bypath(idx.get(), path.c_str());
@@ -218,13 +233,13 @@ auto Versions::init() -> void {
       git_index_entry e{};
       e.mode = GIT_FILEMODE_BLOB;
       e.path = file->path.c_str();
-      check(git_blob_create_from_buffer(&e.id, r.get(), file->bytes.data(),
+      check(git_blob_create_from_buffer(&e.id, repo, file->bytes.data(),
                                         file->bytes.size()),
             "blob " + file->path);
       check(git_index_add(idx.get(), &e), "add " + file->path);
     }
     git_oid tree;
-    check(git_index_write_tree_to(&tree, idx.get(), r.get()), "tree");
+    check(git_index_write_tree_to(&tree, idx.get(), repo), "tree");
     std::vector<git_oid> parents;
     for (const auto& p : c->parents) {
       auto it = ids.find(p);
@@ -233,7 +248,7 @@ auto Versions::init() -> void {
                      std::string(kHistoryFile) + ": unknown parent " + p);
       parents.push_back(it->second);
     }
-    auto id = commit_tree(r.get(), tree, parents, message, nullptr, when);
+    auto id = commit_tree(repo, tree, parents, message, nullptr, when);
     git_oid oid;
     git_oid_fromstr(&oid, id.c_str());
     ids[cid] = oid;
@@ -247,11 +262,11 @@ auto Versions::init() -> void {
                            run->state);
         runs.push_back({run->run_id, *state, run->ended, run->seconds, {}});
       }
-      write_note(r.get(), kNotesRef, oid, encode_runs(runs), when);
+      write_note(repo, kNotesRef, oid, encode_runs(runs), when);
     }
     if (!c->tag.empty()) {
       const auto& msg = c->tag_message.empty() ? c->tag : c->tag_message;
-      check(create_tag(r.get(), oid, c->tag, msg, when), "tag");
+      check(create_tag(repo, oid, c->tag, msg, when), "tag");
     }
   }
   for (const auto& branch : hf->branches) {
@@ -262,20 +277,21 @@ auto Versions::init() -> void {
       throw Failed(FailureKind::invalid_document,
                    std::string(kHistoryFile) + ": unknown commit " + commit);
     Commit c;
-    check(git_commit_lookup(GitOut(c), r.get(), &it->second), "branch target");
+    check(git_commit_lookup(GitOut(c), repo, &it->second), "branch target");
     Ref ref;
-    check(git_branch_create(GitOut(ref), r.get(), name.c_str(), c.get(), 1),
+    check(git_branch_create(GitOut(ref), repo, name.c_str(), c.get(), 1),
           "branch " + name);
   }
-  check(git_repository_set_head(r.get(), ("refs/heads/" + hf->head).c_str()),
+  check(git_repository_set_head(repo, ("refs/heads/" + hf->head).c_str()),
         "head");
   // The index follows the head (the files on disk already are its tip).
-  auto h = head_oid(r.get());
+  auto h = head_oid(repo);
   if (!h) throw Failed(FailureKind::persistence_failed, "missing version HEAD");
   Object head;
-  check(git_object_lookup(GitOut(head), r.get(), &*h, GIT_OBJECT_COMMIT),
+  check(git_object_lookup(GitOut(head), repo, &*h, GIT_OBJECT_COMMIT),
         "head");
-  check(git_reset(r.get(), head.get(), GIT_RESET_MIXED, nullptr), "reset");
+  check(git_reset(repo, head.get(), GIT_RESET_MIXED, nullptr), "reset");
+  stdfs::remove(root_ / kHistoryFile);
 }
 
 auto Versions::commit_all(const std::string& message, const Document* accepted)
