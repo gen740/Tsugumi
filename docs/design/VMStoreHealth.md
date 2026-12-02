@@ -29,10 +29,11 @@ folder: a client kickstarts only while `host.starting` is free and nobody holds
 agent; it cannot register it, so before the app's first launch it says to open
 the app once.
 
-Registration needs no approval, and macOS announces the new background item.
-A person who turned the app off under **System Settings > General > Login Items
-& Extensions** has to turn it on again: the app says so at launch, with a button
-that opens that pane, and a host start fails with the same message. Since hostd
+When macOS requires approval, the runtime setup screen opens **System Settings >
+General > Login Items & Extensions**. Allow the background item, return to
+Tsugumi and choose **Restart Host Service**. If launchd has no job for an
+approved item, this action restores its registration. Tsugumi keeps its windows
+open and reconnects their projects after the host starts. Since hostd
 and vmhost are no longer the app's subordinates, privacy (TCC) prompts for
 what they access, such as project folders in Documents or Desktop, name
 `tsugumi-hostd` or `tsugumi-vmhost` rather than the app, and are answered for

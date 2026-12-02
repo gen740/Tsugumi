@@ -199,11 +199,20 @@ public actor EnvironmentManager {
   public enum SetupStatus: Sendable, Equatable {
     case checked(virtualizationSupported: Bool, imageAvailable: Bool, imageVersion: String?)
     case failed(String)
+    case hostApprovalRequired(String)
+    case hostServiceStopped
+
+    public var canRestartHost: Bool {
+      switch self {
+      case .hostServiceStopped, .hostApprovalRequired: true
+      case .checked, .failed: false
+      }
+    }
 
     public var ready: Bool {
       switch self {
       case .checked(let supported, let image, _): return supported && image
-      case .failed: return false
+      case .failed, .hostServiceStopped, .hostApprovalRequired: return false
       }
     }
 
@@ -211,13 +220,22 @@ public actor EnvironmentManager {
       do {
         let reply = try await runtime()
         return .checked(virtualizationSupported: reply.virtualizationSupported, imageAvailable: reply.imageAvailable, imageVersion: reply.imageVersion)
+      } catch is HostAgent.MissingJob {
+        return .hostServiceStopped
       } catch {
         return .failed(String(describing: error))
       }
     }
   }
-  public func setupStatus() async -> SetupStatus {
-    await SetupStatus.query { try await self.runtime() }
+  public func setupStatus(recoverHost: Bool = false) async -> SetupStatus {
+    let status = await SetupStatus.query {
+      if recoverHost { try await self.client.recoverHostAgent() }
+      return try await self.runtime()
+    }
+    if case .failed = status, let agent = hostAgent, agent.requiresApproval {
+      return .hostApprovalRequired(agent.approvalNeeded.description)
+    }
+    return status
   }
   public func openTerminal(_ project: ProjectIdentity, rows: Int, cols: Int) async throws -> (fd: Int32, session: UInt64) {
     return try await openTerminal(id: project.url.path, rows: rows, cols: cols)

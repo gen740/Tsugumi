@@ -14,6 +14,13 @@ final class EnvironmentSetupTests: XCTestCase {
     XCTAssertFalse(status.ready)
   }
 
+  func testMissingLaunchAgentOffersHostRecovery() async {
+    let status = await EnvironmentManager.SetupStatus.query { throw HostAgent.MissingJob() }
+    XCTAssertEqual(status, .hostServiceStopped)
+    XCTAssertTrue(status.canRestartHost)
+    XCTAssertFalse(status.ready)
+  }
+
   func testHostLockStartupFailureShowsTheHolderAndHowToRetry() async {
     let status = await EnvironmentManager.SetupStatus.query {
       let locked = Tsugumi_Host_HostStateLockedT()

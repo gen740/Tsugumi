@@ -300,12 +300,19 @@ public actor CoreHostClient {
     return try await spawn(state)
   }
 
+  /// Recover a stopped launch agent from Setup without closing the app.
+  public func recoverHostAgent() async throws {
+    if let opening { _ = try? await opening.value }
+    guard let agent = hostAgent, Self.liveHost(stateDirectory) == nil else { return }
+    _ = try await Self.startAgent(agent, state: stateDirectory, recoverMissingJob: true)
+  }
+
   /// The app's own host: launchd runs it from the app's launch agent. A host
   /// that starts or stops (any client's) holds host.starting; once it is free,
   /// the folder has a ready host, a holder without readiness, or nobody, and
   /// only then is the agent started. Its process either publishes host.ready
   /// or ends (another host won the folder, or it failed: host.log says why).
-  static func startAgent(_ agent: HostAgent, state: URL) async throws -> Tsugumi_Host_HostReadyT {
+  static func startAgent(_ agent: HostAgent, state: URL, recoverMissingJob: Bool = false) async throws -> Tsugumi_Host_HostReadyT {
     try agent.prepare()
     var attempts = 0
     while true {
@@ -322,7 +329,7 @@ public actor CoreHostClient {
         throw CoreHostFailure(code: .unavailable, message: "The host service exited during startup; see \(state.appendingPathComponent("host.log").path)")
       }
       attempts += 1
-      let pid = try agent.start()
+      let pid = try agent.start(recoverMissingJob: recoverMissingJob)
       HostProcessLifetime.shared.launched(pid)
       defer { HostProcessLifetime.shared.becameReady(pid) }
       while kill(pid, 0) == 0 || errno == EPERM {
