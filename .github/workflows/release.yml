@@ -162,17 +162,17 @@ jobs:
           NOTES
           else
             cat > notes.md <<'NOTES'
-          Apple silicon Mac / macOS 26 以降。インストール済みの Tsugumi は自動でこの版に更新されます（次に終了したとき）。
+          Tsugumi requires an Apple silicon Mac running macOS 26 or later. To update an existing installation, choose **Check for Updates…** and then **Restart to Update** after the download finishes.
 
-          新しく入れる場合は Tsugumi.dmg を開いて Applications へ入れます。ad-hoc 署名のため、ブラウザでダウンロードしたものは Gatekeeper に止められます。一度だけ `xattr -dr com.apple.quarantine /Applications/Tsugumi.app` を実行してください。
+          For a fresh install, open **Tsugumi.dmg** and drag Tsugumi to Applications. If Gatekeeper blocks the ad hoc–signed app after a browser download, run `xattr -dr com.apple.quarantine /Applications/Tsugumi.app` once.
 
-          curl で入れる場合（Gatekeeper に止められません）:
+          To install the Mac app with curl, run the following command.
 
           ```bash
           curl -fL -o /tmp/Tsugumi.zip https://github.com/gen740/Tsugumi/releases/latest/download/Tsugumi.zip && ditto -x -k /tmp/Tsugumi.zip /Applications && open /Applications/Tsugumi.app
           ```
 
-          ブラウザの Web UI で使う場合（Linux は Nix が必要。Windows は WSL2 と Nix が必要）:
+          To use the web interface on Linux, install Nix and run the shell command below. On Windows, install WSL2 and Nix, then run the PowerShell command.
 
           ```bash
           curl -fsSL https://github.com/gen740/Tsugumi/releases/latest/download/install.sh | sh
