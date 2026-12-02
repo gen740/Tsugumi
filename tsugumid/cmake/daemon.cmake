@@ -41,6 +41,7 @@ target_link_libraries(tsugumi_core PUBLIC tsugumi_trace_codec tsugumi_rpc_schema
 # Embed the shared worker engine once in the installed core archive. It uses
 # neutral value/wire helpers supplied by its caller, never scheduler/service APIs.
 target_link_libraries(tsugumi_core PRIVATE tsugumi_worker_runtime)
+tsugumi_precompile_protocol(tsugumi_core tsugumi)
 if(APPLE)
   # Embed these objects for callers of the installed core archive as well.
   target_sources(tsugumi_core PRIVATE runtime/src/in_process_execution.cc)
