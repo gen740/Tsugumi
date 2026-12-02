@@ -5,6 +5,9 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/clonefile.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -466,6 +469,33 @@ auto link_beneath(const stdfs::path& root, const stdfs::path& rel,
   if (error != EXDEV && error != EPERM && error != EACCES && error != EMLINK &&
       error != EOPNOTSUPP && error != ENOENT)
     throw Error("link " + rel.string() + ": " + std::strerror(error));
+#else
+  (void)root;
+  (void)rel;
+  (void)destination;
+#endif
+  return std::nullopt;
+}
+
+auto clone_beneath(const stdfs::path& root, const stdfs::path& rel,
+                   const stdfs::path& destination) -> std::optional<uint64_t> {
+#ifdef __APPLE__
+  const int source = open_beneath(root, rel, O_RDONLY | O_NONBLOCK);
+  struct Close {
+    int fd;
+    ~Close() { ::close(fd); }
+  } close{source};
+  struct stat status{};
+  if (::fstat(source, &status) != 0)
+    throw Error("fstat " + rel.string() + ": " + std::strerror(errno));
+  if (!S_ISREG(status.st_mode))
+    throw NotRegularFile(rel, S_ISDIR(status.st_mode));
+  // A clone of the open inode: its own file, sharing blocks until written.
+  if (::fclonefileat(source, AT_FDCWD, destination.c_str(), 0) == 0)
+    return static_cast<uint64_t>(status.st_size);
+  const int error = errno;
+  if (error != ENOTSUP && error != EXDEV)
+    throw Error("clone " + rel.string() + ": " + std::strerror(error));
 #else
   (void)root;
   (void)rel;

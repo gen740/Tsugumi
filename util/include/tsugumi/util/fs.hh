@@ -101,6 +101,10 @@ auto copy_beneath(const stdfs::path& root, const stdfs::path& rel,
 // unavailable, so callers can use the same checked sparse copy path.
 auto link_beneath(const stdfs::path& root, const stdfs::path& rel,
                   const stdfs::path& destination) -> std::optional<uint64_t>;
+// Clones the validated regular file on macOS (APFS). Returns nullopt where
+// cloning is unavailable, so callers can fall back to copy_beneath.
+auto clone_beneath(const stdfs::path& root, const stdfs::path& rel,
+                   const stdfs::path& destination) -> std::optional<uint64_t>;
 Listing list_beneath(const stdfs::path& root, const stdfs::path& rel,
                      size_t max_entries = SIZE_MAX);
 // Whether `rel` below root is a directory (true) or a regular file (false),

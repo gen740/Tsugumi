@@ -718,7 +718,8 @@ Catalog::Catalog() {
         }
       if (tool.spec.name == "project_shell")
         tool.spec.description =
-            "Run bash in the project VM (staged copy; exit 0 saves atomically). "
+            "Run bash in the project VM (staged copy; exit 0 saves atomically; "
+            "trackedPaths files are read-only and not saved). "
             "Attached: attached/<sha256[:16]>/; scratch/ persists. "
             "Extra tools: `nix shell nixpkgs#<pkg> -c <cmd>`.";
       if (tool.spec.name == "card_id")

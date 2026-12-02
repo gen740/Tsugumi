@@ -393,13 +393,15 @@ auto Tools::ExclusionsFor(const std::string& project,
   return host::AgentExclude(registry.Root(project), json, base.files);
 }
 
-// The file tools see Card sources and project documents only. A path the
-// project folder holds outside them reads as missing; say why instead, unless
-// the person hid it from the Agent.
-auto Tools::OutsideProjectFiles(const std::string& project,
-                                const std::string& path,
+// The core's file reads cover Card sources and project documents. The
+// project's tracked data (TrackedDataPaths) is read here from the project
+// folder. Another path the folder holds reads as missing; say why instead,
+// unless the person hid it from the Agent.
+auto Tools::OutsideProjectFiles(const std::string& project, std::string_view tool,
+                                const json::Members& args,
                                 const std::string& result,
                                 std::stop_token stop) -> std::string {
+  const auto path = json::Text(args, "path");
   const auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") != "Failure" ||
       json::Text(json::Object(json::Get(envelope, "value", "{}")), "kind") !=
@@ -411,12 +413,49 @@ auto Tools::OutsideProjectFiles(const std::string& project,
     std::lock_guard lock(mutex);
     root = registry.Root(project);
   }
+  const auto base = host::CaptureSaveBase(InspectProject(project, stop));
+  const auto policy = ExclusionsFor(project, base);
   std::error_code error;
   if (!std::filesystem::exists(std::filesystem::symlink_status(root / path,
                                                                error)) ||
-      !fs::resolves_inside(root, root / path) ||
-      Exclusions(project, stop).Contains(path))
+      !fs::resolves_inside(root, root / path) || policy.Contains(path))
     return result;
+  const auto document = base.files.find("tsugumi.json");
+  const auto tracked =
+      document == base.files.end() ? std::vector<std::string>{}
+                                   : TrackedDataPaths(document->second);
+  if (std::ranges::any_of(tracked, [&](const std::string& entry) {
+        return path == entry || path.starts_with(entry + '/');
+      })) {
+    if (tool == "project_file_list")
+      throw Failure(FailureCode::invalid_path,
+                    path + " is tracked data; read lists its directory.");
+    if (json::Get(args, "if_hash") != "null")
+      throw Failure(FailureCode::invalid_request,
+                    "Tracked data reads do not support if_hash: " + path);
+    std::string read;
+    try {
+      read = host::ReadAttachedFolder(root, args, &policy);
+    } catch (const host::FolderReadFailure& failure) {
+      auto message = std::string(failure.what());
+      if (const auto at = message.find("attached "); at != std::string::npos)
+        message.erase(at, 9);
+      throw Failure(failure.code, message + ": " + path);
+    }
+    auto content = json::Object(read);
+    auto value = json::Object(json::Get(content, "value", "{}"));
+    const auto first = *std::filesystem::path(path).begin();
+    if (first == "attached" || first == "scratch") {
+      value.erase("shell_path");
+      value["hint"] = json::Quote("The shell reserves " + first.string() + "/.");
+    } else {
+      value["shell_path"] = json::Quote(path);
+      value["hint"] = json::Quote(
+          "A tracked file: project_shell sees a read-only copy at shell_path.");
+    }
+    content["value"] = json::Encode(value);
+    return json::Encode(content);
+  }
   // A folder the person already attached is read through it: telling the
   // Agent to ask for the attachment again would ask the person twice.
   const auto real = std::filesystem::weakly_canonical(root / path, error);
@@ -438,14 +477,14 @@ auto Tools::OutsideProjectFiles(const std::string& project,
   const auto diagnostic =
       folder.empty()
           ? path +
-                " is in the project folder but outside the files Tsugumi's "
+                " is in the project folder but not among the files Tsugumi's "
                 "file tools read (Card sources under definitions/, skills/, "
-                "externals/, templates/ and notes/, and the project "
-                "documents). trackedPaths only adds it to project versions. "
-                "To read it, ask the person to attach its folder in the chat "
-                "(Attach > Attach Folder); then read takes its absolute "
-                "path, and the project family's copy with source attached "
-                "copies it into a Card."
+                "externals/, templates/ and notes/, the project documents, "
+                "and the paths trackedPaths in tsugumi.json lists). A "
+                "trackedPaths entry makes it readable, and read-only in "
+                "project_shell, and adds it to project versions. A folder "
+                "the person attaches in the chat (Attach > Attach Folder) "
+                "is read by its absolute path."
           : path + " is in the attached folder " + folder +
                 ", which the person already allowed you to read. read takes "
                 "its absolute path " +
@@ -1719,8 +1758,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   }
   if ((call.name == "project_file_read" || call.name == "project_file_list") &&
       !project.empty() && (!boundary || !boundary->scoped()))
-    result = OutsideProjectFiles(project, json::Text(args, "path"), result,
-                                 stop);
+    result = OutsideProjectFiles(project, call.name, args, result, stop);
   // ProjectCall projects these replies from the inspected revision. Other
   // operations can change the policy or return data from a different state.
   const bool projected_revision = call.name == "project_inspect" ||

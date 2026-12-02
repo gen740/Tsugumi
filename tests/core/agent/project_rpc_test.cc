@@ -887,6 +887,30 @@ TEST_F(AgentProjectFixture,
             std::to_string(3u * 65536));
 }
 
+TEST_F(AgentProjectFixture, ShellSeesTrackedDataReadOnlyAndNeverSavesIt) {
+  if (::geteuid() == 0)
+    GTEST_SKIP() << "Shell commands require an unprivileged project user";
+  Write(directory.path / "project/definitions/edit/_card.json",
+        R"({"type":"draft","symbol":"pencil.and.outline"})");
+  Write(directory.path / "project/data/day.csv", "date,temp\n");
+  Write(directory.path / "project/data/sub/more.csv", "more\n");
+  Write(directory.path / "project/untracked.csv", "untracked\n");
+  StartProject(true, R"({"name":"Project","nixPath":[],"trackedPaths":["data"],"canvas":{"cards":[{"id":"edit"}],"connections":[]}})");
+  const auto conversation = Conversation("shell-tracked");
+  const auto shell = Tool(
+      conversation, "project_shell",
+      R"({"command":"cp data/day.csv definitions/edit/day.csv && cat data/sub/more.csv && test ! -e untracked.csv && if printf x >> data/day.csv; then exit 9; fi; printf new > data/new.csv"})");
+  ASSERT_TRUE(shell.Code().empty()) << shell.View();
+  const auto text = JsonString(shell.View(), "/text");
+  ASSERT_EQ(JsonUInt(text, "/value/exit_code"), 0u) << text;
+  EXPECT_EQ(JsonString(text, "/value/stdout_bytes"), "more\n");
+  // The copy into the Card is saved; the data stays as it was.
+  EXPECT_EQ(Read(directory.path / "project/definitions/edit/day.csv"),
+            "date,temp\n");
+  EXPECT_EQ(Read(directory.path / "project/data/day.csv"), "date,temp\n");
+  EXPECT_FALSE(std::filesystem::exists(directory.path / "project/data/new.csv"));
+}
+
 TEST_F(AgentProjectFixture,
        CancelledShellAndConcurrentExternalEditsNeverOverwriteCardSources) {
   if (::geteuid() == 0)

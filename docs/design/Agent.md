@@ -37,7 +37,11 @@ inside the VM is not needed
 ([security](security.md#the-agents-permission-boundary)). It runs in a
 staged project-shaped working directory: a copy of the scoped Card files,
 with attached folders linked at `attached/<SHA-256(folder path)[0:16]>/` and
-private `scratch/`, which persists for the conversation or helper. Writing,
+private `scratch/`, which persists for the conversation or helper. The
+project's data, the files `trackedPaths` in `tsugumi.json` lists outside
+`definitions/`, `externals/` and `.tsugumi/`, appear at their own paths as
+read-only copies (APFS clones on the Mac) and are never saved back; `read`
+reads them from the project folder too. Writing,
 deleting and moving files is done with the command itself: when it exits 0,
 its changes are saved atomically. Changes to sources alone go through the
 source transfer; when a command also changes a structural file

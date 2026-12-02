@@ -27,7 +27,7 @@ All of these except `.tsugumi/` are versioned with the project, with no `tracked
 | --- | --- |
 | `name` | The project name. |
 | `nixPath` | A list of `{name, url}` declarations for Nix search paths. The matching pins live in `tsugumi.lock`. |
-| `trackedPaths` | Extra literal paths relative to the project root to keep in Tsugumi's own project versions. This setting does not change Git tracking. |
+| `trackedPaths` | Extra literal paths relative to the project root to keep in Tsugumi's own project versions. The Agent reads these files, and its shell sees them as read-only copies. This setting does not change Git tracking. |
 | `agentExclude` | Files and directories hidden from the Agent. Project creation writes the host's project default when it uses a host. |
 | `recordLogs` | Whether to retain each invocation's output (its stdout and stderr, one stream in write order). |
 | `recordIO` | Whether to retain structured invocation inputs and outputs. |

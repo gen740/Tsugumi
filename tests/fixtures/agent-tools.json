@@ -55,7 +55,7 @@
   },
   {
     "name": "project_shell",
-    "description": "Run bash in the project VM (staged copy; exit 0 saves atomically). Attached: attached/<sha256[:16]>/; scratch/ persists. Extra tools: `nix shell nixpkgs#<pkg> -c <cmd>`.",
+    "description": "Run bash in the project VM (staged copy; exit 0 saves atomically; trackedPaths files are read-only and not saved). Attached: attached/<sha256[:16]>/; scratch/ persists. Extra tools: `nix shell nixpkgs#<pkg> -c <cmd>`.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

@@ -35,6 +35,12 @@ struct Decisions;
 namespace tsugumi::agent {
 struct Providers;
 struct Turns;
+// The project's files tsugumi.json lists in trackedPaths, apart from the
+// areas a shell command saves (tsugumi.json, definitions/, externals/) and
+// the host's .tsugumi/: read reads them, project_shell sees read-only copies,
+// and nothing saves them back.
+auto TrackedDataPaths(const std::string& project_json)
+    -> std::vector<std::string>;
 // A run or run_status call waits at most this long for the run to end.
 inline constexpr uint64_t kMaxRunWaitSeconds = 1800;
 // A failed run's result names this many failed Cards with their log tails.
@@ -105,7 +111,8 @@ struct Tools {
                        std::stop_token stop) -> std::string;
   auto InspectProject(const std::string& project, std::stop_token stop)
       -> json::Members;
-  auto OutsideProjectFiles(const std::string& project, const std::string& path,
+  auto OutsideProjectFiles(const std::string& project, std::string_view tool,
+                           const json::Members& args,
                            const std::string& result, std::stop_token stop)
       -> std::string;
   auto ExclusionsFor(const std::string& project, const host::SaveBase& base)

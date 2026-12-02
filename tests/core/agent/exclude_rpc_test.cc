@@ -412,9 +412,10 @@ TEST_F(AgentExclusionRPC, FilesOutsideTheProjectFilesAreNamedAsSuch) {
           Tool(c, name, j::Encode(j::Members{{"path", Quote(path)}}));
       EXPECT_EQ(Error(result), "invalid_path") << name << " " << path;
       EXPECT_TRUE(Diagnostic(result).contains(
-          "is in the project folder but outside the files"))
+          "is in the project folder but not among the files"))
           << Diagnostic(result);
-      EXPECT_TRUE(Diagnostic(result).contains("attach its folder"));
+      EXPECT_TRUE(Diagnostic(result).contains("A trackedPaths entry makes it readable"));
+      EXPECT_TRUE(Diagnostic(result).contains("Attach > Attach Folder"));
     }
   }
   // Paths the person hid from the Agent and absent paths stay missing.
@@ -457,7 +458,36 @@ TEST_F(AgentExclusionRPC, AnAttachedProjectFolderIsReadThroughItsAttachment) {
   EXPECT_TRUE(Diagnostic(Tool(c, "project_file_read",
                               j::Encode(j::Members{
                                   {"path", Quote("reference/other/a.md")}})))
-                  .contains("ask the person to attach its folder"));
+                  .contains("Attach > Attach Folder"));
+}
+TEST_F(AgentExclusionRPC, TrackedDataIsReadFromTheProjectFolder) {
+  Write(directory.path / "project/data/tokyo.csv", "date,temp\n2025-01-01,7.5\n");
+  Write(directory.path / "project/data/hidden.csv", "HIDDEN_DATA_SENTINEL");
+  Write(directory.path / "project/loose.csv", "loose");
+  StartProject(false, R"({"name":"Project","nixPath":[],"trackedPaths":["data"],"agentExclude":["data/hidden.csv"],"canvas":{"cards":[],"connections":[]}})");
+  const auto c = Conversation("tracked");
+  const auto read = Tool(c, "project_file_read", R"({"path":"data/tokyo.csv"})");
+  EXPECT_EQ(Error(read), "") << Diagnostic(read);
+  const auto value = j::Object(j::Get(j::Object(JsonString(read.View(), "/text")), "value", "{}"));
+  EXPECT_EQ(j::Text(value, "bytes"), "date,temp\n2025-01-01,7.5\n");
+  EXPECT_EQ(j::Text(value, "shell_path"), "data/tokyo.csv");
+  EXPECT_TRUE(j::Text(value, "hint").contains("read-only")) << j::Text(value, "hint");
+  EXPECT_EQ(Error(Tool(c, "project_file_list", R"({"path":"data"})")),
+            "invalid_path");
+  EXPECT_EQ(Error(Tool(c, "project_file_read",
+                       R"({"path":"data/tokyo.csv","if_hash":"old"})")),
+            "invalid_request");
+  // The folder lists its files, without the ones the person hid.
+  const auto folder = Tool(c, "project_file_read", R"({"path":"data"})");
+  EXPECT_EQ(Error(folder), "") << Diagnostic(folder);
+  EXPECT_TRUE(folder.View().contains("tokyo.csv")) << folder.View();
+  EXPECT_FALSE(folder.View().contains("hidden.csv")) << folder.View();
+  EXPECT_EQ(Error(Tool(c, "project_file_read", R"({"path":"data/hidden.csv"})")),
+            "not_found");
+  // A file the project does not list still says how it could be read.
+  const auto loose = Tool(c, "project_file_read", R"({"path":"loose.csv"})");
+  EXPECT_EQ(Error(loose), "invalid_path");
+  EXPECT_TRUE(Diagnostic(loose).contains("trackedPaths")) << Diagnostic(loose);
 }
 TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
   const auto demo = directory.path / "demos/ja/finished";

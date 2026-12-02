@@ -52,6 +52,22 @@ auto SourcePath(const std::string& path, bool shell = false) -> bool {
 }
 }  // namespace
 
+auto TrackedDataPaths(const std::string& project_json)
+    -> std::vector<std::string> {
+  std::vector<std::string> paths;
+  for (const auto& raw : json::Array(
+           json::Get(json::Object(project_json), "trackedPaths", "[]"))) {
+    const auto path = json::String(raw);
+    if (!fs::valid_relative_path(path)) continue;
+    const auto first = *std::filesystem::path(path).begin();
+    if (first == "tsugumi.json" || first == "definitions" ||
+        first == "externals" || first == ".tsugumi")
+      continue;
+    paths.push_back(path);
+  }
+  return paths;
+}
+
 // Shape only the provider view. The saved transcript keeps the original bytes.
 auto FileResultForModel(std::string_view raw, size_t limit,
                         std::string_view reference) -> std::string {
@@ -433,6 +449,41 @@ auto Tools::FileOperation(const std::string& conversation,
                       "Reload external edits before running shell: " + path);
       initial[path] = disk_hash;
     }
+    // The project's tracked data, as read-only copies (clones where the
+    // file system has them): the command reads them, and only tsugumi.json,
+    // definitions/ and externals/ are saved back. attached/ and scratch/ are
+    // the workspace's own folders.
+    std::set<std::string> staged_data;
+    if (!boundary || !boundary->scoped())
+      for (const auto& tracked :
+           TrackedDataPaths(json::Text(snapshot, "project_json"))) {
+        const auto first = *std::filesystem::path(tracked).begin();
+        if (first == "attached" || first == "scratch") continue;
+        std::error_code error;
+        const auto status =
+            std::filesystem::symlink_status(root / tracked, error);
+        std::vector<std::string> files;
+        if (std::filesystem::is_regular_file(status)) {
+          files.push_back(tracked);
+        } else if (std::filesystem::is_directory(status)) {
+          for (const auto& file : fs::list_beneath(root, tracked).files)
+            files.push_back(tracked + '/' + file);
+        }
+        for (const auto& file : files) {
+          check_cancelled();
+          if (policy.Contains(file) || !staged_data.insert(file).second)
+            continue;
+          const auto staged = work / file;
+          std::filesystem::create_directories(staged.parent_path());
+          if (!fs::clone_beneath(root, file, staged))
+            fs::copy_beneath(root, file, staged,
+                             [&](std::string_view) { check_cancelled(); });
+          std::filesystem::permissions(staged,
+                                       std::filesystem::perms::owner_read |
+                                           std::filesystem::perms::group_read |
+                                           std::filesystem::perms::others_read);
+        }
+      }
     std::vector<std::string> mounts;
     std::vector<std::string> folder_resources;
     {
