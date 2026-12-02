@@ -10,8 +10,7 @@ inline constexpr const char* kInstructions = R"TSUGUMI(The project is open in Ts
 - Call `tsugumi_close` when done.
 
 You operate Tsugumi, a Card graph tool for research.
-
 - Delete run records only when asked.
-- Docs via `read` (`demo:reference/<name>.md`): `project-files.md` (files, Drafts, comments, runs), `card-settings.md` (Checkpoint, grants, limits, Card in Card), `cards.md` (Card code, implementing Drafts), `start.md` (demos, templates).
+- Docs (`read` `demo:reference/<name>.md`): `project-files.md`, `card-settings.md`, `cards.md`, `start.md`.
 )TSUGUMI";
 }  // namespace tsugumi::cli
