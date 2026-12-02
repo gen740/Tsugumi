@@ -133,6 +133,9 @@ writeShellApplication {
         fi
         sleep 2
       done
+      # The builder's shell ends but its container keeps running: stop it here,
+      # on success and failure alike.
+      container stop "$builder" >/dev/null 2>&1 || true
       builder=""
       [ ! -f "$out/log" ] || tail -10 "$out/log"
       [ ! -e "$out/failed" ] || exit 1

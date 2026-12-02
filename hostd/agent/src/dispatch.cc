@@ -34,6 +34,99 @@ auto LayoutToolFailure(FailureCode kind, const std::string& message)
                     {"diagnostic", json::Quote(message)},
                     {"args", "[]"}})}});
 }
+// At most this much text of one read reaches the model; offset continues.
+constexpr size_t kReadBytes = 16 * 1024;
+
+// read's text by lines, as pi's read pages it: the requested lines within
+// kReadBytes, with a note of where the next page starts.
+auto ReadLines(const std::string& text, const json::Members& args,
+               std::string_view origin) -> std::string {
+  const auto first = std::max<uint64_t>(
+      1, json::UInt(json::Get(args, "offset", "1"), 1));
+  const auto wanted = json::UInt(json::Get(args, "limit", "0"), 0);
+  std::vector<std::string_view> lines;
+  bool wrapped = false;
+  for (size_t at = 0; at < text.size();) {
+    const auto end = text.find('\n', at);
+    const auto length = end == std::string::npos ? text.size() - at : end - at;
+    auto rest = std::string_view(text).substr(at, length);
+    while (rest.size() > kReadBytes) {
+      auto split = kReadBytes;
+      while ((static_cast<unsigned char>(rest[split]) & 0xc0) == 0x80) --split;
+      lines.push_back(rest.substr(0, split));
+      rest.remove_prefix(split);
+      wrapped = true;
+    }
+    lines.push_back(rest);
+    at += length + 1;
+  }
+  if (lines.empty()) return std::string(origin);
+  if (first > lines.size())
+    throw Failure(FailureCode::invalid_range,
+                  "offset " + std::to_string(first) + " is past the last line " +
+                      std::to_string(lines.size()));
+  std::string out;
+  auto line = first;
+  for (; line <= lines.size(); ++line) {
+    if (wanted && line - first == wanted) break;
+    const auto& value = lines[line - 1];
+    if (!out.empty() && out.size() + value.size() + 1 > kReadBytes) break;
+    out.append(value);
+    const auto end = value.data() + value.size();
+    if (end == text.data() + text.size() || *end == '\n') out.push_back('\n');
+  }
+  if (line <= lines.size() || wrapped || !origin.empty())
+    out += "\n[Lines " + std::to_string(first) + "-" +
+           std::to_string(line - 1) + " of " + std::to_string(lines.size()) +
+           (line <= lines.size()
+                ? "; offset " + std::to_string(line) + " continues"
+                : std::string()) +
+           (wrapped ? "; long lines count as 16 KiB segments" : "") +
+           (origin.empty() ? std::string() : "; " + std::string(origin)) + ".]";
+  return out;
+}
+
+// The model's view of a read: text by lines; JSON records and images as
+// their tools give them.
+auto ReadView(std::string_view name, const json::Members& args,
+              ToolResult result) -> ToolResult {
+  if (result.is_error || !result.images.empty()) return result;
+  if (name == "demo_read") {
+    result.text = ReadLines(result.text, args, {});
+    return result;
+  }
+  auto envelope = LenientObject(result.text);
+  if (!envelope) return result;
+  if (name == "tool_result_read") {
+    result.text = ReadLines(json::Text(*envelope, "text"), args, {});
+    return result;
+  }
+  const auto reply = json::Text(*envelope, "reply");
+  const auto value = json::Object(json::Get(*envelope, "value", "{}"));
+  if (reply == "LogSlice") {
+    std::string origin;
+    if (json::Bool(json::Get(value, "truncated")))
+      origin = "the log's last " + std::to_string(json::Text(value, "text").size()) +
+               " bytes";
+    result.text = ReadLines(json::Text(value, "text"), args, origin);
+    return result;
+  }
+  if (reply != "FileContent") return result;
+  const auto bytes = json::Get(value, "bytes", "\"\"");
+  const auto size = json::Get(value, "size_bytes", "\"0\"");
+  if (!bytes.starts_with('"')) {
+    result.text = "Binary file of " + json::String(size, size) +
+                  " bytes; project_shell can examine it.";
+    return result;
+  }
+  std::string origin;
+  if (json::Get(value, "eof", "true") == "false")
+    origin = "the file's first " + std::to_string(json::String(bytes).size()) +
+             " of " + json::String(size, size) + " bytes";
+  result.text = ReadLines(json::String(bytes), args, origin);
+  return result;
+}
+
 auto ToolOutput(std::string_view raw, bool error,
                 std::vector<std::string> resources) -> ToolResult {
   auto split = SplitToolImages(raw);
@@ -116,7 +209,7 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
                   "Tool unavailable for the guide role");
   auto args = json::Object(call.arguments);
   // A model-side view choice (ModelView), not a project request field.
-  if (call.name == "project_inspect") args.erase("detail");
+  if (call.name == "project_inspect") args.erase("sections");
   if (call.name == "tools") {
     const auto family = json::Text(args, "family");
     std::vector<std::string> specs;
@@ -161,9 +254,12 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
         if (offset > block.text.size())
           throw Failure(FailureCode::invalid_request,
                         "Result offset exceeds total_bytes");
+        // read takes the whole result and pages it by lines (ReadView).
+        const uint64_t page = requested_call.name == "read"
+                                  ? block.text.size() + 1
+                                  : kResultPageBytes;
         const auto limit = std::clamp(
-            json::UInt(json::Get(args, "limit_bytes"), kResultPageBytes),
-            uint64_t{1}, uint64_t{kResultPageBytes});
+            json::UInt(json::Get(args, "limit_bytes"), page), uint64_t{1}, page);
         auto begin = static_cast<size_t>(offset);
         // Offsets refer to original UTF-8 bytes. Include a crossing character
         // on this page rather than returning invalid JSON text.
@@ -322,6 +418,19 @@ auto ToolDispatch::ExecuteTool(const std::string& conversation,
   return std::move(outcome.output);
 }
 
+auto ToolDispatch::CompleteReceipt(const std::string& conversation,
+                                   const std::string& call,
+                                   const std::string& result) -> void {
+  std::lock_guard lock(mutex);
+  const auto* sent = conversations->State(conversation).Receipt(call);
+  if (!sent || sent->state == "completed") return;
+  auto receipt = *sent;
+  receipt.state = "completed";
+  receipt.result = dependencies.scrub(result);
+  receipt.error = true;
+  conversations->PutReceipt(conversation, receipt);
+}
+
 auto ToolDispatch::ProjectOf(const std::string& conversation) -> std::string {
   std::lock_guard lock(mutex);
   return conversations->GetConversation(conversation).project;
@@ -355,19 +464,33 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
   hooks.execute_tool = [this, id, helper, boundary, role](const ToolCall& call,
                                                     std::stop_token stop) {
     try {
+      // A model calls only the tools it is offered; host operations behind
+      // them are reached through those tools.
+      if (!catalog.Offered(call.name, role))
+        throw Failure(FailureCode::not_found, "Unknown tool " + call.name);
       return ForModel(
           role, call,
           ExecuteTool(id, {}, call, true, stop, helper, boundary.get()));
     } catch (const Cancelled&) {
       throw;
     } catch (const Failure& error) {
-      // Host invariant failures terminate the turn; the model cannot repair
-      // them by changing its arguments or retrying the operation.
-      if (error.code == FailureCode::internal_error) throw;
-      return ToolResult{
-          LayoutToolFailure(error.code, error.what()), true, {}, {}};
+      // Every failure, internal ones included, is the call's result: the
+      // model sees its kind and cause and the turn goes on.
+      auto text = LayoutToolFailure(error.code, error.what());
+      // An operation whose outcome is unknown may still complete; its
+      // receipt stays open for operation_get to resolve.
+      if (error.code != FailureCode::outcome_unknown)
+        CompleteReceipt(id, call.id, text);
+      return ToolResult{std::move(text), true, {}, {}};
+    } catch (const json::DecodeFailure& error) {
+      auto text = LayoutToolFailure(FailureCode::invalid_request, error.what());
+      CompleteReceipt(id, call.id, text);
+      return ToolResult{std::move(text), true, {}, {}};
     } catch (const std::exception& error) {
-      return ToolResult{error.what(), true, {}, {}};
+      // Unclassified, as the core names such a failure.
+      auto text = LayoutToolFailure(FailureCode::internal_error, error.what());
+      CompleteReceipt(id, call.id, text);
+      return ToolResult{std::move(text), true, {}, {}};
     }
   };
   hooks.event = [this, id](const RuntimeEvent& e) {
@@ -384,7 +507,14 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
   hooks.reconcile_tool =
       [this, id, role, boundary](const ToolCall& requested_call) -> std::optional<ToolResult> {
     std::lock_guard lock(mutex);
-    const auto call = catalog.ResolveCall(requested_call, role);
+    ToolCall call;
+    try {
+      call = catalog.ResolveCall(requested_call, role);
+    } catch (const Failure& error) {
+      // The saved call names no tool for this role; that is its result.
+      return ToolResult{
+          LayoutToolFailure(error.code, error.what()), true, {}, {}};
+    }
     if (call.name == "delegate") {
       std::vector<const StoredHelper*> helpers;
       for (const auto& helper : conversations->State(id).helpers)
@@ -420,12 +550,11 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
     if (receipt->state == "completed")
       return ToolOutput(receipt->result, receipt->error,
                         ToolResources(id, boundary.get()));
-    return ToolResult{
-        "Operation outcome is unknown. Query operation_get with op_id=" +
-            receipt->operation + " before continuing.",
-        true,
-        {},
-        {receipt->project}};
+    return ToolResult{"No result was recorded for this call (op_id=" +
+                          receipt->operation + ").",
+                      true,
+                      {},
+                      {receipt->project}};
   };
   if (boundary) {
     const auto reconcile = hooks.reconcile_tool;
@@ -458,7 +587,7 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
         }
         auto result = host.scoped_reconcile(id, ProjectOf(id), boundary->identity,
                                       call, reconcile(call));
-        if (result) return ForModel(role, call, std::move(*result));
+        if (result) return ForModel(role, requested_call, std::move(*result));
         return std::nullopt;
       } catch (const std::exception& error) {
         return ToolResult{error.what(), true, {}, {}};
@@ -485,8 +614,21 @@ auto ToolDispatch::ForModel(ModelRole role, const ToolCall& requested, ToolResul
   } catch (const std::exception&) {
   }
   const auto args = LenientObject(call.arguments).value_or(json::Members{});
+  if (requested.name == "read" && call.name == "run_record" && !result.is_error) {
+    const auto read = LenientObject(requested.arguments).value_or(json::Members{});
+    if (const auto port = RecordValueRead(json::Text(read, "path"))) {
+      const auto value = RecordValueText(result.text, port->first, port->second);
+      if (!value) return {value.error(), true, {}, std::move(result.resource_ids)};
+      result.text = ReadLines(*value, read, {});
+      return result;
+    }
+  }
   result.text = ModelView(call.name, args, std::move(result.text),
                           call.name == "run_record" && catalog.Allows("run_value_read", role));
+  if (requested.name == "read")
+    return ReadView(call.name,
+                    LenientObject(requested.arguments).value_or(json::Members{}),
+                    std::move(result));
   return result;
 }
 
@@ -557,8 +699,9 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       conversations->OwnConversation(id, human);
       const auto role = conversations->GetConversation(id).role == A::ConversationRole::guide
                             ? ModelRole::Guide : ModelRole::Main;
-      const auto call = catalog.ResolveCall(
-          {p->op_id()->str(), p->name()->str(), p->arguments_json()->str()}, role);
+      const ToolCall requested{p->op_id()->str(), p->name()->str(),
+                               p->arguments_json()->str()};
+      const auto call = catalog.ResolveCall(requested, role);
       std::shared_ptr<std::stop_source> shell_stop;
       const auto shell_key = std::make_pair(id, call.id);
       if (call.name == "project_shell" || call.name == "project_copy" ||
@@ -578,7 +721,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       // tool history as model-issued calls.
       auto execute = [&]() -> ToolResult {
         if (!shell_stop)
-          return ExecuteTool(id, project, call, false, shutdown.get_token());
+          return ExecuteTool(id, project, requested, false, shutdown.get_token());
         struct Registration {
           ToolDispatch& tools;
           std::pair<std::string, std::string> key;
@@ -614,7 +757,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
         event(A::EventKind::toolStarted, call.arguments, true);
         try {
           auto result =
-              ExecuteTool(id, project, call, false, shell_stop->get_token());
+              ExecuteTool(id, project, requested, false, shell_stop->get_token());
           event(A::EventKind::toolFinished, result.text, !result.is_error);
           return result;
         } catch (const std::exception& error) {
@@ -622,10 +765,10 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
           throw;
         }
       };
-      auto result = ForModel(role, call, execute());
+      auto result = ForModel(role, requested, execute());
       A::ToolResultT reply;
       reply.text = call.name == "project_shell" && !result.is_error
-          ? FileResultForModel(result.text, kShellResultBytes,
+          ? FileResultForModel(result.text, kResultBytes,
                                "read the saved toolFinished event for call " +
                                    json::Quote(call.id) + " with agent_events in conversation " +
                                    json::Quote(id))

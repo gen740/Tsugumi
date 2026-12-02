@@ -75,7 +75,7 @@ export abstract class SessionConnection extends Observable {
   }
 
   start(action: StartAction = 'start') {
-    // Shown as starting at once: the loading card, never a "stopped" page.
+    // Shown as starting at once: the loading screen, never a "stopped" page.
     if (this.environment.state === 'stopped' || action !== 'start') {
       this.environment = { state: 'starting', message: '' }
     }

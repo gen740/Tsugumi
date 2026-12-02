@@ -39,93 +39,106 @@
   ],
   "hostTools": [
     {
+      "name": "read",
+      "description": "Read a project file, attached path, run, artifact, demo/reference, or tool result. Text pages by line; images return as images."
+    },
+    {
+      "name": "edit",
+      "description": "Replace one exact match in a project file and save (layout.bin as JSON)."
+    },
+    {
+      "name": "add_note",
+      "description": "Add a Markdown sticky note next to a Card.",
+      "mutating": true
+    },
+    {
       "name": "view_windows",
-      "description": "List the open Card view windows of the current project. Use a window's session to send input or take a snapshot."
+      "description": "List the open Card view windows of the project, each with its session."
     },
     {
       "name": "view_input",
-      "description": "Send one synthetic input to a Dawn view. Coordinates are logical pixels from the top left, or movement while locked. Pointer kinds are move (0), down (1), up (2), wheel (3), and leave (4). Key kinds are down (0) and up (1), with USB HID usage codes. Modifiers are shift, control, alt and meta in bits 0 to 3. Send committed text as UTF-8. Gamepad kinds are connected (0), changed (1), and disconnected (2), with W3C standard button bits, signed stick axes and unsigned triggers.",
+      "description": "Send one synthetic input to a Card view. Coordinates are logical pixels from the top left (movement while the pointer is locked). Pointer kind: move 0, down 1, up 2, wheel 3, leave 4. Key kind: down 0, up 1; code is a USB HID usage. modifiers bits 0-3: shift, control, alt, meta. Text is committed UTF-8. Gamepad kind: connected 0, changed 1, disconnected 2, with W3C standard button bits, signed stick axes and unsigned triggers.",
       "mutating": true
     },
     {
       "name": "view_snapshot",
-      "description": "Capture the current frame of an open Card view as an offscreen PNG and show it as an image. Pass the session returned by view_windows."
+      "description": "Capture an open Card view's current frame as a PNG image."
     },
     {
       "name": "nix_path_lock_update",
-      "description": "Update tsugumi.lock for the root project, or an external selected by project_path (externals/<id>). Supply name to update one declaration, or omit it to update all declarations. Each updated declaration is resolved to its URL's current revision, even when the URL is unchanged; with a name, other entries keep their pins; without one, undeclared entries are removed.",
+      "description": "Resolve nixPath declarations to their URLs' current revisions in tsugumi.lock. name: one declaration (others keep their pins); omitted: all, removing undeclared entries. Each declaration resolves on its own; failures are reported by name, and a URL without a revision or immutable URL is not locked. project_path: externals/<id>; omitted means the root.",
       "mutating": true
     },
     {
       "name": "version_diff",
-      "description": "Read the code and settings diff of a saved version against its first parent, or against from_commit. Covers tsugumi.json, Card definitions and code in src/; data files and layout.bin are left out. Long diffs are cut (truncated)."
+      "description": "Read a version's diff of tsugumi.json, Card definitions and code against its first parent or from_commit; data files and layout.bin are left out. Long diffs are truncated."
     },
     {
       "name": "version_find",
-      "description": "Narrow recorded history to past trials without a run id. Lists versions that changed card (a Card key; newest first, kinds narrows how), each version's runs (whole and saved_inputs say whether a run settles a result: only a whole run without saved inputs does) and what observe (default card) recorded in them: its latest invocation's outputs by content hash, compared as same, changed or unknown with the newest whole run without saved inputs of an earlier version that recorded observe. Results carry card:, run: and invocation links and say what could not be read. A different hash says only that content differs; read the values with run_record and tools family runs action value. limit is the number of versions, default 10, max 30."
+      "description": "List versions that changed card (newest first; kinds narrows the change kinds), their runs (whole and saved_inputs mark runs that settle a result) and the content hashes of observe's (default card) latest outputs in each, compared with the previous settling run: same, changed or unknown. limit: versions, default 10, max 30."
     },
     {
       "name": "tool_result_read",
-      "description": "Read saved tool output by call_id. Returns text, next_offset, total_bytes and eof; offsets are UTF-8 bytes, pages default/max 2048 bytes."
+      "description": "Read a page of saved tool output by call_id; offsets are UTF-8 bytes, pages at most 2048 bytes."
     },
     {
       "name": "attached_folder_read",
-      "description": "Read a registered folder: a file page with total size and next offset, or sorted directory entries. folder is its registered absolute path; path is relative. Pages default to 256 KiB, max 1 MiB."
+      "description": "Read a page of a file, or the sorted entries of a directory, in a registered folder. folder: its absolute path; path: relative to it. limit_bytes default 256 KiB, max 1 MiB."
     },
     {
       "name": "project_copy",
-      "description": "Copy files into Card sources without loading bytes into the model, import an attached project into externals (folder + id), or copy a Card and its complete definition closure from an attached project or bundled demo. source: attached (folder + files, folder + id, or folder + card + id), card or scratch (files), demo (demo = language-qualified demo_list path, card = source Card id, id = destination Card id); Card copies and project imports accept project_path, x, y. base_rev is the inspected revision.",
+      "description": "Copy without passing bytes through the model. source attached: folder + files, folder + id (a project into externals) or folder + card + id (a Card); card or scratch: files; demo: demo (a demo: path) + card + id. Card and project copies take project_path, x, y. Returns paths, sizes and hashes.",
       "mutating": true
     },
     {
       "name": "project_edit",
-      "description": "Apply guarded changes atomically; returns the save result. Structured selectors use field for object members or match for array keys; old_value/new_value use present to distinguish absence from a JSON value. Text replacement expects one match unless expected_matches is given. File put/remove/move use inspected hashes or missing flags. Moving a subgraph’s _card.json within its project also moves the child project. Host path grants reference a name declared in the containing tsugumi.json. Examples: demo_read reference/cards.md.",
+      "description": "Apply guarded edits to project files atomically; returns the save result. A JSON edit's selector steps are field (object member) or match (array element); present false means absent. A text edit expects one match unless expected_matches. Moving a subgraph's _card.json moves its child project.",
       "mutating": true
     },
     {
       "name": "project_connect",
-      "description": "Connect Card ports atomically. An output can feed several inputs. Replaces the wire at the destination input, or adds a wire to a Draft. Returns the save result. project_path selects an external project; omitted means root.",
+      "description": "Wire from_card.from_port to to_card.to_port, replacing the destination input's wire; a Draft end has an empty port. Returns the save result. project_path: externals/<id>; omitted means the root.",
       "mutating": true
     },
     {
       "name": "project_make_subgraph",
-      "description": "Move Cards and their sources atomically into the subgraph at externals/<id>/. Reserve id with card_id. project_path selects a child project; omitted means root.",
+      "description": "Move Cards and their sources into a new Card in Card at externals/<id>/ atomically. id: reserved with card_id. project_path: externals/<id>; omitted means the root.",
       "mutating": true
     },
     {
       "name": "project_delete_cards",
-      "description": "Delete Cards as the canvas does, in one atomic save that versions keep: their definitions and sources, a Card in Card's project, and their wires, boundary ends and layout. cards are Card paths in one project (outer/step for a Card inside outer); base_rev is the rev you inspected, and a stale one is refused. Returns the save result.",
+      "description": "Delete Cards with their definitions, sources, child projects, wires, boundary ends and layout in one save. cards: Card paths in one project (outer/step inside outer). Returns the save result.",
       "mutating": true
     },
     {
       "name": "project_layout",
-      "description": "Arrange Card positions or untangle port order atomically; returns the save result. project_path selects an external project; omitted means root.",
+      "description": "Arrange Card positions or untangle port order atomically; returns the save result. project_path: externals/<id>; omitted means the root.",
       "mutating": true
     },
     {
       "name": "template_list",
-      "description": "List available Project and Host templates with their exact names and store identifiers."
+      "description": "List Project and Host templates with their names and stores."
     },
     {
       "name": "template_copy",
-      "description": "Copy a stored template into the workflow with fresh Card IDs and its internal wiring. Choose an exact name and store from template_list.",
+      "description": "Copy a template into the workflow with fresh Card ids, keeping its internal wiring. name and store: as templates.list returns them.",
       "mutating": true
     },
     {
       "name": "template_add",
-      "description": "Add a local template folder to the chosen store.",
+      "description": "Add a local template folder to a store.",
       "mutating": true
     },
     {
       "name": "template_import",
-      "description": "Import a template from a public HTTPS Git repository into the chosen store.",
+      "description": "Import a template from a public HTTPS Git repository into a store.",
       "mutating": true
     }
   ],
   "runWait": {
-    "description": "A wait returns as soon as the run ends. For long builds, use 300 seconds per call if the client tool deadline allows. Returns still_running, wait_reason (ended, timeout or idle) and, while running, a suggested run_status call in continue. value.active lists the Cards in progress with their stage, from Nix evaluation on; finished_cards lists the Cards that have ended, with their state. A failed run lists up to five failed_cards with failures and log tails. failed_cards_more counts the rest. For all Cards use tools family runs action latest with run_id."
+    "description": "Returns state, active/finished Cards, and failed Card log tails."
   },
-  "saveNote": "Whole-document changes for project creation or restructuring; small edits use project_edit. Stale base_rev is refused. PutDefinition keep_readme and keep_comments preserve the existing files; fill_description fills an empty description. PutSource base_hash guards replacement. Examples: demo_read reference/cards.md.",
+  "saveNote": "PutDefinition keep_readme and keep_comments keep the existing files; PutSource base_hash guards replacement.",
   "notForModels": [
     {
       "request": "ProjectSaveRequest",
@@ -146,22 +159,29 @@
         "terminal_since",
         "live"
       ]
+    },
+    {
+      "request": "RunRequest",
+      "fields": [
+        "inputs"
+      ]
     }
   ],
   "draftRequest": {
     "root": "the root workflow",
     "child": "the child workflow {scope}",
-    "text": "Implement these Draft Cards in {where}, matching their description, content and existing connections, keeping their ids. Each implementation is one project_edit containing its definition, sources and every incoming, outgoing and boundary wire end rebound to a real port; ends on remaining Drafts stay without a port. Preserve the existing README.md description and body, and fill an empty description in that edit. Read demo_read reference/cards.md and the SDK guide. Once the wired definition is saved, build its API locally with evaluate_nix using (import ./. { inherit params inputs; }).api and build: true. Then check them with project_validate, run the workflow once from its trigger Card and check each Card's result with run_record.\n{list}"
+    "text": "Implement these Draft Cards in {where}, keeping their ids and matching their README and wires (see demo:reference/cards.md). Save files and rebound wires together, verify with project.validate, run from the trigger Card, and read each result (run:<id>/<card>).\n{list}"
   },
   "commentRequest": {
-    "text": "The user left comments on these Cards in {where}; do what they ask. By default the Card a comment is on changes, keeping its id and wiring; a comment may ask for new Cards or a split (project_edit for the Cards and connections in one atomic save). A Draft among them is implemented following its comments. Comments with finding=true are observations, not change requests. The save that does what a comment asks also resolves it: project_edit of the Card's _comments.json with that comment's \"resolved\": true and a one-line \"resolution\" in the user's language; Tsugumi records which Cards that save changed. How to write code Cards: demo_read reference/cards.md. Then check them with project_validate, run what changed once and check each result with run_record; a result that is not what its comment asks means the work is not done. A comment you cannot do stays open, with the reason in your reply.\n{list}"
+    "text": "Apply the user's comments in {where} (ignore finding=true), keeping ids/wiring unless asked to add or split Cards. Implement any Draft per its comments. Resolve applied comments in _comments.json (\"resolved\": true, one-line \"resolution\" in the user's language) in the same save; leave others open and explain why. See demo:reference/cards.md. Validate with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
   },
   "delegateTool": {
     "name": "delegate",
-    "description": "Run helper tasks; returns reports, errors and trace locations. Each helper receives its instruction and the shared system prompt. Card sets are exact paths with no implicit descendants; supply all three sets for scoped work. Cards wired upstream of any Card in the sets are readable too. depth/count default to 0/0 and control child delegation. Details: helpers Skill."
+    "description": "Run parallel helper Agents. Card sets are exact paths; upstream Cards are also readable."
   },
   "guide": {
     "tools": [
+      "read",
       "project_inspect",
       "project_file_list",
       "project_file_read",
@@ -175,7 +195,7 @@
     ],
     "showTool": {
       "name": "guide_show",
-      "description": "Point at the UI and show a speech bubble, reply choices and action buttons. Actions run when the user presses a button. Returns acknowledgment."
+      "description": "Point at a UI element with a speech bubble, reply choices and action buttons; an action runs when the user presses its button. Returns an acknowledgment."
     },
     "shown": "Shown. Nothing has happened yet: the user decides whether to press a button.",
     "controls": [
@@ -435,72 +455,75 @@
   },
   "modelTools": {
     "core": [
-      "project_edit",
-      "nix_path_lock_update",
-      "project_copy",
-      "project_connect",
-      "project_inspect",
-      "card_id",
-      "project_file_list",
-      "project_file_read",
+      "read",
+      "edit",
       "project_shell",
-      "input_types",
-      "evaluate_nix",
-      "project_validate",
-      "run_plan",
+      "project_inspect",
       "run",
       "run_status",
-      "run_history",
-      "run_invocations",
-      "run_record",
-      "log_range",
-      "artifact_list",
-      "artifact_read",
-      "tool_result_read",
-      "template_list",
-      "demo_list",
-      "demo_read",
-      "delegate",
-      "project_save"
+      "delegate"
     ],
     "families": [
       {
-        "name": "files",
+        "name": "project",
         "actions": [
           {
-            "name": "stat",
-            "tool": "project_file_stat"
+            "name": "add_note",
+            "tool": "add_note"
           },
           {
-            "name": "format",
-            "tool": "project_file_format"
+            "name": "validate",
+            "tool": "project_validate"
           },
           {
-            "name": "attached",
-            "tool": "attached_folder_read"
+            "name": "card_id",
+            "tool": "card_id"
+          },
+          {
+            "name": "connect",
+            "tool": "project_connect"
+          },
+          {
+            "name": "copy",
+            "tool": "project_copy"
+          },
+          {
+            "name": "delete_cards",
+            "tool": "project_delete_cards"
+          },
+          {
+            "name": "layout",
+            "tool": "project_layout"
+          },
+          {
+            "name": "make_subgraph",
+            "tool": "project_make_subgraph"
           },
           {
             "name": "reload",
             "tool": "project_reload"
-          }
-        ]
-      },
-      {
-        "name": "sdk",
-        "actions": [
-          {
-            "name": "dependencies",
-            "tool": "card_dependencies"
           },
           {
-            "name": "output_types",
-            "tool": "output_types"
+            "name": "save",
+            "tool": "project_save"
           }
         ]
       },
       {
         "name": "runs",
         "actions": [
+          {
+            "name": "history",
+            "tool": "run_history"
+          },
+          {
+            "name": "invocations",
+            "tool": "run_invocations"
+          },
+          {
+            "name": "plan",
+            "tool": "run_plan"
+          },
           {
             "name": "cancel",
             "tool": "run_cancel"
@@ -512,6 +535,31 @@
           {
             "name": "value",
             "tool": "run_value_read"
+          }
+        ]
+      },
+      {
+        "name": "sdk",
+        "actions": [
+          {
+            "name": "input_types",
+            "tool": "input_types"
+          },
+          {
+            "name": "output_types",
+            "tool": "output_types"
+          },
+          {
+            "name": "evaluate_nix",
+            "tool": "evaluate_nix"
+          },
+          {
+            "name": "dependencies",
+            "tool": "card_dependencies"
+          },
+          {
+            "name": "lock_update",
+            "tool": "nix_path_lock_update"
           }
         ]
       },
@@ -529,23 +577,6 @@
           {
             "name": "snapshot",
             "tool": "view_snapshot"
-          }
-        ]
-      },
-      {
-        "name": "canvas",
-        "actions": [
-          {
-            "name": "layout",
-            "tool": "project_layout"
-          },
-          {
-            "name": "make_subgraph",
-            "tool": "project_make_subgraph"
-          },
-          {
-            "name": "delete_cards",
-            "tool": "project_delete_cards"
           }
         ]
       },
@@ -596,16 +627,16 @@
           {
             "name": "operation",
             "tool": "operation_get"
-          },
-          {
-            "name": "validate_layout",
-            "tool": "layout_validate"
           }
         ]
       },
       {
         "name": "templates",
         "actions": [
+          {
+            "name": "list",
+            "tool": "template_list"
+          },
           {
             "name": "copy",
             "tool": "template_copy"
@@ -622,6 +653,8 @@
       }
     ],
     "scoped": [
+      "read",
+      "edit",
       "project_edit",
       "project_copy",
       "project_connect",
@@ -655,7 +688,8 @@
       "tool_result_read",
       "demo_list",
       "demo_read",
-      "delegate"
+      "delegate",
+      "artifact_read"
     ]
   }
 }

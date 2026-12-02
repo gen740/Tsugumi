@@ -2,8 +2,12 @@
 // reply; these views shape it for a model's context.
 #pragma once
 
+#include <expected>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "tsugumi/util/json_object.hh"
 
@@ -13,13 +17,24 @@ namespace tsugumi::agent {
  *  and binary schemas dropped from ports, anywhere in a reply. */
 auto DecodeRecordedValues(std::string reply) -> std::string;
 
-/** A project snapshot as Cards, wires, files, settings, diagnostics and the
- *  last run. */
-auto InspectSummary(const json::Members& snapshot) -> json::Members;
+/** A project snapshot's chosen sections as objects: cards, wires, files,
+ *  settings, notes, diagnostics, run, layout and definitions. No sections
+ *  means all but layout and definitions. */
+auto InspectSummary(const json::Members& snapshot,
+                    const std::set<std::string>& sections = {}) -> json::Members;
 
 /** A SaveResult as what changed, the diagnostics and the changed Cards'
  *  resolved ports, without the echoed documents. */
 auto SaveSummary(const json::Members& save) -> json::Members;
+
+/** The side and port a read of run:<id>/<card>#<n>/<side>/<port> names. */
+auto RecordValueRead(std::string_view path)
+    -> std::optional<std::pair<std::string, std::string>>;
+
+/** One value of a RecordResult reply, decoded and indented. */
+auto RecordValueText(std::string_view reply, const std::string& side,
+                     const std::string& port)
+    -> std::expected<std::string, std::string>;
 
 /** The model's view of a tool's reply text. arguments are the resolved
  *  call's arguments. */

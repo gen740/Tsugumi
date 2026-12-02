@@ -105,7 +105,7 @@ interface Conversation {
   tools?: { id: string; name: string; result?: string; state: ToolState }[]
   messages: Message[]
   archive: Message[]
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+  context?: { tokens: number; windowTokens: number }
   summary?: string
 }
 
@@ -156,7 +156,8 @@ export class ChatController extends Observable {
   interruptedOperation?: InterruptedOperation
   sessions: SessionInfo[] = []
   currentId = ''
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number } = { inputTokens: 0, outputTokens: 0 }
+  /** How full the model's context was at the latest request. */
+  context = { tokens: 0, windowTokens: 0 }
   skills: Skill[] = []
   references: Reference[] = []
   /** Folders of this host attached to this chat: read by the Agent
@@ -286,7 +287,7 @@ export class ChatController extends Observable {
         this.busy = r.busy
         this.adoptInterruption(r)
         this.runWake = r.runWake !== false
-        this.usage = r.conversation.usage
+        this.context = { tokens: Number(r.conversation.context?.tokens ?? 0), windowTokens: Number(r.conversation.context?.windowTokens ?? 0) }
         this.provider = r.provider
       }
       if (permissions === this.permissionRevision) this.permissions = r.permissions ?? []
@@ -509,11 +510,12 @@ export class ChatController extends Observable {
     })
   }
 
-  compact() {
+  /** /compact: focus is what the summary should keep in view. */
+  compact(focus = '') {
     this.begin()
     this.status = COMPACTING
     this.changed()
-    void this.request('/api/chat/compact', { ...this.base, folders: this.folders }).catch((e) => this.fail(e))
+    void this.request('/api/chat/compact', { ...this.base, folders: this.folders, focus }).catch((e) => this.fail(e))
   }
 
   /** Demo mode ($demo, or a demo tour): the bird leads the user about the

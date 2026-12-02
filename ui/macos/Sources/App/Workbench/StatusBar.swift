@@ -128,6 +128,8 @@ struct StatusBar: View {
     .help(syncLabel + " · " + String(localized: "保存・同期の詳細"))
     .accessibilityLabel(String(localized: "確定 revision") + " \(session.rev) · " + syncLabel)
     .guideTarget("save")
+    // The versions open from here (the popover's 版の履歴…).
+    .guideTarget("versions")
     .popover(isPresented: $showSync, arrowEdge: .top) { syncDetail }
   }
 

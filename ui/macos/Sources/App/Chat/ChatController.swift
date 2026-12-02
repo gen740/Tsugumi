@@ -25,7 +25,6 @@ struct Skill: Identifiable, Hashable {
   let path: String
   let source: String
   let attachmentFolder: String
-  var always = false
   var scoped = false
   var scope: [String] = []
 }
@@ -42,7 +41,7 @@ func availableSkills(project: URL? = nil, folders: [String], conversationID: Str
     if path == "builtin:demo" { return ChatController.demoSkill }
     let folder = s["source_folder"] as? String ?? ""
     let source = path.hasPrefix("builtin:") ? "Tsugumi" : folder == project?.appendingPathComponent("skills").path ? String(localized: "プロジェクト") : URL(fileURLWithPath: folder).lastPathComponent
-    return Skill(name: s["name"] as? String ?? "", description: ChatController.builtinSkillDescription(path) ?? s["description"] as? String ?? "", path: path, source: source, attachmentFolder: s["attachment_folder"] as? String ?? "", always: s["always"] as? Bool ?? false, scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
+    return Skill(name: s["name"] as? String ?? "", description: ChatController.builtinSkillDescription(path) ?? s["description"] as? String ?? "", path: path, source: source, attachmentFolder: s["attachment_folder"] as? String ?? "", scoped: s["scoped"] as? Bool ?? false, scope: s["scope"] as? [String] ?? [])
   }
   let missing = (value["folders"] as? [[String: Any]] ?? []).filter { $0["status"] as? Tsugumi_Host_SkillStatus != .ready }.compactMap { $0["path"] as? String }
   return (skills, missing)
@@ -136,7 +135,7 @@ final class ChatController {
   private(set) var contextFull = false
   private(set) var sessions: [SessionInfo] = []
   private(set) var currentId: String = ""
-  private(set) var usage = Usage()
+  private(set) var context = ContextSize()
   private(set) var skills: [Skill] = []
   var references: [Reference] = []
   /// Folders of the Mac attached to this chat: shared read-only with the
@@ -355,7 +354,7 @@ final class ChatController {
       }
       let conv = await agent.conversation
       guard !Task.isCancelled, self.agent === agent, selection == answer else { return }
-      usage = conv.usage
+      context = conv.context
       modelBinding = await agent.modelBinding
       await adoptInterruption(agent)
       guard !Task.isCancelled, self.agent === agent, selection == answer else { return }
@@ -518,7 +517,7 @@ final class ChatController {
       await stopping?.value
       do {
         skills = try await loadSkillMetadata(conversationID: agent.id)
-        guard await attachSkillFolders(skills.filter { $0.always || Set(used.map(\.name)).contains($0.name) }) else {
+        guard await attachSkillFolders(skills.filter { Set(used.map(\.name)).contains($0.name) }) else {
           events(.error(status?.message ?? RPCError.disconnected.localizedDescription))
           return
         }
@@ -748,7 +747,8 @@ final class ChatController {
     }
   }
 
-  func compact() {
+  /// /compact: focus is what the summary should keep in view.
+  func compact(focus: String = "") {
     guard ready, let agent else { return }
     let events = begin()
     status = .info(String(localized: "会話を圧縮しています…"))
@@ -757,7 +757,7 @@ final class ChatController {
       await stopping?.value
       await CorePreferences.shared.reload()
       await agent.setProvider(provider)
-      await agent.compact(events: events)
+      await agent.compact(focus: focus, events: events)
     }
   }
 
@@ -964,7 +964,7 @@ final class ChatController {
         await adoptInterruption(agent)
         guard number == answer, self.agent === agent else { return }
         if revision == contentRevision { load(conversation) }
-        usage = conversation.usage
+        context = conversation.context
         modelBinding = await agent.modelBinding
         refreshSessions()
       } catch {

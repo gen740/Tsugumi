@@ -7,6 +7,11 @@
 // Every project gets its own tsugumid, started here:
 //
 //   uid            a fixed uid per project (kept in /persist/tsugumi/uids)
+//                  for the core and its Cards, and a second one for the
+//                  Agent's commands (shell-uids), which cannot open the
+//                  core's private files: its RPC socket, the execution-broker
+//                  capability (on the private /run/tsugumi, never on the
+//                  share), run history and run scratch
 //   namespaces     mount, PID, IPC and UTS; only /project and /control of
 //                  this project are visible (the share, the store disk and
 //                  other projects are not); a private /tmp
@@ -22,6 +27,8 @@
 //                  roots are removed only by an explicit user action
 //   build CPU      /run/tsugumi-build-cpu answers a project's process the CPU
 //                  time of the daemon processes serving it (build_cpu.hh)
+//   shell          /run/tsugumi-shell runs a core's project_shell command as
+//                  the project's shell user (shell_launch.hh)
 //
 // The guest opens the persistent control stream to host port 1024. The
 // host connects to 1025 for project RPC and 1026 for raw terminal streams.
@@ -76,6 +83,7 @@
 
 #include "build_cpu.hh"
 #include "control_wire.hh"
+#include "shell_launch.hh"
 #include "tsugumi/runtime_support/cache_usage.hh"
 #include "tsugumi/util/process.hh"
 #include "tsugumi/workerd/store.hh"
@@ -158,6 +166,7 @@ struct Project {
   std::string id;
   int slot = -1;
   uid_t uid = 0;
+  uid_t shell_uid = 0;  // the Agent's commands (project_shell)
   pid_t pid = 0;  // tini, PID 1 of the project's PID namespace
   bool running = false;
   int ready_watch = -1;
@@ -244,12 +253,14 @@ std::string cgroup_dir(const std::string& id) {
   return "/sys/fs/cgroup/tsugumi/" + id;
 }
 
-// The uid of a project, allocated once and kept on the store disk.
-uid_t uid_for(const std::string& id) {
+// A uid of a project, allocated once and kept on the store disk: the core's
+// from 20001 (uids), the shell's from 120001 (shell-uids).
+uid_t allocate_uid(const std::string& id, const std::string& name,
+                   uid_t first) {
   fs::create_directories(opt.state);
-  std::string file = opt.state + "/uids";
+  std::string file = opt.state + "/" + name;
   std::map<std::string, uid_t> uids;
-  uid_t next = 20001;
+  uid_t next = first;
   {
     std::ifstream in(file);
     std::string pid;
@@ -261,14 +272,20 @@ uid_t uid_for(const std::string& id) {
   }
   if (auto it = uids.find(id); it != uids.end()) return it->second;
   std::ofstream(file, std::ios::app) << id << " " << next << "\n";
-  logf("uid {} for {} ({} known)", next, id, uids.size());
+  logf("{} {} for {} ({} known)", name, next, id, uids.size());
   return next;
 }
+uid_t uid_for(const std::string& id) { return allocate_uid(id, "uids", 20001); }
+uid_t shell_uid_for(const std::string& id) {
+  return allocate_uid(id, "shell-uids", 120001);
+}
 
-// The project's user in /etc/passwd and /etc/group (a tmpfs copy): Nix
-// needs a passwd entry and a home owned by the user.
-void ensure_user(const std::string& id, uid_t uid) {
-  std::string name = "p" + id.substr(0, 16);
+// A project's user in /etc/passwd and /etc/group (a tmpfs copy): Nix
+// needs a passwd entry and a home owned by the user. The core's user is
+// p<id>, the shell's s<id>.
+const std::string kShellHome = "/tmp/shell-home";
+void ensure_user(const std::string& id, uid_t uid, bool shell = false) {
+  std::string name = (shell ? "s" : "p") + id.substr(0, 16);
   auto has = [&](const char* file) {
     std::ifstream in(file);
     for (std::string line; std::getline(in, line);)
@@ -277,8 +294,9 @@ void ensure_user(const std::string& id, uid_t uid) {
   };
   if (!has("/etc/passwd"))
     std::ofstream("/etc/passwd", std::ios::app)
-        << name << ":x:" << uid << ":" << uid << ":Tsugumi project " << id
-        << ":/tmp/home:/bin/sh\n";
+        << name << ":x:" << uid << ":" << uid
+        << (shell ? ":Tsugumi project shell " : ":Tsugumi project ") << id
+        << ":" << (shell ? kShellHome : "/tmp/home") << ":/bin/sh\n";
   if (!has("/etc/group"))
     std::ofstream("/etc/group", std::ios::app) << name << ":x:" << uid << ":\n";
 }
@@ -288,6 +306,7 @@ void ensure_user(const std::string& id, uid_t uid) {
 struct ProjectView {
   std::string project;
   std::string control;
+  std::string broker_capability;  // written to kBrokerCapability, 0600
   std::string scratch;
   std::string history;
   std::string rpc;
@@ -349,6 +368,10 @@ const std::string kRpc = "/run/tsugumi-rpc";
 std::string rpc_dir(const std::string& id) { return kRpc + "/" + id; }
 // Where a project's Nix build client asks for its builds' CPU time.
 const std::string kBuildCpu = "/run/tsugumi-build-cpu";
+// Where a core asks for its Agent's commands (shell_launch.hh).
+const std::string kShell = "/run/tsugumi-shell";
+// The project's execution-broker capability, on its private /run/tsugumi.
+const std::string kBrokerCapability = "/run/tsugumi/broker-capability";
 
 // Mount namespace of one project: its folder and control folder at /project
 // and /control, the folders of the Mac it was
@@ -510,6 +533,20 @@ int project_main(void* arg) {
   ::dup2(a->log_fd, 1);
   ::dup2(a->log_fd, 2);
   enter_project_view(a->view);
+  // The core's alone: the project's shell user cannot read it, and it is not
+  // on the share, where every user of the project could.
+  if (!a->view.broker_capability.empty()) {
+    const int fd =
+        ::open(kBrokerCapability.c_str(),
+               O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) die("create the broker capability");
+    const auto& value = a->view.broker_capability;
+    if (::write(fd, value.data(), value.size()) !=
+            static_cast<ssize_t>(value.size()) ||
+        ::fchown(fd, a->uid, a->uid) != 0)
+      die("write the broker capability");
+    ::close(fd);
+  }
   // A fresh /proc for this PID namespace.
   if (::mount("proc", "/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC,
               nullptr) != 0)
@@ -570,6 +607,8 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   pr.slot = slot;
   pr.uid = uid_for(id);
   ensure_user(id, pr.uid);
+  pr.shell_uid = shell_uid_for(id);
+  ensure_user(id, pr.shell_uid, true);
   // The project's own folders: created, owned by its user, with `mode`.
   const auto prepare = [&](const std::string& path,
                            mode_t mode) -> std::expected<void, std::string> {
@@ -652,9 +691,10 @@ auto start_project(const G::StartT& request) -> G::ReplyT {
   if (request.rpc_trace) args.env.emplace_back("TSUGUMI_RPC_TRACE=1");
   args.env.push_back("TSUGUMI_VM_BUILD_CPU=" + kBuildCpu);
   args.env.emplace_back("TSUGUMI_EXECUTION_BROKER=vsock:1027");
-  args.env.emplace_back(
-      "TSUGUMI_EXECUTION_BROKER_CAPABILITY_FILE=/control/"
-      "execution-broker-capability");
+  args.env.push_back("TSUGUMI_EXECUTION_BROKER_CAPABILITY_FILE=" +
+                     kBrokerCapability);
+  args.env.push_back("TSUGUMI_VM_SHELL=" + kShell);
+  args.view.broker_capability = request.broker_capability;
   args.av = cstrings(args.argv);
   args.ev = cstrings(args.env);
   // The daemon renames server.ready into place from inside the guest, so
@@ -853,6 +893,235 @@ auto serve_build_cpu() -> void {
   }
   control_wire::BuildCpuServer(fd, build_cpu).Run();
   logf("stopped answering {}: {}", kBuildCpu, std::strerror(errno));
+  ::close(fd);
+}
+
+// ---- the Agent's commands ----
+
+// Commands one project may run at once (its core asks; a full project waits).
+constexpr int kShellCommandsPerProject = 8;
+std::map<std::string, int> shell_commands;  // guarded by mu
+
+// One command of a core's project_shell (protocol/vm_project.fbs): bash -c in
+// the project's namespaces and core cgroup, as the project's shell user, with
+// the VM's environment for a project. The reply carries its wait status.
+void shell_command(int conn) {
+  const auto peer = control_wire::PeerOf(conn);
+  std::string id;
+  pid_t target = 0;
+  uid_t shell_uid = 0;
+  {
+    std::lock_guard lock(mu);
+    for (const auto& [key, project] : projects)
+      if (peer && project.running && project.uid == peer->uid) {
+        id = key;
+        target = project.pid;
+        shell_uid = project.shell_uid;
+      }
+  }
+  std::ifstream cgroup("/proc/" + std::to_string(peer ? peer->pid : 0) +
+                       "/cgroup");
+  std::string line;
+  if (id.empty() || !std::getline(cgroup, line) ||
+      !control_wire::IsProjectCore(line, id)) {
+    ::close(conn);
+    return;
+  }
+  const timeval timeout{10, 0};
+  ::setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+  auto call = control_wire::ReadShellCall(conn);
+  const timeval forever{0, 0};
+  ::setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &forever, sizeof forever);
+  if (!call) {
+    ::close(conn);
+    return;
+  }
+  const auto reply = [&](const control_wire::shell_wire::ShellReplyT& value) {
+    const auto bytes = control_wire::EncodeShellReply(value);
+    control_wire::WriteAll(conn, bytes.data(), bytes.size());
+  };
+  {
+    std::lock_guard lock(mu);
+    if (shell_commands[id] >= kShellCommandsPerProject) {
+      control_wire::shell_wire::ShellReplyT busy;
+      busy.error = "too many commands are running in this project";
+      ::close(call->out);
+      ::close(call->err);
+      reply(busy);
+      ::close(conn);
+      return;
+    }
+    ++shell_commands[id];
+  }
+  struct Slot {
+    std::string id;
+    ~Slot() {
+      std::lock_guard lock(mu);
+      if (--shell_commands[id] == 0) shell_commands.erase(id);
+    }
+  } slot{id};
+  int status_pipe[2];
+  if (::pipe2(status_pipe, O_CLOEXEC) != 0) {
+    ::close(call->out);
+    ::close(call->err);
+    control_wire::shell_wire::ShellReplyT failed;
+    failed.error = "cannot open the command's status pipe";
+    reply(failed);
+    ::close(conn);
+    return;
+  }
+  // The child of this multithreaded process allocates nothing: prepared here.
+  std::vector<std::string> ns_paths;
+  for (const char* ns : {"ipc", "uts", "pid", "mnt"})
+    ns_paths.push_back("/proc/" + std::to_string(target) + "/ns/" + ns);
+  const std::string procs = cgroup_dir(id) + "/core/cgroup.procs";
+  std::vector<std::string> env;
+  for (auto& entry : project_env(id))
+    if (entry.starts_with("HOME="))
+      env.push_back("HOME=" + kShellHome);
+    else if (entry.starts_with("USER="))
+      env.push_back("USER=s" + id.substr(0, 16));
+    else
+      env.push_back(std::move(entry));
+  std::vector<std::string> argv = {opt.bash, "--noprofile", "--norc", "-c",
+                                   call->request.command};
+  const std::string cwd = call->request.cwd;
+  auto av = cstrings(argv);
+  auto ev = cstrings(env);
+  const int out = call->out, err = call->err, status_write = status_pipe[1];
+  const pid_t wrapper = ::fork();
+  if (wrapper == 0) {
+    // stdin is empty; stdout and stderr are the core's pipes; 3 reports the
+    // command's pid and then its wait status. Nothing else is inherited.
+    const int null = ::open("/dev/null", O_RDONLY);
+    if (null < 0 || ::dup2(null, 0) < 0 || ::dup2(out, 1) < 0 ||
+        ::dup2(err, 2) < 0 || ::dup2(status_write, 3) < 0 ||
+        ::syscall(SYS_close_range, 4u, ~0u, 0) != 0)
+      _exit(127);
+    int nsfd[4];
+    for (int i = 0; i < 4; ++i)
+      if ((nsfd[i] = ::open(ns_paths[i].c_str(), O_RDONLY | O_CLOEXEC)) < 0)
+        die("open a namespace");
+    for (int fd : nsfd)
+      if (::setns(fd, 0) != 0) die("setns");
+    // In the core's cgroup: stopping the project ends its commands too.
+    const int fd = ::open(procs.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0 || ::write(fd, "0", 1) != 1) die(procs.c_str());
+    ::close(fd);
+    // The shell user's home, on the project's private /tmp.
+    if (::mkdir(kShellHome.c_str(), 0700) != 0 && errno != EEXIST)
+      die("create the shell home");
+    if (::chown(kShellHome.c_str(), shell_uid, shell_uid) != 0 ||
+        ::chmod(kShellHome.c_str(), 0700) != 0)
+      die("own the shell home");
+    const pid_t inner = ::fork();
+    if (inner != 0) {
+      int st = 0;
+      if (inner > 0) {
+        // vmd ends the command when it cannot learn its pid or status.
+        if (::write(3, &inner, sizeof inner) != sizeof inner) {
+          ::kill(inner, SIGKILL);
+          _exit(127);
+        }
+        while (::waitpid(inner, &st, 0) < 0 && errno == EINTR) {
+        }
+        if (::write(3, &st, sizeof st) != sizeof st) _exit(127);
+      }
+      _exit(inner > 0 ? 0 : 127);
+    }
+    ::close(3);
+    ::setsid();  // its own process group, which vmd ends with the command
+    drop_to(shell_uid);
+    if (::chdir(cwd.c_str()) != 0) die(cwd.c_str());
+    sigset_t empty;
+    sigemptyset(&empty);
+    ::sigprocmask(SIG_SETMASK, &empty, nullptr);
+    ::execve(av[0], av.data(), ev.data());
+    die("exec bash");
+  }
+  ::close(out);
+  ::close(err);
+  ::close(status_write);
+  const int status_read = status_pipe[0];
+  control_wire::shell_wire::ShellReplyT result;
+  pid_t inner = 0;
+  const auto read_int = [&](auto& value, int wait_ms) -> bool {
+    pollfd ready{status_read, POLLIN, 0};
+    if (::poll(&ready, 1, wait_ms) <= 0) return false;
+    return ::read(status_read, &value, sizeof value) ==
+           static_cast<ssize_t>(sizeof value);
+  };
+  if (wrapper < 0 || !read_int(inner, -1) || inner <= 0) {
+    result.error = "the command did not start";
+  } else {
+    // The core half-closes the connection to end the command early.
+    bool ended = false;
+    int status = 0;
+    pollfd fds[2] = {{status_read, POLLIN, 0}, {conn, POLLIN, 0}};
+    for (;;) {
+      if (::poll(fds, 2, -1) < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (fds[0].revents) {
+        ended = read_int(status, 0);
+        break;
+      }
+      if (fds[1].revents) {
+        char byte;
+        const auto count = ::recv(conn, &byte, 1, MSG_DONTWAIT);
+        if (count > 0 || (count < 0 && (errno == EAGAIN || errno == EINTR)))
+          continue;
+        ::kill(-inner, SIGTERM);
+        if (!(ended = read_int(status, 250))) {
+          ::kill(-inner, SIGKILL);
+          ended = read_int(status, -1);
+        }
+        break;
+      }
+    }
+    // Background children do not outlive their command.
+    ::kill(-inner, SIGKILL);
+    if (ended)
+      result.status = status;
+    else
+      result.error = "the command's status was lost";
+  }
+  ::close(status_read);
+  if (wrapper > 0) {
+    std::unique_lock lock(mu);
+    exited.wait(lock, [&] { return exit_status.contains(wrapper); });
+    exit_status.erase(wrapper);
+  }
+  reply(result);
+  ::close(conn);
+}
+
+// Every project's core reaches the socket (0666); the peer's uid and cgroup
+// decide whose command it is.
+auto serve_shell() -> void {
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  std::strncpy(address.sun_path, kShell.c_str(), sizeof address.sun_path - 1);
+  ::unlink(kShell.c_str());
+  if (fd < 0 ||
+      ::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0 ||
+      ::chmod(kShell.c_str(), 0666) != 0 || ::listen(fd, 64) != 0) {
+    logf("cannot serve {} (project shell commands cannot run): {}", kShell,
+         std::strerror(errno));
+    if (fd >= 0) ::close(fd);
+    return;
+  }
+  for (;;) {
+    const int conn = ::accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
+    if (conn < 0) {
+      if (errno == EINTR || errno == ECONNABORTED) continue;
+      break;
+    }
+    std::thread(shell_command, conn).detach();
+  }
+  logf("stopped serving {}: {}", kShell, std::strerror(errno));
   ::close(fd);
 }
 
@@ -1522,5 +1791,6 @@ int main(int argc, char** argv) {
   std::thread(serve, rpc_listener, rpc).detach();
   std::thread(serve, terminal_listener, terminal).detach();
   std::thread(serve_build_cpu).detach();
+  std::thread(serve_shell).detach();
   control();
 }

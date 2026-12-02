@@ -45,9 +45,9 @@ export interface Conversation {
   tools: ToolRecord[]
   rows: ChatRow[]
   helpers?: { call_id: string; task: number; messages: ChatMessage[]; state: HelperState }[]
-  /** inputTokens: context of the last request (uncached, cache read and cache
-   *  written); the cache counts add up over the conversation. */
-  usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+  /** tokens: what the latest request sent (uncached, cache read and cache
+   *  written); windowTokens: the model's context window. */
+  context?: { tokens: number; windowTokens: number }
   summary?: string
 }
 

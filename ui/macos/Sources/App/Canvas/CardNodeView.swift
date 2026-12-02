@@ -48,9 +48,13 @@ struct CardNodeView: View {
   private var edit: DraftEdit? { data.draftEditing ? draftEdit : nil }
   private var z: CGFloat { CGFloat(zoom) }
   private func s(_ v: CGFloat) -> CGFloat { v * z }
+  /// A font at the zoom, never clamped: text larger than the rest of the
+  /// Card would run over its edges and its neighbours.
   private func font(_ size: CGFloat, _ weight: Font.Weight = .regular, mono: Bool = false) -> Font {
-    .system(size: max(6, size * z), weight: weight, design: mono ? .monospaced : .default)
+    .system(size: size * z, weight: weight, design: mono ? .monospaced : .default)
   }
+  /// Whether secondary text of `size` is large enough on screen to be drawn.
+  private func readable(_ size: CGFloat) -> Bool { size * z >= CardGeometry.minText }
 
   var body: some View {
     let g = CardGeometry(data)
@@ -67,7 +71,7 @@ struct CardNodeView: View {
       case .checkpoint: checkpointBody(outline: outline)
       default: routingBody(g, outline: outline)
       }
-      path.stroke(borderColor, style: StrokeStyle(lineWidth: selected ? 2.4 : 1, dash: data.isDraft ? [5 * z, 3 * z] : []))
+      path.stroke(borderColor, style: StrokeStyle(lineWidth: s(selected ? 2.4 : 1), dash: data.isDraft ? [5 * z, 3 * z] : []))
         .allowsHitTesting(false)
       portLabels(g)
       portMarks(g)
@@ -215,7 +219,7 @@ struct CardNodeView: View {
     let width = s(g.cardWidth - 20)
     let box = (text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
                                               options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                              attributes: [.font: NSFont.systemFont(ofSize: max(6, 11 * z))])
+                                              attributes: [.font: NSFont.systemFont(ofSize: 11 * z)])
     return box.height <= s(g.draftRow - 8)
   }
 
@@ -246,8 +250,10 @@ struct CardNodeView: View {
         }
         TimelineView(.periodic(from: .now, by: 30)) { t in
           let line = data.statusLine(now: t.date)
+          // Too small to read, it keeps its room (the name stays where it is).
           Text(verbatim: line.text).font(font(10)).foregroundStyle(line.color)
             .lineLimit(1).truncationMode(.tail)
+            .opacity(readable(10) ? 1 : 0)
             .help(line.hover ?? "")
         }
       }
@@ -366,11 +372,11 @@ struct CardNodeView: View {
 
   // MARK: Ports
 
-  /// Port names centred on their ports; hidden when there is no room (the
-  /// whole name and type then show on hover).
+  /// Port names centred on their ports; hidden when there is no room or they
+  /// would be too small to read (the whole name and type then show on hover).
   @ViewBuilder private func portLabels(_ g: CardGeometry) -> some View {
-    if g.showLabels(input: true) { ForEach(data.inputs, id: \.name) { p in label(p, g, output: false) } }
-    if g.showLabels(input: false) { ForEach(data.outputs, id: \.name) { p in label(p, g, output: true) } }
+    if readable(9.5), g.showLabels(input: true) { ForEach(data.inputs, id: \.name) { p in label(p, g, output: false) } }
+    if readable(9.5), g.showLabels(input: false) { ForEach(data.outputs, id: \.name) { p in label(p, g, output: true) } }
   }
 
   private func label(_ p: PortData, _ g: CardGeometry, output: Bool) -> some View {
@@ -396,14 +402,14 @@ struct CardNodeView: View {
   /// draws a wire to connect (it takes priority over moving the Card). The
   /// hit area is larger than the mark.
   private func portMarks(_ g: CardGeometry) -> some View {
-    let mark = g.shape == .card ? max(6, s(8)) : s(8)
+    let mark = s(8)
     let hit = g.portHitSize(zoom: z)
     return ZStack(alignment: .topLeading) {
       ForEach(data.inputs, id: \.name) { p in
         let pt = g.port(p.name, output: false)
-        RoundedRectangle(cornerRadius: max(1, s(1.5)))
+        RoundedRectangle(cornerRadius: s(1.5))
           .fill(Color(nsColor: .controlBackgroundColor))
-          .overlay(RoundedRectangle(cornerRadius: max(1, s(1.5))).strokeBorder(.secondary, lineWidth: 1.4))
+          .overlay(RoundedRectangle(cornerRadius: s(1.5)).strokeBorder(.secondary, lineWidth: s(1.4)))
           .frame(width: mark, height: mark)
           .frame(width: hit, height: hit)
           .contentShape(Rectangle())
@@ -436,7 +442,7 @@ struct CardNodeView: View {
   /// side (nothing is drawn until the pointer is over it).
   @ViewBuilder private func newPortMark(_ g: CardGeometry, output: Bool) -> some View {
     if let pt = g.newPortPoint(output: output) {
-      NewPortMark(mark: max(6, s(8)), hit: max(16, s(18)))
+      NewPortMark(mark: s(8), hit: max(16, s(18)))
         .position(x: s(pt.x), y: s(pt.y))
         .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("canvas"))
           .onChanged { (output ? onPortDrag : onInputDrag)?(CardGeometry.newPort, $0.location) }

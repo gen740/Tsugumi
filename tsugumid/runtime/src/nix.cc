@@ -101,7 +101,8 @@ auto project_pins(const Document& doc, const Store& store, const Node& node)
       entries.emplace(entry->name()->str(),
                       NixSource{entry->url()->str(),
                                 flatbuffers::GetString(entry->rev()),
-                                entry->narHash()->str()});
+                                entry->narHash()->str(),
+                                flatbuffers::GetString(entry->immutableUrl())});
   }
 
   LockedNixPath result;
@@ -114,10 +115,18 @@ auto project_pins(const Document& doc, const Store& store, const Node& node)
                                " needs an update to " + path +
                                "; run tsugumi lock update");
     const auto& source = line->second;
+    // A pin without a locked reference names content that its URL may no
+    // longer serve; it cannot be fetched again.
+    if (source.rev.empty() && source.immutable_url.empty())
+      throw std::runtime_error("nixPath " + json::Quote(name) + " in " + path +
+                               " has no revision or immutable URL for " +
+                               source.url);
     result.emplace(name, source);
-    identity.emplace(name, json::Encode(std::vector<std::string>{
-                               json::Quote(source.url), json::Quote(source.rev),
-                               json::Quote(source.nar_hash)}));
+    identity.emplace(name,
+                     json::Encode(std::vector<std::string>{
+                         json::Quote(source.url), json::Quote(source.rev),
+                         json::Quote(source.immutable_url),
+                         json::Quote(source.nar_hash)}));
   }
   return {std::move(result), json::Encode(identity)};
 }
@@ -193,7 +202,14 @@ auto NixRunner::prepared(const std::string& card, const std::string& key,
 NixRunner::~NixRunner() { evaluator_.reset(); }
 
 auto NixRunner::lock_source(const std::string& url) -> NixSource {
-  return evaluator().lock_source(url);
+  try {
+    return evaluator().lock_source(url);
+  } catch (const Failed&) {
+    throw;
+  } catch (const std::exception& e) {
+    throw Failed(FailureKind::nix_failed,
+                 "locking " + url + " failed: " + e.what(), {{"url", url}});
+  }
 }
 
 NixEvaluator& NixRunner::evaluator() {
@@ -413,7 +429,7 @@ auto NixRunner::configure_call(NixCall& call, const Document& doc,
       (expression_only ? "; expressionOnly = true" : "") + "; }";
   call.nix_dir = nix_dir_;
   call.core_nixpkgs = {"github:NixOS/nixpkgs", TSUGUMI_CARD_NIXPKGS_REV,
-                       TSUGUMI_CARD_NIXPKGS_NARHASH};
+                       TSUGUMI_CARD_NIXPKGS_NARHASH, ""};
   key.update(json::Quote(call.core_nixpkgs.rev));
   key.update(json::Quote(call.core_nixpkgs.nar_hash));
   key.update(call.needs_worker ? "worker" : "no-worker");

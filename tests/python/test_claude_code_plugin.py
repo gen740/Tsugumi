@@ -382,13 +382,15 @@ def test_tools_instructions_and_demo_catalog(plugin):
     names = [t["name"] for t in tools]
     assert "tsugumi_open" in names
     assert len(names) == len(set(names))
-    assert {"project_inspect", "project_save", "run", "run_record", "demo_read", "agent_decision_list", "agent_conversation_get"} <= set(names)
+    assert {"project_inspect", "read", "edit", "run", "run_status", "project_shell", "tools", "agent_decision_list", "agent_conversation_get"} <= set(names)
     assert not {"agent_access", "agent_access_resolve", "agent_decision_resolve"} & set(names)
-    # The plugin sees the same core tool catalog and Agent operations.
-    assert {"tools", "delegate", "demo_list", "project_edit"} <= set(names)
+    # Outside agents have their own subagents, so delegate is omitted from tools/list.
+    assert "delegate" not in names
+    # The rest is behind read's paths and the `tools` families.
+    assert not {"add_note", "project_edit", "run_record", "run_history", "demo_list", "demo_read"} & set(names)
     assert not any(name.startswith(("guide_", "agent_guide_")) for name in names)
     shared = json.loads((ROOT / "hostd/agent/Shared/agent.json").read_text())
-    assert set(shared["modelTools"]["core"]) <= set(names)
+    assert set(shared["modelTools"]["core"]) - {"delegate"} <= set(names)
     assert not {"agent_hello", "agent_tool_call_cancel", "agent_call_id", "agent_show", "agent_close"} & set(names)
     # The list is resent every turn: it names only the Agent operations that
     # read the person's side; the others stay callable.
@@ -410,16 +412,19 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert json.loads(text)["reply"] == "Failure", text
     text, error = mcp.call("tsugumi_open", {"folder": str(root / "proj"), "browser": False})
     assert not error, text
-    text, error = mcp.call("tools", {"family": "files"})
+    text, error = mcp.call("tools", {"family": "runs"})
     assert not error, text
-    files = next(f for f in shared["modelTools"]["families"] if f["name"] == "files")
-    assert {tool["action"] for tool in json.loads(text)} == {a["name"] for a in files["actions"]}
-    text, error = mcp.call("demo_list", {})
+    runs = next(f for f in shared["modelTools"]["families"] if f["name"] == "runs")
+    assert {tool["action"] for tool in json.loads(text)} == {a["name"] for a in runs["actions"]}
+    # read reaches the bundled demos (demo:) and the host's references.
+    text, error = mcp.call("read", {"path": "demo:"})
     assert not error, text
     report = next(demo for demo in json.loads(text) if demo['path'] == 'en/report')
     assert report['name'] and report['description']
+    text, error = mcp.call("read", {"path": "demo:reference/cards.md"})
+    assert not error and text.strip(), text
     for path in ("en/index.json", "en/report/definitions/generate/src/main.py"):
-        text, error = mcp.call("demo_read", {"path": path})
+        text, error = mcp.call("read", {"path": "demo:" + path})
         assert not error, text
         expected = (demos_dir() / path).read_text()
         assert (json.loads(text) == json.loads(expected)) if path.endswith(".json") else text == expected
@@ -487,7 +492,9 @@ def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     text, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
     assert not error, text
     _, _, instructions = text.partition("\n\n")
-    assert {"project_inspect", "project_edit"} <= set(re.findall(r"[a-z_]+", instructions))
+    # The working rules name the tools that reach the person and the references read reads.
+    assert {"agent_decision_list", "tsugumi_close", "read"} <= set(re.findall(r"[a-z_]+", instructions))
+    assert "demo:reference/" in instructions
     # The external principal gets the Web UI's origin, never the page key.
     assert "key=" not in text
     user = UserAgent(root)
@@ -495,17 +502,15 @@ def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
         text, error = mcp.call("project_inspect", {})
         assert not error, text
         assert "resolution" not in json.loads(text)["value"]
-        text, error = mcp.call("project_inspect", {"detail": True})
-        assert not error, text
-        snap = json.loads(text)
-        project = json.loads(snap["value"]["project_json"])
-        project["name"] = "renamed by Claude Code"
-        save = {"base_rev": str(snap["value"]["rev"]), "changes": [{"value_type": "SetProject", "value": {"json": json.dumps(project)}}]}
-        text, error = mcp.call("project_save", save)
+        # The core edit tool saves the project document.
+        document = (root / "proj" / "tsugumi.json").read_text()
+        name = re.search(r'"name":\s*"[^"]*"', document).group(0)
+        text, error = mcp.call("edit", {"path": "tsugumi.json", "old_string": name,
+                                        "new_string": '"name": "renamed by Claude Code"'})
         assert not error, text
         assert json.loads((root / "proj" / "tsugumi.json").read_text())["name"] == "renamed by Claude Code"
 
-        text, error = mcp.call("template_list", {})
+        text, error = mcp.call("tools", {"family": "templates", "action": "list", "arguments": {}})
         assert not error, text
         assert json.loads(text)["value"]["entries"] == [{"name": "entry", "store": "project"}]
         text, error = mcp.call("tools", {
@@ -599,11 +604,12 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
     try:
         listed = tsugumi("--help")
         assert listed.returncode == 0, listed.stderr
-        assert "  run plan - " in listed.stdout and "  runs <action>" in listed.stdout
+        assert "  project inspect - " in listed.stdout and "  runs <action> - " in listed.stdout
         assert "  agent decision list - " in listed.stdout
         assert "agent decision resolve" not in listed.stdout
-        plan = tsugumi("run", "plan", "--help")
-        assert plan.returncode == 0 and "--card <object> (required)" in plan.stdout
+        # A family action's options come from its schema in the `tools` listing.
+        plan = tsugumi("runs", "plan", "--help")
+        assert plan.returncode == 0 and "--card <object> (required)" in plan.stdout, plan.stdout + plan.stderr
         assert tsugumi("project", "inspect", "--bogus", "1").returncode == 1
         raw = tsugumi("call", "DecisionResolveRequest", json.dumps({"request_id": "any", "allow": True}))
         assert raw.returncode == 1 and json.loads(raw.stdout)["code"] == "permission_denied"
@@ -616,17 +622,18 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
         # A family action (`tsugumi runs cancel`), typed from the project's `tools` listing.
         actions = tsugumi("runs", "--help")
         assert actions.returncode == 0 and "  runs cancel - " in actions.stdout
-        # The canvas delete (`tsugumi canvas delete cards`) takes the Card's wire with it.
-        canvas = tsugumi("canvas", "--help")
-        assert canvas.returncode == 0 and "  canvas delete cards - " in canvas.stdout
+        # The project family's delete (`tsugumi project delete cards`) takes the
+        # Card's wire with it, beside the listed `tsugumi project inspect`.
+        canvas = tsugumi("project", "--help")
+        assert canvas.returncode == 0 and "  project delete cards - " in canvas.stdout, canvas.stdout
         rev = json.loads(inspected.stdout)["value"]["rev"]
-        deleted = tsugumi("canvas", "delete", "cards", "--base-rev", str(rev), "--cards", "a")
+        deleted = tsugumi("project", "delete", "cards", "--base-rev", str(rev), "--cards", "a")
         assert deleted.returncode == 0, deleted.stdout
         assert not (tmp_path / "proj/definitions/a").exists()
         document = json.loads((tmp_path / "proj/tsugumi.json").read_text())
         assert document["canvas"]["cards"] == [{"id": "b"}]
         assert document["canvas"]["connections"] == []
-        stale = tsugumi("canvas", "delete", "cards", "--base-rev", str(rev), "--cards", "b")
+        stale = tsugumi("project", "delete", "cards", "--base-rev", str(rev), "--cards", "b")
         assert stale.returncode == 1 and "revision_conflict" in stale.stdout, stale.stdout
     finally:
         stop_resident_services(tmp_path)
@@ -658,7 +665,7 @@ def test_cli_pages_run_history_before_diagnostics_expand_to_json(tmp_path):
     env = isolated_environment(tmp_path)
 
     def page(*arguments):
-        result = subprocess.run([str(CLI), "runs", "list", "--project", str(project), *arguments],
+        result = subprocess.run([str(CLI), "runs", "history", "--project", str(project), *arguments],
                                 capture_output=True, text=True, env=env, timeout=60)
         assert result.returncode == 0, result.stderr
         assert len(result.stdout) < 16_384

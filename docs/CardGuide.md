@@ -76,7 +76,7 @@ The Trigger starts the run. The Code Card `convert` reads the temperature from i
 
 See [Project files](Reference.md) for the complete format.
 
-The lock below is an example of the pins for these declarations. Use an explicit update to resolve new pins for your own declarations. [Project Nix search path](design/Nix.md#project-nix-search-path)
+The lock below is an example of the pins for these declarations. Each entry records the locked reference Nix gives for the URL (here the commit `rev`) and the NAR hash of its content, so the same sources can be fetched again anywhere. Use an explicit update to resolve new pins for your own declarations; a URL for which Nix reports no revision or immutable URL, such as a tarball of a branch, cannot be locked. [Project Nix search path](design/Nix.md#project-nix-search-path)
 
 `tsugumi.lock`
 
@@ -321,11 +321,19 @@ Set `grants.network` or `grants.gui` to enable that access on a supported worker
 
 In Card settings, choose the declared name and enable writes if needed. In `_card.json`, this is `"hostPaths": [{"name": "sample_data", "write": false}]` under `grants`. The filesystem-isolated Linux worker (including the Mac app’s shared VM) sees the folder at `/host/sample_data` and receives `TSUGUMI_GRANT_SAMPLE_DATA`. Tsugumi asks for the folder when a run first needs a name with no binding. Configure bindings ahead of time in Project Settings or with `tsugumi host-path bind PROJECT sample_data FOLDER`. Use `host-path list PROJECT` to list bindings and `host-path unbind PROJECT sample_data` to remove one. For a child project, qualify the name, for example `externals/analysis/sample_data`.
 
+A Card that talks to an instrument, a serial console or a JTAG programmer (for example `openFPGALoader` with an FTDI or Digilent cable) grants a device. Declare it in **Project Settings → Host Devices** or in the containing `tsugumi.json`, with `kind` `serial` or `usb`:
+
+```json
+"devices": [{"name": "jtag", "description": "Arty A7 programming cable", "kind": "usb"}]
+```
+
+The Card lists the names under `grants`: `"devices": ["jtag"]`. The person binds each name on each machine in Project Settings → Host Devices, or with `tsugumi host-device bind PROJECT jtag usb 0403:6010` (a USB device by vendor and product id, optionally followed by `:SERIAL`) or `tsugumi host-device bind PROJECT console serial /dev/serial/by-id/...`. `tsugumi host-device list PROJECT` shows the bindings and the devices this host has. A device grant requires `sandbox.filesystem` and a native worker: bubblewrap on Linux, Seatbelt on macOS (serial ports only). The worker opens exactly the bound node and receives its path in `TSUGUMI_DEVICE_JTAG`. On Linux a serial port appears at `/dev/tsugumi/<name>`; a USB device keeps its `/dev/bus/usb/BBB/DDD` path, and its own sysfs directory is readable so that libusb finds it. The shared Linux VM, remote workers and packed apps do not run device grants.
+
 Connection details and credentials belong to the host; see [Remote execution](RemoteExecution.md). Worker state follows the [worker state rules](#worker-state).
 
 ### Side effects
 
-A side effect is what a Card's invocation takes in from the real world or may leave a trace in: what it sends or fetches over the network, the files it reads or writes in a host folder (`grants.hostPaths`), the time it reads, what it shows on the screen. Managing it is the user's responsibility ([Principles](Philosophy.md#principles)). Random numbers drawn from a seed are part of the Card's action, not a side effect.
+A side effect is what a Card's invocation takes in from the real world or may leave a trace in: what it sends or fetches over the network, the files it reads or writes in a host folder (`grants.hostPaths`), what it sends to or reads from a device (`grants.devices`), the time it reads, what it shows on the screen. Managing it is the user's responsibility ([Principles](Philosophy.md#principles)). Random numbers drawn from a seed are part of the Card's action, not a side effect.
 
 ### Card secrets
 

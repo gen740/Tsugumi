@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <map>
+
 #include "../agent/document_fixture.hh"
 #include "../host/operation_fixture.hh"
 #include "host/failure.hh"
@@ -90,6 +92,7 @@ struct FakeNixPathCore {
   bool stale_param_hash = false;
   bool fail_param = false;
   bool fail_lock = false;
+  std::map<std::string, std::string> lock_errors;
 
   auto Call(const std::string& method, const json::Members& args)
       -> OperationReply {
@@ -104,9 +107,15 @@ struct FakeNixPathCore {
     } else if (method == "nix_path_lock_source") {
       const auto url = json::Text(args, "url");
       calls.push_back(url);
-      if (fail_lock) {
+      if (fail_lock || lock_errors.contains(url)) {
         reply = "Failure";
-        value = {{"kind", "\"nix_failed\""}, {"diagnostic", "\"lock failed\""}};
+        value = {{"kind", "\"nix_failed\""},
+                 {"diagnostic", json::Quote(fail_lock ? "lock failed"
+                                                      : lock_errors.at(url))}};
+      } else if (url.ends_with(".tar.xz")) {
+        reply = "NixPathLockedSource";
+        value = {{"immutableUrl", json::Quote("https://example.com/pinned.tar.xz")},
+                 {"narHash", json::Quote("sha256-tarball")}};
       } else {
         reply = "NixPathLockedSource";
         value = {{"rev", json::Quote("0123456789012345678901234567890123456789")},
@@ -243,6 +252,52 @@ TEST(NixPathOperation, NamedUpdateMovesAnUnchangedURLAndKeepsOtherPins) {
                                                   "github:org/other/main"}));
   text = core.ReadChange("SetProjectLock").at("content");
   EXPECT_FALSE(text.contains("sha256-old"));
+}
+
+TEST(NixPathOperation, EachNameLocksOnItsOwnAndFailuresKeepTheirNames) {
+  const std::string project =
+      R"({"nixPath":[{"name":"kit","url":"github:org/kit/main"},{"name":"moving","url":"https://example.com/moving.tar.gz"},{"name":"channel","url":"https://example.com/channel.tar.xz"}]})";
+  const std::string old =
+      R"({"entries":[{"name":"kit","url":"github:org/kit/main","rev":"1111111111111111111111111111111111111111","narHash":"sha256-old-kit"},{"name":"moving","url":"https://example.com/moving.tar.gz","rev":"2222222222222222222222222222222222222222","narHash":"sha256-old-moving"}]})";
+  const std::string refusal =
+      "Nix reports no revision or immutable URL for "
+      "https://example.com/moving.tar.gz";
+  FakeNixPathCore core;
+  core.snapshot = {
+      {"rev", "\"7\""},
+      {"project_json", json::Quote(project)},
+      {"sources", json::Encode(std::vector<std::string>{
+                      SourceDoc("tsugumi.lock", old)})}};
+  core.lock_errors["https://example.com/moving.tar.gz"] = refusal;
+  H::ProjectOperateRequestT operation;
+  operation.project_id = "p";
+  operation.op_id = "update";
+  operation.body.Set(H::ProjectUpdateNixPathLockT{});
+  try {
+    core.Execute(operation);
+    ADD_FAILURE() << "a failed name must be reported";
+  } catch (const Failure& failure) {
+    EXPECT_EQ(std::string(failure.what()),
+              "tsugumi.lock was updated except for:\nnixPath \"moving\": " +
+                  refusal);
+  }
+  // The names that resolved are saved; the failed one keeps its old pin.
+  const auto text = core.ReadChange("SetProjectLock").at("content");
+  EXPECT_TRUE(text.contains("0123456789012345678901234567890123456789"));
+  EXPECT_FALSE(text.contains("sha256-old-kit"));
+  EXPECT_TRUE(text.contains("https://example.com/pinned.tar.xz"));
+  EXPECT_TRUE(text.contains("sha256-old-moving"));
+  // A single name that cannot be locked fails without a save.
+  H::ProjectUpdateNixPathLockT update;
+  update.name = "moving";
+  operation.body.Set(update);
+  try {
+    core.Execute(operation);
+    ADD_FAILURE() << "an unlockable name must fail";
+  } catch (const Failure& failure) {
+    EXPECT_EQ(std::string(failure.what()), "nixPath \"moving\": " + refusal);
+  }
+  EXPECT_TRUE(core.save.empty());
 }
 
 TEST(NixPathOperation, ParamRewriteUsesTheConfirmedSourceAndRevision) {
@@ -626,6 +681,22 @@ TEST(ProjectEdit, KeyedSelectorsIgnoreArrayPositionsAndRefuseAmbiguity) {
       EditProjectField(
           R"({"cards":[{"id":"b","value":1},{"id":"b","value":1}]})", edit),
       Failure);
+}
+TEST(ProjectEdit, AStepWithBothAFieldAndAMatchIsRefusedAndNamedAsSent) {
+  auto edit = Field({"nixPath"}, "[]", R"([{"name":"a","url":"github:o/a"}])");
+  edit.selector[0]->match = std::make_unique<H::StructuredValueT>();
+  try {
+    EditProjectField(R"({"nixPath":[]})", edit);
+    FAIL() << "a step with a field and a match was accepted";
+  } catch (const Failure& failure) {
+    EXPECT_NE(std::string(failure.what()).find(
+                  "tsugumi.json.nixPath[null]: selector requires exactly one"),
+              std::string::npos)
+        << failure.what();
+  }
+  edit.selector[0]->match.reset();
+  EXPECT_EQ(EditProjectField(R"({"nixPath":[]})", edit),
+            R"({"nixPath":[{"name":"a","url":"github:o/a"}]})");
 }
 TEST(ProjectEdit, MissingNullEmptyAndGuardedRemovalAreDistinct) {
   auto edit = Field({"value"}, "null", "\"\"");

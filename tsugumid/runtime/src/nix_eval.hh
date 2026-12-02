@@ -27,8 +27,11 @@ namespace tsugumi {
 
 inline constexpr uint32_t kMaxExecutionBatchSize = 256;
 
+// A locked nixPath source: the declared url, the locked reference Nix gives
+// for it (rev, and immutable_url when a tarball server names one), and the
+// NAR hash that verifies the fetched content.
 struct NixSource {
-  std::string url, rev, nar_hash;
+  std::string url, rev, nar_hash, immutable_url;
   auto operator<=>(const NixSource&) const = default;
 };
 

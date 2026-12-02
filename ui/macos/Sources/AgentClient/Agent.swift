@@ -56,7 +56,16 @@ extension ChatRow {
 public struct Conversation: Equatable {
   public var id = ""
   public var rows: [ChatRow] = []
-  public var usage = Usage()
+  public var context = ContextSize()
+  public init() {}
+}
+
+/// How full the model's context was at the conversation's latest request.
+public struct ContextSize: Equatable, Sendable {
+  /// What that request sent: uncached, cache read and cache written.
+  public var tokens = 0
+  /// The model's context window; 0 before the first request.
+  public var windowTokens = 0
   public init() {}
 }
 
@@ -236,18 +245,23 @@ public actor Agent {
 
   public func retry(events: @escaping @Sendable (AgentEvent) -> Void) { action("Retry", events) }
   public func continueWork(events: @escaping @Sendable (AgentEvent) -> Void) { action("Continue", events) }
-  public func compact(events: @escaping @Sendable (AgentEvent) -> Void) { action("Compact", events) }
+  /// focus: what the summary should keep in view (/compact's text).
+  public func compact(focus: String = "", events: @escaping @Sendable (AgentEvent) -> Void) {
+    action("Compact", events, focus.isEmpty ? [:] : ["focus": focus])
+  }
   public func resume(events: @escaping @Sendable (AgentEvent) -> Void) { action("Resume", events) }
   public func observe(events: @escaping @Sendable (AgentEvent) -> Void) {
     start(events) { try await AgentObservation.read { try await self.open() } }
   }
 
-  private func action(_ name: String, _ events: @escaping @Sendable (AgentEvent) -> Void) {
+  private func action(_ name: String, _ events: @escaping @Sendable (AgentEvent) -> Void, _ extra: [String: String] = [:]) {
     start(events) {
       try await self.open()
       try await self.client.configure(self.provider, conversationID: self.id)
       try await self.beginTurn()
-      _ = try await self.request("ConversationActionRequest", ["conversation_id": self.id, "action": name])
+      var fields: [String: Any] = ["conversation_id": self.id, "action": name]
+      for (key, value) in extra { fields[key] = value }
+      _ = try await self.request("ConversationActionRequest", fields)
     }
   }
 

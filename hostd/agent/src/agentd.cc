@@ -470,6 +470,9 @@ struct Daemon {
     Start();
     {
       std::unique_lock wait(closing_mutex);
+      // A turn waiting on hostd sees the stop before its call fails, so it
+      // stays interrupted instead of going on with a failed result.
+      link.closing = [this] { shutdown.request_stop(); };
       link.closed = [this] {
         {
           std::lock_guard notify(closing_mutex);

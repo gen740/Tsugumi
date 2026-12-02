@@ -11,17 +11,23 @@ import TsugumiTestSupport
   var grants: Bool
   var asked = 0
   var added: [UNNotificationRequest] = []
+  /// What the system says instead of asking or posting.
+  var refusal: Error?
   init(_ status: UNAuthorizationStatus, grants: Bool = true) {
     self.status = status
     self.grants = grants
   }
-  func authorizationStatus() async -> UNAuthorizationStatus { status }
-  func requestAuthorization() async -> Bool {
+  func access() async -> CheckpointNotificationAccess { CheckpointNotificationAccess(status: status) }
+  func requestAuthorization() async throws -> Bool {
     asked += 1
+    if let refusal { throw refusal }
     status = grants ? .authorized : .denied
     return grants
   }
-  func add(_ request: UNNotificationRequest) async throws { added.append(request) }
+  func add(_ request: UNNotificationRequest) async throws {
+    if let refusal { throw refusal }
+    added.append(request)
+  }
 }
 
 @MainActor private func notice(sound: String = "kirari") -> CheckpointNotice {
@@ -80,7 +86,41 @@ import TsugumiTestSupport
     #expect(await notifier.post(notice()) == false)
     #expect(center.added.isEmpty)
     #expect(played == ["kirari"])
+    // The checkpoint's settings say notifications are off.
+    #expect(notifier.permission == .off)
   }
+}
+
+/// When the system refuses to ask (UNError.notificationsNotAllowed), the
+/// sound still plays and the reason is kept for the checkpoint's settings;
+/// once the person allows notifications, the next checkpoint is posted.
+@MainActor @Test func aRefusalIsSaidAndNotSwallowed() async {
+  let center = StubCheckpointCenter(.notDetermined)
+  center.refusal = UNError(.notificationsNotAllowed)
+  let notifier = CheckpointNotifier(center: center)
+  var played: [String] = []
+  notifier.play = { sound, _ in played.append(sound) }
+  #expect(await notifier.post(notice()) == false)
+  #expect(played == ["kirari"])
+  guard case .failed = notifier.permission else { Issue.record("\(notifier.permission)"); return }
+  await notifier.refreshPermission()
+  guard case .failed = notifier.permission else { Issue.record("\(notifier.permission)"); return }
+
+  center.refusal = nil
+  center.status = .authorized
+  await notifier.refreshPermission()
+  #expect(notifier.permission == .allowed)
+  notifier.soundForPreset = { _ in .default }
+  #expect(await notifier.post(notice()))
+  #expect(center.added.count == 1)
+}
+
+/// Notifications allowed with the style "none" show no banner: that is said too.
+@Test func theStyleNoneIsNoBanner() {
+  #expect(CheckpointNotifier.Permission(CheckpointNotificationAccess(status: .authorized, alerts: false)) == .noBanner)
+  #expect(CheckpointNotifier.Permission(CheckpointNotificationAccess(status: .authorized)) == .allowed)
+  #expect(CheckpointNotifier.Permission(CheckpointNotificationAccess(status: .denied)) == .off)
+  #expect(CheckpointNotifier.Permission(CheckpointNotificationAccess(status: .notDetermined)) == .notAsked)
 }
 
 /// A click on the notification brings the project's window forward with the

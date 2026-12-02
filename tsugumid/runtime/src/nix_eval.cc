@@ -371,7 +371,8 @@ auto NixEvaluator::lock_source(const std::string& url) -> NixSource {
   return impl_->exchange(NixCall{}, std::move(request), [&](auto& reply) {
     const auto* source = reply.AsResolvedSource();
     if (!source) throw std::runtime_error("missing nixPath lock reply");
-    return NixSource{url, source->rev, source->narHash};
+    return NixSource{url, source->rev, source->narHash,
+                     source->immutableUrl};
   });
 }
 

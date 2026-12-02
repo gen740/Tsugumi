@@ -6,6 +6,7 @@ require a particular number of evaluations or builds, including on reversion.
 
 import json
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ from harness.nix_path import test_lock_entries as fixture_locks, write_lock
 from harness.real_cards import nix_string
 from harness.scenario import Project, run, wait_run
 from projects import card, card_in_card, conn, write_nix_project as write
-from tsugumi_client import change, new_id, path, text
+from tsugumi_client import RpcFailure, change, new_id, path, text
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 
@@ -276,21 +277,43 @@ def test_changed_input_runs_the_new_definition(core_factory, project, changed_in
         assert output == first and plans == after[1]
 
 
-@pytest.mark.parametrize("case", ["missing", "changed"])
+@pytest.mark.parametrize("case", ["missing", "changed", "unlocked"])
 def test_project_requires_a_lock_for_each_declared_name(core_factory, project, case):
     entries = fixture_locks()
     if case == "missing":
         write_lock(project, [entry for entry in entries if entry["name"] != "nixpkgs"])
-    else:
+    elif case == "changed":
         edit_json(project / "tsugumi.json", lambda doc: doc["nixPath"][0].update(url=entries[0]["url"] + "-changed"))
+    else:
+        # A pin with only a NAR hash names content its URL may no longer serve.
+        write_lock(project, [{k: v for k, v in entry.items() if k != "rev"} for entry in entries])
     client = core_factory().connect()
     Project(project).card("work", definition(), outputs=EMPTY_OUTPUTS, sources=sources(
         expression('"unused"'))).save(client)
     status = wait_run(client, run(client))
     assert status.state == RunState.failed
     assert status.failure.kind == FailureKind.nix_failed
-    assert 'nixPath "nixpkgs" needs an update' in text(status.failure.diagnostic)
-    assert "tsugumi lock update" in text(status.failure.diagnostic)
+    if case == "unlocked":
+        nixpkgs = next(entry for entry in entries if entry["name"] == "nixpkgs")
+        assert (f'nixPath "nixpkgs" in tsugumi.lock has no revision or immutable URL for {nixpkgs["url"]}'
+                in text(status.failure.diagnostic))
+    else:
+        assert 'nixPath "nixpkgs" needs an update' in text(status.failure.diagnostic)
+        assert "tsugumi lock update" in text(status.failure.diagnostic)
+
+
+def test_lock_refuses_a_tarball_without_a_locked_reference(core_factory, tmp_path):
+    contents = tmp_path / "library"
+    contents.mkdir()
+    (contents / "default.nix").write_text('"unused"')
+    archive = tmp_path / "library.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(contents, arcname="library")
+    url = "tarball+" + archive.resolve().as_uri()
+    client = core_factory().connect()
+    with pytest.raises(RpcFailure) as failure:
+        client.call("NixPathLockSourceRequest", url=url)
+    assert f"Nix reports no revision or immutable URL for {url}" in str(failure.value)
 
 
 def test_explicit_lock_returns_a_revision_and_hash(core_factory, project):

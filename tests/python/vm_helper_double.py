@@ -164,7 +164,11 @@ def serve_requests(peer):
                                  "--unix", str(sockets / key), "--listen", "127.0.0.1:0", "--allow-missing-origin", "--worker", os.environ["TSUGUMI_WORKER"], "--nix-dir", os.environ["TSUGUMI_NIX_DIR"]]
                     for origin in request.origins or []:
                         arguments.extend(["--allow-origin", text(origin)])
-                    environment = dict(os.environ, TSUGUMI_EXECUTION_BROKER=broker_endpoint, TSUGUMI_EXECUTION_BROKER_CAPABILITY_FILE=str(mounts["control"] / "execution-broker-capability"))
+                    # Like vmd, keep the capability from the request off the shared control folder.
+                    capability = mounts["control"].parent / "core-broker-capability"
+                    capability.write_text(text(request.brokerCapability) if request.brokerCapability else "")
+                    capability.chmod(0o600)
+                    environment = dict(os.environ, TSUGUMI_EXECUTION_BROKER=broker_endpoint, TSUGUMI_EXECUTION_BROKER_CAPABILITY_FILE=str(capability))
                     processes[key] = subprocess.Popen(arguments, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                     child = processes[key]
                     publish(key, child, ProjectPhase.Starting)

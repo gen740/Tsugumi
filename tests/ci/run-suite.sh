@@ -35,7 +35,7 @@ native_settings=(
   'ConversationStoreTest.RecreatedFolderReplacesEvenAnOpenedIdentity'
 )
 native_agent=(
-  'EnvironmentFixture.*' 'RealEnvironmentFixture.*' 'AgentShellProbe.*'
+  'EnvironmentFixture.*' 'RealEnvironmentFixture.*'
   'AgentFixture.HostUnixAndWebSocketReturnTypedReplies'
   'AgentFixture.HostRejectsTheExternalAgentCredential'
   'AgentFixture.UnixAndWebSocketExposeTheSameAgentProtocol'
@@ -45,7 +45,6 @@ native_agent=(
   'ConversationStoreFixture.ProjectStateSymlinksAreRejected'
   'AgentProjectFixture.*Shell*' 'NestedFileFixture.NestedScratchIsPrivateToEachHelperAtEveryDepth'
   '*/NestedHelperFiles.ShellStaysInsideEveryParentsExactSets/*'
-  'AgentExclusionRPC.ShellProfileDeniesExcludedProjectDemoAndMountedPaths'
   'AgentProjectFixture.CopyRefusesAnAttachedRootReplacedAfterItsReadGrant'
   'SkillsFixture.SwiftUnicodeNamesWhitespaceAndCRLFBehavior'
   'SkillsFixture.StrictSizeBoundaryAndUnreadableFilesAndFolders'

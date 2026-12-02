@@ -53,7 +53,7 @@ auto Encode(const ProviderConfig& c) -> std::string {
       {"credential", Quote(c.credential)},
       {"effort", Quote(c.effort)},
       {"maxTokens", Number(c.max_tokens)},
-      {"contextLimitTokens", Number(c.context_limit_tokens)},
+      {"contextWindowTokens", Number(c.context_window_tokens)},
       {"webSearch", Boolean(c.web_search)},
       {"searchAllowedDomains", Strings(c.search_allowed_domains)},
       {"searchBlockedDomains", Strings(c.search_blocked_domains)},
@@ -67,8 +67,8 @@ auto DecodeProviderConfig(std::string_view raw) -> ProviderConfig {
   c.credential = json::Text(in, "credential");
   c.effort = json::Text(in, "effort");
   c.max_tokens = static_cast<uint32_t>(json::UInt(json::Get(in, "maxTokens")));
-  c.context_limit_tokens =
-      static_cast<uint32_t>(json::UInt(json::Get(in, "contextLimitTokens")));
+  c.context_window_tokens =
+      static_cast<uint32_t>(json::UInt(json::Get(in, "contextWindowTokens")));
   c.web_search = json::Bool(json::Get(in, "webSearch"));
   c.search_allowed_domains =
       DecodeStrings(json::Get(in, "searchAllowedDomains", "[]"));

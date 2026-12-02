@@ -25,7 +25,7 @@ extension ProjectSession {
   /// `action` is Start, MoveAsideAndOpen or AddRunSettingsAndOpen.
   func start(action: Tsugumi_Host_EnvironmentAction = .start) {
     guard startTask == nil else { return }
-    // Shown as starting at once: the loading card, never a "stopped" page
+    // Shown as starting at once: the loading screen, never a "stopped" page
     // for the moment before the environment reports its state.
     switch environment {
     case .stopped: environment = .starting(.unspecified)

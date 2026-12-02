@@ -113,6 +113,7 @@ export function innerSurface(data, frame, base, view, boundary) {
     h(WireLayer, { wires: draws, animate: true, zoom: z, width: view.width, height: view.height }), bar(top, bars.inputs, true), bar(bottom, bars.outputs, false)))
 }
 export { formatDuration } from '../model/format'
+export { guideBirdPolygons } from './tsugumiArt'
 export const icon = (name, size, color) => renderToStaticMarkup(h(Icon, { name, size, style: color ? { color } : undefined }))
 `
 const bundle = await esbuild.build({
@@ -525,15 +526,10 @@ const webCss = ['styles.css', 'styles/shell.css', 'styles/guide.css'].map((f) =>
 
 const chromeIcon = (name, size, color) => xhtml(player.icon(name, size, color))
 
-/** The guide's bird (GuideBird in ui/web/src/ui/guide.tsx): the icon's bird with its wing, the polygons of the icon's perch above the branch. */
+/** The guide's bird (GuideBird in ui/web/src/ui/guide.tsx): the in-app art's polygons (guideBirdPolygons), wing included. */
 function guideBirdDef() {
-  const icon = fs.readFileSync(path.join(OUT, 'tsugumi-icon.svg'), 'utf8')
-  const group = (id) => split(icon.slice(icon.indexOf(`<g id="${id}">`)))
-  const wing = group('perch').children.filter((p) => {
-    const ys = (p.match(/points="([^"]*)"/)?.[1] ?? '').trim().split(/\s+/).map((xy) => Number(xy.split(',')[1]))
-    return ys.length && Math.min(...ys) < 690
-  })
-  return `<g id="tsg-bird">${wing.join('')}${group('tsugumi-bird').children.join('')}</g>`
+  const { bird, wing } = player.guideBirdPolygons()
+  return `<g id="tsg-bird">${bird}${wing}</g>`
 }
 const guideBird = () => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="130 270 680 470" class="guide-bird"><g transform="translate(940 0) scale(-1 1)"><use href="#tsg-bird"/></g></svg>'
 

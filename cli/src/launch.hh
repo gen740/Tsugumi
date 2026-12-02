@@ -24,6 +24,11 @@ struct Launch {
   std::string application;
   int web_port = 0;                // 0: the usual one, or any free port
   std::vector<std::string> runtime;  // native binaries, or the shared Mac VM
+  // The launchd label of the Mac app's own host (its launch agent), when the
+  // command is bundled in that app and uses the app's state folder: launchd,
+  // not this command, starts that hostd. Empty: the command starts hostd
+  // itself (a checkout, an installed command, an isolated state folder).
+  std::string agent;
 };
 
 /** host.ready: what hostd publishes to local clients of this user. */
@@ -31,7 +36,8 @@ using Ready = Tsugumi::Host::HostReadyT;
 
 auto LaunchFromEnvironment(const std::filesystem::path& executable,
                            std::string application = "tsugumi") -> Launch;
-/** Starts hostd detached when none runs, else reads the running one. */
+/** Starts hostd detached (or its launch agent) when none runs, else reads
+ *  the running one. */
 auto EnsureHost(const Launch& launch) -> Ready;
 
 /** The Agent socket after a successful Hello: as the user (the command's own

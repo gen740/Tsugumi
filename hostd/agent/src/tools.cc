@@ -37,12 +37,22 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/json.hh"
 #include "tsugumi/util/locked.hh"
 #include "tsugumi/util/text.hh"
 
-// The host's own reference for project files (Shared/project-files.md).
+// The host's own references (Shared/project-files.md, card-settings.md,
+// start.md, cards.md and helpers-skill.md), read on demand as demo_read reference/<name>.md.
 extern const unsigned char tsugumi_agent_project_files[];
 extern const unsigned long tsugumi_agent_project_files_size;
+extern const unsigned char tsugumi_agent_start[];
+extern const unsigned long tsugumi_agent_start_size;
+extern const unsigned char tsugumi_agent_cards[];
+extern const unsigned long tsugumi_agent_cards_size;
+extern const unsigned char tsugumi_agent_card_settings[];
+extern const unsigned long tsugumi_agent_card_settings_size;
+extern const unsigned char tsugumi_agent_helpers_skill[];
+extern const unsigned long tsugumi_agent_helpers_skill_size;
 
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
@@ -51,6 +61,16 @@ namespace R = Tsugumi::RPC;
 using host::Failure;
 using host::FailureCode;
 namespace {
+// A CardPath object as read's "outer/inner".
+auto CardText(const std::string& card) -> std::string {
+  std::string out;
+  if (!card.starts_with('{')) return out;
+  for (const auto& segment :
+       json::Array(json::Get(json::Object(card), "segments", "[]")))
+    out += (out.empty() ? "" : "/") + json::String(segment);
+  return out;
+}
+
 auto LayoutToolFailure(FailureCode kind, const std::string& message)
     -> std::string {
   return json::Encode(json::Members{
@@ -373,13 +393,15 @@ auto Tools::ExclusionsFor(const std::string& project,
   return host::AgentExclude(registry.Root(project), json, base.files);
 }
 
-// The file tools see Card sources and project documents only. A path the
-// project folder holds outside them reads as missing; say why instead, unless
-// the person hid it from the Agent.
-auto Tools::OutsideProjectFiles(const std::string& project,
-                                const std::string& path,
+// The core's file reads cover Card sources and project documents. The
+// project's tracked data (TrackedDataPaths) is read here from the project
+// folder. Another path the folder holds reads as missing; say why instead,
+// unless the person hid it from the Agent.
+auto Tools::OutsideProjectFiles(const std::string& project, std::string_view tool,
+                                const json::Members& args,
                                 const std::string& result,
                                 std::stop_token stop) -> std::string {
+  const auto path = json::Text(args, "path");
   const auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") != "Failure" ||
       json::Text(json::Object(json::Get(envelope, "value", "{}")), "kind") !=
@@ -391,12 +413,49 @@ auto Tools::OutsideProjectFiles(const std::string& project,
     std::lock_guard lock(mutex);
     root = registry.Root(project);
   }
+  const auto base = host::CaptureSaveBase(InspectProject(project, stop));
+  const auto policy = ExclusionsFor(project, base);
   std::error_code error;
   if (!std::filesystem::exists(std::filesystem::symlink_status(root / path,
                                                                error)) ||
-      !fs::resolves_inside(root, root / path) ||
-      Exclusions(project, stop).Contains(path))
+      !fs::resolves_inside(root, root / path) || policy.Contains(path))
     return result;
+  const auto document = base.files.find("tsugumi.json");
+  const auto tracked =
+      document == base.files.end() ? std::vector<std::string>{}
+                                   : TrackedDataPaths(document->second);
+  if (std::ranges::any_of(tracked, [&](const std::string& entry) {
+        return path == entry || path.starts_with(entry + '/');
+      })) {
+    if (tool == "project_file_list")
+      throw Failure(FailureCode::invalid_path,
+                    path + " is tracked data; read lists its directory.");
+    if (json::Get(args, "if_hash") != "null")
+      throw Failure(FailureCode::invalid_request,
+                    "Tracked data reads do not support if_hash: " + path);
+    std::string read;
+    try {
+      read = host::ReadAttachedFolder(root, args, &policy);
+    } catch (const host::FolderReadFailure& failure) {
+      auto message = std::string(failure.what());
+      if (const auto at = message.find("attached "); at != std::string::npos)
+        message.erase(at, 9);
+      throw Failure(failure.code, message + ": " + path);
+    }
+    auto content = json::Object(read);
+    auto value = json::Object(json::Get(content, "value", "{}"));
+    const auto first = *std::filesystem::path(path).begin();
+    if (first == "attached" || first == "scratch") {
+      value.erase("shell_path");
+      value["hint"] = json::Quote("The shell reserves " + first.string() + "/.");
+    } else {
+      value["shell_path"] = json::Quote(path);
+      value["hint"] = json::Quote(
+          "A tracked file: project_shell sees a read-only copy at shell_path.");
+    }
+    content["value"] = json::Encode(value);
+    return json::Encode(content);
+  }
   // A folder the person already attached is read through it: telling the
   // Agent to ask for the attachment again would ask the person twice.
   const auto real = std::filesystem::weakly_canonical(root / path, error);
@@ -418,18 +477,20 @@ auto Tools::OutsideProjectFiles(const std::string& project,
   const auto diagnostic =
       folder.empty()
           ? path +
-                " is in the project folder but outside the files Tsugumi's "
+                " is in the project folder but not among the files Tsugumi's "
                 "file tools read (Card sources under definitions/, skills/, "
-                "externals/, templates/ and notes/, and the project "
-                "documents). trackedPaths only adds it to project versions. "
-                "To read it, ask the person to attach its folder in the chat "
-                "(Attach > Attach Folder), then use files action attached; "
-                "project_copy with source attached copies it into a Card."
+                "externals/, templates/ and notes/, the project documents, "
+                "and the paths trackedPaths in tsugumi.json lists). A "
+                "trackedPaths entry makes it readable, and read-only in "
+                "project_shell, and adds it to project versions. A folder "
+                "the person attaches in the chat (Attach > Attach Folder) "
+                "is read by its absolute path."
           : path + " is in the attached folder " + folder +
-                ", which the person already allowed you to read. Use files "
-                "action attached with folder " + folder +
-                (relative.empty() ? "" : " and path " + relative) +
-                "; project_copy with source attached copies it into a Card.";
+                ", which the person already allowed you to read. read takes "
+                "its absolute path " +
+                (relative.empty() ? folder : folder + "/" + relative) +
+                "; the project family's copy with source attached and folder " +
+                folder + " copies it into a Card.";
   return json::Encode(json::Members{
       {"reply", json::Quote("Failure")},
       {"value",
@@ -593,10 +654,14 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       if (args.contains(key)) plan[key] = args.at(key);
     plan["at_rev"] = json::Get(inspected, "rev");
     const auto base = json::Get(args, "base_rev");
-    if (json::String(base, base) !=
-        json::String(plan.at("at_rev"), plan.at("at_rev")))
+    const auto current = json::String(plan.at("at_rev"), plan.at("at_rev"));
+    if (base == "null")
+      throw Failure(FailureCode::invalid_request,
+                    "base_rev is required: the project's rev, now " + current);
+    if (json::String(base, base) != current)
       throw Failure(FailureCode::revision_conflict,
-                    "The project changed; read it again");
+                    "The project is at rev " + current + ", not base_rev " +
+                        json::String(base, base));
     const auto full_plan =
         RawProjectCall(project, "run_plan", json::Encode(plan), stop);
     const auto answer = json::Object(full_plan);
@@ -625,8 +690,16 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       const auto page = host::DecodeSourceBytes(json::Get(value, "bytes", "\"\""));
       bytes += page;
       if (json::Bool(json::Get(value, "eof"))) {
-        const auto document = policy.FileText(
-            file_path, layout_document ? host::LayoutView(bytes, {}) : bytes);
+        // The layout reads as the JSON view project_edit matches: with the
+        // notes' text, one member per line.
+        const auto view = [&] {
+          const auto found = base.files.find(file_path);
+          return schema::pretty_text(found == base.files.end()
+                                       ? host::LayoutView(bytes, {})
+                                       : found->second);
+        };
+        const auto document =
+            policy.FileText(file_path, layout_document ? view() : bytes);
         if (complete_graph && project_document) {
           // ScopedResult applies the helper scope before slicing this graph.
           value["bytes"] = json::Quote(document);
@@ -690,6 +763,64 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       value["artifacts"] = json::Encode(artifacts);
       envelope["value"] = json::Encode(value);
       result = json::Encode(envelope);
+    }
+  }
+  if (name == "run_value_read") {
+    auto envelope = json::Object(result);
+    auto value = json::Object(json::Get(envelope, "value", "{}"));
+    if (json::Text(envelope, "reply") == "Failure" &&
+        json::Text(value, "kind") == "recording_disabled") {
+      value["diagnostic"] = json::Quote(
+          json::Text(value, "diagnostic") +
+          " (recordIO is off for this invocation); read run:" +
+          json::Text(args, "run_id") + "/" + CardText(json::Get(args, "card")) +
+          "#" + json::String(json::Get(args, "invocation"), "1") +
+          " lists the artifacts it created");
+      envelope["value"] = json::Encode(value);
+      result = json::Encode(envelope);
+    }
+  }
+  // An invocation's record names the artifacts it created, whether or not
+  // its values were recorded: read artifact:<id>/<member> opens them.
+  if (name == "run_record") {
+    auto envelope = json::Object(result);
+    auto value = json::Object(json::Get(envelope, "value", "{}"));
+    const auto summary = json::Object(
+        json::Get(json::Object(json::Get(value, "record", "{}")), "summary", "{}"));
+    const auto invocation = json::Get(summary, "invocation");
+    if (json::Text(envelope, "reply") == "RecordResult" && invocation != "null") {
+      const json::Members query{{"run_id", json::Get(summary, "run_id")},
+                                {"card", json::Get(summary, "card")},
+                                {"invocation", invocation}};
+      const auto page = json::Object(
+          RawProjectCall(project, "artifact_list", json::Encode(query), stop));
+      std::vector<std::string> rows;
+      if (json::Text(page, "reply") == "ArtifactPage")
+        for (const auto& raw : json::Array(json::Get(
+                 json::Object(json::Get(page, "value", "{}")), "artifacts", "[]"))) {
+          const auto artifact = json::Object(raw);
+          try {
+            check_artifact(artifact);
+          } catch (const Failure& error) {
+            if (error.code != FailureCode::not_found) throw;
+            continue;
+          }
+          constexpr size_t kListedMembers = 20;
+          const auto all = json::Array(json::Get(artifact, "members", "[]"));
+          std::vector<std::string> members;
+          for (size_t i = 0; i < all.size() && i < kListedMembers; ++i)
+            members.push_back(json::Get(json::Object(all[i]), "path"));
+          json::Members row{{"id", json::Get(artifact, "artifact_id")},
+                            {"members", json::Encode(members)}};
+          if (all.size() > kListedMembers)
+            row["member_count"] = std::to_string(all.size());
+          rows.push_back(json::Encode(row));
+        }
+      if (!rows.empty()) {
+        value["artifacts"] = json::Encode(rows);
+        envelope["value"] = json::Encode(value);
+        result = json::Encode(envelope);
+      }
     }
   }
   return policy.Filter(result, "", recorded);
@@ -1198,15 +1329,30 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   auto* boundary = scope.get();
   auto args = request.args;
   const bool guide = request.role == ModelRole::Guide;
-  if (call.name == "demo_read" &&
-      json::Text(args, "path") == "reference/project-files.md")
-    return {ToolResult{std::string(reinterpret_cast<const char*>(
-                                      tsugumi_agent_project_files),
-                                  tsugumi_agent_project_files_size),
-                      false,
-                      {},
-                      {}},
-            "", false, false};
+  if (call.name == "demo_read") {
+    const auto path = json::Text(args, "path");
+    const auto reference = [&](const unsigned char* bytes, unsigned long size) {
+      return ProjectToolOutcome{
+          ToolResult{std::string(reinterpret_cast<const char*>(bytes), size),
+                     false,
+                     {},
+                     {}},
+          "", false, false};
+    };
+    if (path == "reference/project-files.md")
+      return reference(tsugumi_agent_project_files,
+                       tsugumi_agent_project_files_size);
+    if (path == "reference/start.md")
+      return reference(tsugumi_agent_start, tsugumi_agent_start_size);
+    if (path == "reference/cards.md")
+      return reference(tsugumi_agent_cards, tsugumi_agent_cards_size);
+    if (path == "reference/card-settings.md")
+      return reference(tsugumi_agent_card_settings,
+                       tsugumi_agent_card_settings_size);
+    if (path == "reference/helpers.md")
+      return reference(tsugumi_agent_helpers_skill,
+                       tsugumi_agent_helpers_skill_size);
+  }
   if (call.name == "demo_list" || call.name == "demo_read") {
     const auto policy = Exclusions(project, stop);
     return {ToolResult{call.name == "demo_list"
@@ -1218,6 +1364,17 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   }
   const auto* spec = catalog.Find(call.name);
   if (!spec) throw Failure(FailureCode::not_found, "Unknown tool");
+  {
+    // Every missing argument the tool's schema requires, in one answer.
+    std::string missing;
+    for (const auto& field : json::Array(json::Get(
+             json::Object(spec->spec.input_schema), "required", "[]")))
+      if (!args.contains(json::String(field)))
+        missing += (missing.empty() ? "" : ", ") + json::String(field);
+    if (!missing.empty())
+      throw Failure(FailureCode::invalid_request,
+                    "Missing required fields: " + missing);
+  }
   if (project.empty())
     throw Failure(FailureCode::invalid_request,
                   "Select a project before using project tools");
@@ -1310,6 +1467,24 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     throw Failure(FailureCode::permission_denied,
                   "The guide cannot change projects");
   std::string folder_resource;
+  // read names an attached file by its absolute path: find its folder.
+  if (call.name == "attached_folder_read" && json::Text(args, "folder").empty()) {
+    const std::filesystem::path path(json::Text(args, "path"));
+    std::lock_guard lock(mutex);
+    auto folders = db.prepare("SELECT path FROM folders WHERE project=?");
+    folders.bind(1, project);
+    while (folders.step()) {
+      const std::filesystem::path folder(folders.text(0));
+      const auto relative = path.lexically_normal().lexically_relative(folder);
+      if (relative.empty() || *relative.begin() == "..") continue;
+      args["folder"] = json::Quote(folder.string());
+      args["path"] = json::Quote(relative == "." ? "" : relative.generic_string());
+      break;
+    }
+    if (json::Text(args, "folder").empty())
+      throw Failure(FailureCode::not_found,
+                    "No attached folder holds " + path.string());
+  }
   if (call.name == "attached_folder_read" ||
       (call.name == "project_copy" &&
        json::Text(args, "source") == "attached")) {
@@ -1487,7 +1662,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         {"reply", json::Quote("TemplateList")},
         {"value",
          json::Encode(json::Members{{"entries", json::Encode(entries)}})}});
-  } else if (call.name == "project_edit" || call.name == "project_connect" ||
+  } else if (call.name == "project_edit" || call.name == "add_note" ||
+             call.name == "project_connect" ||
              call.name == "project_make_subgraph" ||
              call.name == "project_layout" ||
              call.name == "project_delete_cards" ||
@@ -1501,9 +1677,9 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         project, "operation_get",
         json::Encode(json::Members{{"op_id", json::Quote(op_id)}}), stop);
     auto value = json::Object(json::Get(json::Object(result), "value", "{}"));
-    if (json::Text(value, "state") != "completed")
+    if (const auto state = json::Text(value, "state"); state != "completed")
       throw Failure(FailureCode::outcome_unknown,
-                    "The earlier operation has no terminal receipt");
+                    "operation_get reports op_id=" + op_id + " as " + state);
     auto receipt = json::Object(json::Get(value, "receipt", "{}"));
     result = json::Encode(
         json::Members{{"reply", json::Get(receipt, "result_type")},
@@ -1582,8 +1758,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   }
   if ((call.name == "project_file_read" || call.name == "project_file_list") &&
       !project.empty() && (!boundary || !boundary->scoped()))
-    result = OutsideProjectFiles(project, json::Text(args, "path"), result,
-                                 stop);
+    result = OutsideProjectFiles(project, call.name, args, result, stop);
   // ProjectCall projects these replies from the inspected revision. Other
   // operations can change the policy or return data from a different state.
   const bool projected_revision = call.name == "project_inspect" ||
@@ -1620,7 +1795,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
             (args.contains("card") || args.contains("id"))))) {
         result = FileOperation(conversation, project, call.name, args, op_id,
                                boundary, stop, file_resources);
-      } else if (call.name == "project_edit" ||
+      } else if (call.name == "project_edit" || call.name == "add_note" ||
                  call.name == "project_connect" ||
                  call.name == "project_make_subgraph" ||
                  call.name == "project_layout" ||

@@ -27,6 +27,7 @@
 #include "tsugumi/rpc/transport.hh"
 #include "tsugumi/rpc/unix_socket.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
 namespace V = Tsugumi::VMHost;
@@ -151,6 +152,10 @@ class VMProcess final : public EnvironmentProcess {
     run.host_name = name.empty() ? "project" : name.substr(0, 40);
     run.origins = launch.origins;
     run.move_old_state = launch.move_old_state;
+    // The VM keeps it where only the project's core can read it.
+    if (!launch.authorization.capability_file.empty())
+      run.broker_capability =
+          fs::read_file(launch.authorization.capability_file).value_or("");
     run.rpc_trace = trace::LaunchEnabled();
     run.mounts = Mounts(launch);
     auto reply = Call(std::move(run));

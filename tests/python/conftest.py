@@ -27,6 +27,11 @@ WEB_DIST = Path(os.environ.get("TSUGUMI_WEB_DIST", ROOT / "ui/web" / "dist"))
 # The tsugumi command (cli/), and the built page hostd serves.
 CLI = Path(os.environ.get("TSUGUMI_CLI", BUILD / "cli" / "tsugumi"))
 HOSTD = Path(os.environ.get("TSUGUMI_HOSTD", BUILD / "hostd" / "tsugumi-hostd"))
+# hostd looks for the cache server beside itself or in an app bundle; a CMake
+# build has it in hostd/cache/. Without it a Card's build outputs cannot be
+# published and its run fails (push_failed).
+if "TSUGUMI_CACHED" not in os.environ and (BUILD / "hostd/cache/tsugumi-cached").exists():
+    os.environ["TSUGUMI_CACHED"] = str(BUILD / "hostd/cache/tsugumi-cached")
 WEB_ROOT = WEB_DIST / "public"
 
 EMPTY_PROJECT = {

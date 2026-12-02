@@ -86,13 +86,10 @@ struct Turns {
   auto Summarize(const ProviderConfig& config, const std::string& instruction,
                  std::vector<Message> messages) -> std::string;
   auto SkillContent(const std::string& id,
-                    const std::vector<std::string>& names, bool automatic,
-                    std::stop_token stop,
-                    std::string* trusted_project = nullptr) -> ContentBlock;
+                    const std::vector<std::string>& names,
+                    std::stop_token stop) -> ContentBlock;
   auto SkillCatalog(const Conversation& conversation)
       -> std::pair<std::string, Tsugumi::Host::SkillsListT>;
-  auto AutomaticSkills(const std::string& id, std::stop_token stop,
-                       RuntimeHooks& hooks) -> std::string;
   auto ScopedSkillTask(const Tsugumi::Agent::ConversationSendRequest* request,
                        const Conversation& conversation)
       -> std::optional<Tsugumi::Agent::HelperTaskT>;
@@ -102,12 +99,16 @@ struct Turns {
              const std::string& text,
              Tsugumi::Agent::Action action = Tsugumi::Agent::Action::Resume,
              std::string pending_frame = {}, const std::string& display = {},
-             const std::string& note = {}) -> void;
+             const std::string& note = {},
+             const std::string& focus = {}) -> void;
   // Whether runs the Agent started bring this conversation back (default on).
   auto RunWake(const std::string& id) -> bool;
   auto SetRunWake(const std::string& id, bool on) -> void;
   auto SummaryReply(uint64_t id, std::string_view raw) -> std::string;
-  auto AddUsage(const std::string& conversation, const Usage& usage) -> void;
+  // Record the context the conversation's latest request sent and the
+  // model's window. A helper's requests do not change it.
+  auto SetContext(const std::string& conversation, uint64_t tokens,
+                  uint64_t window_tokens) -> void;
   auto Handle(const RequestIn& request, bool human,
               std::unique_lock<std::recursive_mutex>& lock) -> std::string;
 
@@ -121,11 +122,15 @@ struct Turns {
   struct Job {
     std::string project;
     std::shared_ptr<std::jthread> worker;
+    // Stops the worker when the Agent shuts down.
+    std::shared_ptr<std::stop_callback<std::function<void()>>> on_shutdown;
   };
   std::map<std::string, Job> jobs;
   std::set<std::string> running;
   std::map<std::string, std::shared_ptr<ContextUsage>> context_usage;
   std::map<std::string, std::shared_ptr<ThoughtSchedule>> thoughts;
+  std::map<std::string, std::shared_ptr<std::jthread>> test_thoughts;
+  auto StartTestThoughts(const std::string& id) -> void;
 
  private:
   struct PreparationState {

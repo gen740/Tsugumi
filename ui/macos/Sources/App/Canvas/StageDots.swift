@@ -90,7 +90,7 @@ struct StageDot: View {
 
   var body: some View {
     let c = StagePalette.color(SectionStatus(status, waiting: waiting))
-    let line = max(0.8, size * 0.15)
+    let line = size * 0.15
     Group {
       switch status {
       case .running where waiting:
@@ -147,7 +147,7 @@ struct StageDot: View {
   /// An ended stage: its fill and mark, cut out in the background colour.
   private func ended(_ c: Color, line: CGFloat) -> some View {
     Canvas { g, box in
-      let d = box.width, r = d / 2, k = d * 0.2, mark = max(1, d * 0.15)
+      let d = box.width, r = d / 2, k = d * 0.2, mark = d * 0.15
       let hole = GraphicsContext.Shading.color(Color(nsColor: .controlBackgroundColor))
       let whole = CGRect(origin: .zero, size: box)
       let dot = Path(ellipseIn: CGRect(x: r - k, y: r - k, width: 2 * k, height: 2 * k))

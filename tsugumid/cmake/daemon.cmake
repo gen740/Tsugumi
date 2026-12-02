@@ -41,6 +41,7 @@ target_link_libraries(tsugumi_core PUBLIC tsugumi_trace_codec tsugumi_rpc_schema
 # Embed the shared worker engine once in the installed core archive. It uses
 # neutral value/wire helpers supplied by its caller, never scheduler/service APIs.
 target_link_libraries(tsugumi_core PRIVATE tsugumi_worker_runtime)
+tsugumi_precompile_protocol(tsugumi_core tsugumi)
 if(APPLE)
   # Embed these objects for callers of the installed core archive as well.
   target_sources(tsugumi_core PRIVATE runtime/src/in_process_execution.cc)
@@ -55,7 +56,6 @@ set(TSUGUMI_BASH "/bin/bash" CACHE FILEPATH "bash of the project shell commands 
 target_compile_definitions(tsugumi_core PRIVATE
   TSUGUMI_CARD_NIXPKGS_REV="${TSUGUMI_CARD_NIXPKGS_REV}"
   TSUGUMI_CARD_NIXPKGS_NARHASH="${TSUGUMI_CARD_NIXPKGS_NARHASH}"
-  TSUGUMI_BWRAP="${TSUGUMI_BWRAP}"
   TSUGUMI_BASH="${TSUGUMI_BASH}")
 
 add_executable(tsugumid ${PROJECT_SOURCE_DIR}/tsugumid/runtime/src/main.cc)

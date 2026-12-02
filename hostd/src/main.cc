@@ -1,5 +1,6 @@
 #include <fcntl.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -8,6 +9,10 @@
 #include <csignal>
 #include <iostream>
 #include <thread>
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include "host/process_lock.hh"
 #include "host/service.hh"
@@ -31,6 +36,91 @@ auto PrintEnsureReply(H::EnsureOutcomeUnion outcome) -> void {
   std::cout.write(reinterpret_cast<const char*>(b.GetBufferPointer()),
                   static_cast<std::streamsize>(b.GetSize()));
   std::cout.flush();
+}
+
+// This program's own file, as it was started. Under launchd (the Mac app's
+// launch agent) argv[0] is only the name the job gives it, not a path.
+auto SelfExecutable(const char* argv0) -> std::filesystem::path {
+#ifdef __APPLE__
+  if (!std::string_view(argv0).contains('/')) {
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) == 0)
+      return std::filesystem::absolute(path.c_str());
+  }
+#endif
+  return std::filesystem::absolute(argv0);
+}
+
+auto HomeDirectory() -> std::filesystem::path {
+  if (const auto* home = std::getenv("HOME"); home && *home) return home;
+  if (const auto* entry = ::getpwuid(::getuid()); entry && entry->pw_dir)
+    return entry->pw_dir;
+  throw std::runtime_error("Cannot find the home folder");
+}
+
+// --launch-agent FOLDER: the Mac app's own host, started by launchd from the
+// app's launch agent (Contents/Library/LaunchAgents, registered by the app with
+// SMAppService) and not by any client, so that no client is responsible for it
+// or for the VM. The job's arguments are fixed in the bundle; everything else
+// follows from where this program is (<app>/Contents/MacOS) and from the
+// channel's support folder ~/Library/Application Support/FOLDER, as the app and
+// the tsugumi command bundled in it derive the same paths for an isolated host
+// (HostRuntimeConfiguration.swift, cli/src/launch.cc).
+struct LaunchAgent {
+  std::filesystem::path socket_dir;  // created here, removed at exit
+};
+
+auto ApplyLaunchAgent(const std::string& folder,
+                      const std::filesystem::path& self, HostOptions& options,
+                      ServerOptions& listener, std::filesystem::path& web_root)
+    -> LaunchAgent {
+  if (folder.empty() || folder.find('/') != std::string::npos ||
+      folder == "." || folder == "..")
+    throw std::runtime_error("--launch-agent requires a support folder name");
+  const auto macos = self.parent_path();
+  const auto resources = macos.parent_path() / "Resources";
+  const auto support =
+      HomeDirectory() / "Library" / "Application Support" / folder;
+  if (options.state_dir.empty()) options.state_dir = support / "host-core";
+  if (options.vm.binary.empty()) options.vm.binary = macos / "tsugumi-vmhost";
+  if (options.vm.support.empty()) options.vm.support = support;
+  if (options.vm.image.empty()) options.vm.image = resources / "tsugumi-vm";
+  if (options.repo_root.empty()) options.repo_root = resources;
+  if (options.demos_dir.empty() &&
+      std::filesystem::exists(resources / "demos"))
+    options.demos_dir = resources / "demos";
+  if (web_root.empty()) web_root = resources / "web";
+  // launchd keeps no log for the job: hostd writes its own, where a client
+  // that starts it would put it.
+  std::filesystem::create_directories(options.state_dir);
+  ::chmod(options.state_dir.parent_path().c_str(), 0700);
+  ::chmod(options.state_dir.c_str(), 0700);
+  const auto log_path = options.state_dir / "host.log";
+  const int log =
+      ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+  const int null = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+  if (log < 0 || null < 0) throw std::runtime_error("Cannot open host.log");
+  ::dup2(null, STDIN_FILENO);
+  ::dup2(null, STDOUT_FILENO);
+  ::dup2(log, STDERR_FILENO);
+  ::close(null);
+  ::close(log);
+  LaunchAgent agent;
+  if (listener.unix_path.empty()) {
+    // A short private folder for the RPC sockets, as clients make for the
+    // hosts they start (sun_path is 104 bytes on macOS).
+    const auto* root = std::getenv("TSUGUMI_SOCKET_DIR");
+    auto pattern = (std::filesystem::path(root && *root ? root : "/private/tmp") /
+                    "tsugumi-host-XXXXXXXX")
+                       .string();
+    if (!::mkdtemp(pattern.data()))
+      throw std::runtime_error("Cannot create the host socket folder");
+    agent.socket_dir = pattern;
+    listener.unix_path = (agent.socket_dir / "agent.sock").string();
+  }
+  return agent;
 }
 
 class HostContract final : public RequestSink {
@@ -85,10 +175,11 @@ class StateDirectory {
 auto RunHost(int argc, char** argv) -> int {
   try {
     HostOptions options;
+    const auto self = SelfExecutable(argv[0]);
     if (const auto* cache = std::getenv("TSUGUMI_CACHED"))
       options.cache_executable = cache;
     else {
-      const auto bin = std::filesystem::absolute(argv[0]).parent_path();
+      const auto bin = self.parent_path();
       options.cache_executable = bin / "tsugumi-cached";
 #ifdef __APPLE__
       if (!std::filesystem::exists(options.cache_executable))
@@ -99,8 +190,7 @@ auto RunHost(int argc, char** argv) -> int {
     if (const auto* agentd = std::getenv("TSUGUMI_AGENTD"))
       options.agent_executable = agentd;
     else
-      options.agent_executable =
-          std::filesystem::absolute(argv[0]).parent_path() / "tsugumi-agentd";
+      options.agent_executable = self.parent_path() / "tsugumi-agentd";
     ServerOptions listener;
     AgentEndpoint(listener);
     listener.tcp_host = "127.0.0.1";
@@ -108,6 +198,7 @@ auto RunHost(int argc, char** argv) -> int {
     listener.allow_missing_origin = true;
     std::filesystem::path broker_dir;
     bool ensure = false;
+    std::optional<std::string> launch_agent;
     std::filesystem::path web_root;
     int web_port = 8780;
     bool web_port_chosen = false;
@@ -119,6 +210,8 @@ auto RunHost(int argc, char** argv) -> int {
       };
       if (arg == "--ensure")
         ensure = true;
+      else if (arg == "--launch-agent")
+        launch_agent = next();
       else if (arg == "--state-dir")
         options.state_dir = next();
       else if (arg == "--application-name")
@@ -166,12 +259,19 @@ auto RunHost(int argc, char** argv) -> int {
       else
         throw std::runtime_error("unknown option " + arg);
     }
+    std::optional<LaunchAgent> agent;
+    if (launch_agent) {
+      if (ensure)
+        throw std::runtime_error("--launch-agent and --ensure exclude each other");
+      agent = ApplyLaunchAgent(*launch_agent, self, options, listener, web_root);
+    }
     if (options.state_dir.empty())
       throw std::runtime_error("--state-dir is required");
     std::filesystem::create_directories(options.state_dir);
     ::chmod(options.state_dir.c_str(), 0700);
     const StateDirectory state(options.state_dir);
-    // The short-lived startup lock is released both on publication and on exit.
+    // The startup lock is released on publication and held again from the
+    // start of shutdown until exit.
     auto starting = std::optional{
         fs::FileLock::acquire(options.state_dir / "host.starting")};
     std::optional<LockHolder> holder;
@@ -187,6 +287,11 @@ auto RunHost(int argc, char** argv) -> int {
                                         "Quit it and retry."
                                   : "Another Tsugumi host holds the state "
                                     "directory. Quit that host and retry.";
+      if (agent) {
+        // Another host (one a client started for this folder) serves it.
+        log::info(message);
+        std::filesystem::remove_all(agent->socket_dir);
+      }
       if (!ensure) return 4;
       const auto raw = fs::read_file(ready_file);
       if (auto ready = raw ? flat::decode<H::HostReady>(*raw) : std::nullopt) {
@@ -240,7 +345,7 @@ auto RunHost(int argc, char** argv) -> int {
         !S_ISDIR(broker_stat.st_mode) || broker_stat.st_uid != ::getuid() ||
         (broker_stat.st_mode & 0077))
       throw std::runtime_error("Execution broker directory must be private");
-    const auto binary_dir = std::filesystem::absolute(argv[0]).parent_path();
+    const auto binary_dir = self.parent_path();
     if (options.environment.tsugumid.empty())
       options.environment.tsugumid = binary_dir / "tsugumid";
     if (options.environment.worker.empty())
@@ -312,10 +417,17 @@ auto RunHost(int argc, char** argv) -> int {
     }
     int signal = 0;
     sigwait(&signals, &signal);
+    // A host start that arrives while this host stops (a relaunched app, a
+    // CLI call) waits on host.starting until this process has exited, which
+    // includes the guest's orderly poweroff, and then starts the next host.
+    // Without it, the start found host.lock held and no host.ready.
+    if (state.IsCurrent())
+      starting.emplace(fs::FileLock::acquire(options.state_dir / "host.starting"));
     state.Remove(ready_file);
     host.Shutdown();
     server.stop();
     host_server.stop();
+    if (agent) std::filesystem::remove_all(agent->socket_dir);
     return 0;
   } catch (const std::exception& error) {
     log::error(std::string("Host service: ") + error.what());

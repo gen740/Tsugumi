@@ -19,6 +19,7 @@ function describe(kind: PermissionKind): PermissionInfo {
     case 'host_folder_write': return { kind, label: L('このマシンのフォルダに書く'), icon: 'folder.badge.plus' }
     case 'nix_source': return { kind, label: L('外部の Nix ソースを読む'), icon: 'shippingbox' }
     case 'secret': return { kind, label: L('ホストが保管するシークレットを受け取る'), icon: 'key' }
+    case 'device': return { kind, label: L('このマシンのデバイスを使う'), icon: 'cable.connector' }
     default: return { kind, label: kind, icon: 'hand.raised' }
   }
 }
@@ -122,5 +123,7 @@ export function cardPermissions(card: J | undefined): PermissionKind[] {
   if (['pid', 'ipc', 'identity'].some(key => get(sandbox, key) === false)) out.push('sandbox_options')
   const folders = get(grants, 'hostPaths')
   if (Array.isArray(folders) && folders.length) out.push(folders.some((f) => get(f as J, 'write') === true) ? 'host_folder_write' : 'host_folder_read')
+  const devices = get(grants, 'devices')
+  if (Array.isArray(devices) && devices.length) out.push('device')
   return out
 }

@@ -29,9 +29,7 @@ auto OpenTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_open")},
       {"description",
-       json::Quote("Opens a Tsugumi project (a folder with tsugumi.json) where the user watches it (a Tsugumi app "
-                   "window or web UI page), starting the Tsugumi host when none runs, and makes it the project the "
-                   "other tools work on. The first call also returns the rules for working with them.")},
+       json::Quote("Open a Tsugumi project folder (starts host if needed). First call returns working rules.")},
       {"inputSchema",
        json::Encode(json::Members{
            {"type", json::Quote("object")},
@@ -39,13 +37,13 @@ auto OpenTool() -> std::string {
             json::Encode(json::Members{
                 {"folder", json::Encode(json::Members{
                                {"type", json::Quote("string")},
-                               {"description", json::Quote("The project folder (absolute, or relative to the Claude Code project).")}})},
+                               {"description", json::Quote("Absolute or CLAUDE_PROJECT_DIR-relative path.")}})},
                 {"create", json::Encode(json::Members{
                                {"type", json::Quote("boolean")},
-                               {"description", json::Quote("Create a project in a new or empty folder.")}})},
+                               {"description", json::Quote("Create a new project if empty/missing.")}})},
                 {"browser", json::Encode(json::Members{
                                 {"type", json::Quote("boolean")},
-                                {"description", json::Quote("Open a window when none is free to show the project: the Tsugumi app for the command bundled in it, else a browser (default true).")}})}})},
+                                {"description", json::Quote("Open app/browser window if none is free (default true).")}})}})},
            {"required", json::Encode(std::vector<std::string>{json::Quote("folder")})},
            {"additionalProperties", "false"}})}});
 }
@@ -54,8 +52,15 @@ auto CloseTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_close")},
       {"description",
-       json::Quote("Closes the project tsugumi_open opened. Its environment stops, freeing its place in the shared "
-                   "VM, unless a window shows it or a run is going on.")},
+       json::Quote("Close the active Tsugumi project.")},
+      {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
+}
+
+auto ProjectsTool() -> std::string {
+  return json::Encode(json::Members{
+      {"name", json::Quote("tsugumi_projects")},
+      {"description",
+       json::Quote("List open and recent Tsugumi projects.")},
       {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
 }
 
@@ -192,15 +197,16 @@ class Server final : public McpSession {
   }
 
   auto Tools() -> std::string {
-    // A client resends this list every turn. Of the Agent operations it lists
-    // what an outside agent reads about the person's side (decisions and
-    // conversations); the others stay callable and are `tsugumi agent` commands.
+    // A client resends this list every turn. Omit delegate (outside agents have
+    // their own subagents) and list only the Agent operations that read the
+    // person's side (decisions and conversations); the others stay callable.
     constexpr std::string_view kListed[] = {"agent_decision_list", "agent_conversation_list",
                                             "agent_conversation_get"};
-    std::vector<std::string> tools = {OpenTool(), CloseTool()};
+    std::vector<std::string> tools = {OpenTool(), CloseTool(), ProjectsTool()};
     for (const auto& tool : tools_.Catalog())
-      if (!tool.name.starts_with("agent_") ||
-          std::ranges::contains(kListed, tool.name))
+      if (tool.name != "delegate" &&
+          (!tool.name.starts_with("agent_") ||
+           std::ranges::contains(kListed, tool.name)))
         tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
                                                  {"description", json::Quote(tool.description)},
                                                  {"inputSchema", tool.input_schema}}));
@@ -242,6 +248,15 @@ class Server final : public McpSession {
     return {text, false, {}};
   }
 
+  auto Projects() -> Content {
+    std::vector<std::string> rows;
+    for (const auto& project : tools_.Projects())
+      rows.push_back(json::Encode(json::Members{{"name", json::Quote(project.name)},
+                                                {"path", json::Quote(project.path)},
+                                                {"open", project.open ? "true" : "false"}}));
+    return {json::Encode(json::Members{{"projects", json::Encode(rows)}}), false, {}};
+  }
+
   auto Close() -> Content {
     const auto closed = tools_.Close();
     if (!closed) return {"No project is open.", false, {}};
@@ -257,6 +272,7 @@ class Server final : public McpSession {
   auto Call(std::stop_token stop, const std::string& name, const std::string& args) -> Content {
     if (name == "tsugumi_open") return Open(args);
     if (name == "tsugumi_close") return Close();
+    if (name == "tsugumi_projects") return Projects();
     std::optional<std::stop_callback<std::function<void()>>> cancel;
     return tools_.Call(name, args, [&](const std::shared_ptr<C::Connection>& agent, uint64_t request) {
       cancel.emplace(stop, [agent, request] { AgentTools::Cancel(agent, request); });

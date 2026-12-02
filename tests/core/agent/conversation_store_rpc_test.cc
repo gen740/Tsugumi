@@ -264,7 +264,7 @@ TEST_F(ConversationStoreFixture,
   const auto local = sessions / "project-record.jsonl";
   const auto host_db = directory.path / "state/host.sqlite";
   for (const auto* type :
-       {"conversation", "turn", "receipt", "event", "binding", "usage",
+       {"conversation", "turn", "receipt", "event", "binding", "context",
         "resource"})
     EXPECT_GT(CountRecords(local, type), 0u) << type;
   EXPECT_FALSE(std::filesystem::exists(directory.path /
@@ -298,7 +298,7 @@ TEST_F(ConversationStoreFixture,
   for (int index = 0; index < 3; ++index)
     model.Queue(AnthropicText(
         "PORTABLE_EVIDENCE [Run](run:00000000-0000-4000-8000-000000000001)"));
-  model.Queue(AnthropicText("A summary of the earlier work."));
+  model.Queue(AnthropicText("## Goal\nA summary of the earlier work."));
   Configure(model);
   const auto home = Conversation("home-does-not-travel");
   StartProject();

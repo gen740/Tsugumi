@@ -24,7 +24,6 @@ struct ChatHeader: View {
       Menu {
         // Only for the conversation that is open, never from the list.
         if !showList {
-          Button("会話を圧縮") { chat.compact() }.disabled(chat.busy || chat.items.count < 6)
           Toggle("Agent が始めた実行が終わったら続ける", isOn: Binding(get: { chat.runWake }, set: { chat.setRunWake($0) }))
             .help("この会話で Agent が始めた実行が、回答の後に終わったとき、その結果を見て続けます。あなたが書き込むか回答を停止した後は続けません。")
           Divider()
@@ -49,6 +48,54 @@ struct ChatHeader: View {
 
 }
 
+extension Notification.Name {
+  /// A UI script's text for the chat input (UIScript `chatdraft`).
+  static let chatDraft = Notification.Name("tsugumi.chat.draft")
+}
+
+/// The chat input's box with "+", the text and send (in this order). On one
+/// line they sit side by side; on several, the text takes the whole width and
+/// "+" (left) and send (right) a row under it. One layout for both keeps the
+/// text editor, and its focus, while the text grows.
+struct ComposerLayout: Layout {
+  var multiline: Bool
+  var spacing: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard subviews.count == 3 else { return .zero }
+    let width = proposal.width ?? 320
+    let attach = subviews[0].sizeThatFits(.unspecified), send = subviews[2].sizeThatFits(.unspecified)
+    let row = max(attach.height, send.height)
+    if multiline {
+      let text = subviews[1].sizeThatFits(ProposedViewSize(width: width, height: nil))
+      return CGSize(width: width, height: text.height + spacing + row)
+    }
+    let text = subviews[1].sizeThatFits(ProposedViewSize(width: textWidth(width, attach, send), height: nil))
+    return CGSize(width: width, height: max(text.height, row))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    guard subviews.count == 3 else { return }
+    let attach = subviews[0].sizeThatFits(.unspecified), send = subviews[2].sizeThatFits(.unspecified)
+    if multiline {
+      let text = subviews[1].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+      subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: text.height))
+      let row = bounds.minY + text.height + spacing + max(attach.height, send.height) / 2
+      subviews[0].place(at: CGPoint(x: bounds.minX, y: row), anchor: .leading, proposal: .unspecified)
+      subviews[2].place(at: CGPoint(x: bounds.maxX, y: row), anchor: .trailing, proposal: .unspecified)
+    } else {
+      subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+      subviews[1].place(at: CGPoint(x: bounds.minX + attach.width + spacing, y: bounds.midY), anchor: .leading,
+                        proposal: ProposedViewSize(width: textWidth(bounds.width, attach, send), height: nil))
+      subviews[2].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+    }
+  }
+
+  private func textWidth(_ width: CGFloat, _ attach: CGSize, _ send: CGSize) -> CGFloat {
+    max(0, width - attach.width - send.width - 2 * spacing)
+  }
+}
+
 struct DetachedChatPanel: View {
   let session: ProjectSession
   let chat: ChatController
@@ -71,6 +118,8 @@ struct ChatPanel: View {
   var shown = true
   @Binding var showList: Bool
   @State private var input = ""
+  /// Whether the status shows its whole text (a Nix failure's cause is on its last lines).
+  @State private var statusExpanded = false
   private var model: String { chat.displayedProvider.model }
   private var displayedProviderID: String { chat.displayedProvider.provider.name }
   /// The connection chosen in Settings > API: the model menu follows it when it changes.
@@ -97,12 +146,16 @@ struct ChatPanel: View {
   @State private var skillQuery: String?
   /// The highlighted Skill candidate (↑ / ↓, Return or Tab takes it).
   @State private var skillIndex = 0
+  /// The highlighted slash command while `/name` is being typed.
+  @State private var commandIndex = 0
   @State private var foldersToAttach: [URL]?
   /// The conversation is taller than its area (only then a scroll bar shows).
   @State private var overflows = false
   @State private var follow = ChatFollow()
   @State private var scrollPosition = ScrollPosition(edge: .bottom)
   @FocusState private var inputFocused: Bool
+  /// The input box's width, for the text's lines.
+  @State private var composerWidth: CGFloat = 320
   @State private var flashing = false
 
   var body: some View {
@@ -210,7 +263,11 @@ struct ChatPanel: View {
       if let s = chat.status {
         HStack(spacing: 6) {
           Label(s.message, systemImage: s.symbol)
-            .font(.caption).foregroundStyle(s.color).lineLimit(3).textSelection(.enabled)
+            .font(.caption).foregroundStyle(s.color).lineLimit(statusExpanded ? nil : 3).textSelection(.enabled)
+          if s.message.contains("\n") || s.message.count > 200 {
+            Button(statusExpanded ? "折りたたむ" : "全文を表示") { statusExpanded.toggle() }
+              .controlSize(.small).buttonStyle(.link)
+          }
           Spacer()
           if chat.usageLimited {
             Button("Manage usage") { NSWorkspace.shared.open(ChatGPTAuth.usageURL) }.controlSize(.small).buttonStyle(.borderedProminent)
@@ -292,6 +349,24 @@ struct ChatPanel: View {
           }
         }
       }
+      if !commandMatches.isEmpty {
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(commandMatches) { c in
+            Button { insertCommand(c) } label: {
+              VStack(alignment: .leading) {
+                Text(c.usage).font(.callout.monospaced())
+                Text(c.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+              }
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(c == highlightedCommand ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 4))
+          }
+        }
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+      }
       if skillQuery != nil {
         let matches = skillMatches
         VStack(alignment: .leading, spacing: 0) {
@@ -315,13 +390,28 @@ struct ChatPanel: View {
         }
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
       }
-      VStack(spacing: 4) {
+      // A pill: "+", the text, send. Text beyond its one line: a rounded box,
+      // the text over a row with "+" and send.
+      let multiline = composerMultiline
+      ComposerLayout(multiline: multiline, spacing: Self.composerSpacing) {
+        Menu {
+          Button("選択した Card を参照に追加") { if let tab { for k in tab.selection.sorted() { chat.addReference(.card(k)) } } }
+            .disabled(tab?.selection.isEmpty ?? true)
+          Button("フォルダを添付…") { chooseFolder() }
+            .disabled(chat.attaching || !session.connected)
+        } label: { Image(systemName: chat.attaching ? "hourglass" : "plus") }
+          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+          .frame(width: Self.composerButton, height: Self.composerButton)
+          .contentShape(Circle())
+          .help("参照・フォルダを添付")
+          .accessibilityLabel("参照・フォルダを添付")
         // Starts one line high and grows with the text (up to a limit).
         ZStack(alignment: .topLeading) {
           // Gone while typing (and while an input method composes, which the
           // text binding does not see yet).
           if input.isEmpty && !inputFocused {
             Text("メッセージ（\(prefs.sendKey == .returnKey ? "Return" : "⌘Return") で送信）")
+              .lineLimit(1)
               .foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 1)
               .allowsHitTesting(false)
           }
@@ -331,11 +421,15 @@ struct ChatPanel: View {
             .frame(height: min(160, max(22, inputHeight)))
             .scrollIndicators(inputHeight > 160 ? .automatic : .never)
             .focused($inputFocused)
-            .onChange(of: input) { updateSkillQuery() }
+            .onChange(of: input) { updateSkillQuery(); commandIndex = 0 }
             .onKeyPress(.return, phases: .down) { press in
               let cmd = press.modifiers.contains(.command), shift = press.modifiers.contains(.shift)
               if !cmd && !shift, let s = highlightedSkill {
                 insertSkill(s)
+                return .handled
+              }
+              if !cmd && !shift, let c = highlightedCommand, input != "/" + c.name.rawValue {
+                insertCommand(c)
                 return .handled
               }
               // ⌘Return always sends; Return too with the standard setting; ⇧Return is a new line.
@@ -347,16 +441,28 @@ struct ChatPanel: View {
               return .ignored
             }
             .onKeyPress(.tab) {
+              if let c = highlightedCommand {
+                insertCommand(c)
+                return .handled
+              }
               guard let s = highlightedSkill else { return .ignored }
               insertSkill(s)
               return .handled
             }
             .onKeyPress(.upArrow) {
+              if !commandMatches.isEmpty {
+                commandIndex = (commandIndex + commandMatches.count - 1) % commandMatches.count
+                return .handled
+              }
               guard skillQuery != nil, !skillMatches.isEmpty else { return .ignored }
               skillIndex = (skillIndex + skillMatches.count - 1) % skillMatches.count
               return .handled
             }
             .onKeyPress(.downArrow) {
+              if !commandMatches.isEmpty {
+                commandIndex = (commandIndex + 1) % commandMatches.count
+                return .handled
+              }
               guard skillQuery != nil, !skillMatches.isEmpty else { return .ignored }
               skillIndex = (skillIndex + 1) % skillMatches.count
               return .handled
@@ -367,51 +473,58 @@ struct ChatPanel: View {
               return .handled
             }
         }
-        HStack(spacing: 8) {
-          Menu {
-            Button("選択した Card を参照に追加") { if let tab { for k in tab.selection.sorted() { chat.addReference(.card(k)) } } }
-              .disabled(tab?.selection.isEmpty ?? true)
-            Button("フォルダを添付…") { chooseFolder() }
-              .disabled(chat.attaching || !session.connected)
-          } label: { Image(systemName: chat.attaching ? "hourglass" : "paperclip") }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .help("参照・フォルダを添付")
-          // The model, as quiet text under the input (a menu, not a pop-up box).
-          Button { modelMenu.show() } label: {
-            HStack(spacing: 3) {
-              Text(modelLabel).lineLimit(1)
-              Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .contentShape(Rectangle())
+        .padding(.horizontal, multiline ? Self.composerTextInset : 0)
+        if chat.busy {
+          Button(action: chat.cancel) {
+            Image(systemName: "stop.fill").font(.system(size: 10, weight: .bold))
+              .foregroundStyle(.white)
+              .frame(width: Self.composerButton, height: Self.composerButton)
+              .background(Circle().fill(Color.accentColor))
+              .contentShape(Circle())
           }
           .buttonStyle(.plain)
-          .fixedSize()
-          .background(ModelMenuAnchor(menu: modelMenu))
-          .disabled(!chat.provider.isRemote)
-          .help("モデル（接続先: \(chat.provider.name)）")
-          thoughtsToggle
-          Spacer()
-          Text("\(chat.usage.inputTokens / 1000)k").font(.caption2).foregroundStyle(.tertiary)
-            .help(String(localized: "直近の入力トークン数（上限に近づくと自動で圧縮）。この会話でキャッシュから読んだ量 \(chat.usage.cacheReadTokens)、キャッシュに書いた量 \(chat.usage.cacheWriteTokens)"))
-          if chat.busy {
-            Button(action: chat.cancel) { Image(systemName: "stop.circle.fill").font(.title2) }
-              .buttonStyle(.borderless)
-              .help("回答を停止（Workflow の実行は止まりません）")
-              .accessibilityLabel("回答を停止")
-          } else {
-            Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-              .buttonStyle(.borderless)
-              .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.connected || !chat.available || chat.attaching)
-              .help(prefs.sendKey == .returnKey ? "送信（Return）" : "送信（⌘Return）")
-              .accessibilityLabel("送信")
+          .help("回答を停止（Workflow の実行は止まりません）")
+          .accessibilityLabel("回答を停止")
+        } else {
+          Button(action: send) {
+            Image(systemName: "arrow.up").font(.system(size: 13, weight: .bold))
+              .foregroundStyle(.white)
+              .frame(width: Self.composerButton, height: Self.composerButton)
+              .background(Circle().fill(canSend ? Color.accentColor : Color.secondary.opacity(0.35)))
+              .contentShape(Circle())
           }
+          .buttonStyle(.plain)
+          .disabled(!canSend)
+          .help(prefs.sendKey == .returnKey ? "送信（Return）" : "送信（⌘Return）")
+          .accessibilityLabel("送信")
         }
       }
-      .padding(.horizontal, 8).padding(.vertical, 6)
-      .background(.background, in: RoundedRectangle(cornerRadius: 12))
-      .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.secondary.opacity(inputFocused ? 0.5 : 0.25)))
+      .padding(.horizontal, Self.composerPadding)
+      .padding(.top, multiline ? 8 : Self.composerPadding).padding(.bottom, Self.composerPadding)
+      .background(.background, in: composerShape(multiline))
+      .overlay(composerShape(multiline).strokeBorder(.secondary.opacity(inputFocused ? 0.5 : 0.25)))
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { composerWidth = $0 }
+      // The conversation's settings, as quiet text under the input (menus, not pop-up boxes).
+      HStack(spacing: 10) {
+        Button { modelMenu.show() } label: {
+          HStack(spacing: 3) {
+            Text(modelLabel).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .layoutPriority(1)
+        .background(ModelMenuAnchor(menu: modelMenu))
+        .disabled(!chat.provider.isRemote)
+        .help("モデル（接続先: \(chat.provider.name)）")
+        thoughtsToggle
+        Spacer(minLength: 0)
+        ContextGauge(context: chat.context)
+      }
+      .padding(.horizontal, 12)
     }
     .padding(10)
     .task {
@@ -434,6 +547,7 @@ struct ChatPanel: View {
       await chat.refreshModelBinding()
     }
     .onChange(of: shown) { if shown { Task { await chat.refreshModelSettings() } } }
+    .onReceive(NotificationCenter.default.publisher(for: .chatDraft)) { input = ($0.object as? String) ?? "" }
     .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
       guard let window = notification.object as? NSWindow, window === modelMenu.anchor?.window else { return }
       Task { await chat.refreshModelSettings() }
@@ -472,10 +586,48 @@ struct ChatPanel: View {
     if panel.runModal() == .OK, !panel.urls.isEmpty { foldersToAttach = panel.urls }
   }
 
-  /// Rough text height for the growing input (17 pt per line).
+  private static let composerButton: CGFloat = 26
+  private static let composerSpacing: CGFloat = 6
+  private static let composerPadding: CGFloat = 4
+  /// The text's inset in the rounded box (none in the pill: "+" and send are beside it).
+  private static let composerTextInset: CGFloat = 5
+  /// The text editor's own margins around its lines.
+  private static let editorMargins: CGFloat = 10
+
+  /// The width the text's lines have: beside "+" and send in the pill, or the box's whole width.
+  private func lineWidth(multiline: Bool) -> CGFloat {
+    let inner = composerWidth - 2 * Self.composerPadding - Self.editorMargins
+    return max(40, multiline ? inner - 2 * Self.composerTextInset : inner - 2 * (Self.composerButton + Self.composerSpacing))
+  }
+
+  private static let inputFont = NSFont.preferredFont(forTextStyle: .body)
+
+  /// The lines the text takes at a width (paragraphs wrapped by their measured width).
+  private func inputLines(width: CGFloat) -> Int {
+    input.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { lines, paragraph in
+      let w = (String(paragraph) as NSString).size(withAttributes: [.font: Self.inputFont]).width
+      return lines + max(1, Int((w / width).rounded(.up)))
+    }
+  }
+
+  /// The text no longer fits on the pill's one line.
+  private var composerMultiline: Bool {
+    input.contains("\n") || inputLines(width: lineWidth(multiline: false)) > 1
+  }
+
+  /// Text height for the growing input (17 pt per line).
   private var inputHeight: CGFloat {
-    let lines = input.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + max(1, ($1.count + 39) / 40) }
-    return CGFloat(lines) * 17 + 4
+    // (a little narrower than measured: lines break between words)
+    CGFloat(inputLines(width: lineWidth(multiline: composerMultiline) - 12)) * 17 + 4
+  }
+
+  private var canSend: Bool {
+    !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.connected && chat.available && !chat.attaching
+  }
+
+  /// A capsule on one line (half its height), a large rounded rectangle on several.
+  private func composerShape(_ multiline: Bool) -> RoundedRectangle {
+    RoundedRectangle(cornerRadius: multiline ? 18 : (Self.composerButton + 2 * Self.composerPadding) / 2, style: .continuous)
   }
 
   @ViewBuilder private func row(_ item: ChatController.Item) -> some View {
@@ -516,9 +668,54 @@ struct ChatPanel: View {
   private func send() {
     let text = input
     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !chat.busy, chat.ready, !chat.attaching, session.connected else { return }
-    chat.send(text)
+    if let slash = SlashCommand.parse(text) {
+      runSlash(slash.name, slash.argument)
+    } else {
+      chat.send(text)
+    }
     input = ""
     skillQuery = nil
+  }
+
+  /// A slash command: what its button or menu does, from the composer.
+  private func runSlash(_ name: SlashCommand.Name, _ argument: String) {
+    switch name {
+    case .compact:
+      chat.compact(focus: argument)
+    case .run:
+      if argument.isEmpty { return RunActions.runAll(session) }
+      let card = key(argument.split(separator: "/").map(String.init))
+      guard session.cardDefinitionDraft(card) != nil else {
+        session.notice = .error(String(localized: "Card \(argument) はありません"))
+        return
+      }
+      RunActions.run(session, card: card, propagate: true)
+    case .model:
+      let models = connections.flatMap { c in c.models.map { (c.id, $0) } }
+      if argument.isEmpty {
+        let list = models.map { modelName($0.1) }.joined(separator: ", ")
+        session.notice = .info(String(localized: "モデル: \(list)（/model 名前 で切り替え）"))
+        return
+      }
+      guard let found = models.first(where: { $0.1 == argument || modelName($0.1) == argument }) else {
+        session.notice = .error(String(localized: "モデル \(argument) はありません"))
+        return
+      }
+      choose(found.0, found.1)
+    }
+  }
+
+  private var commandMatches: [SlashCommand] { SlashCommand.candidates(input) }
+
+  private var highlightedCommand: SlashCommand? {
+    let m = commandMatches
+    return m.isEmpty ? nil : m[min(commandIndex, m.count - 1)]
+  }
+
+  private func insertCommand(_ c: SlashCommand) {
+    input = "/\(c.name.rawValue) "
+    commandIndex = 0
+    inputFocused = true
   }
 
   private var skillMatches: [Skill] {
@@ -641,11 +838,15 @@ struct ChatPanel: View {
     Button {
       if drawThoughts { drawThoughts = false } else if drawThoughtsAsked { drawThoughts = true } else { askThoughts = true }
     } label: {
-      Image(systemName: drawThoughts ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
-        .font(.caption)
-        .foregroundStyle(drawThoughts ? Color.accentColor : .secondary)
+      HStack(spacing: 3) {
+        Image(systemName: drawThoughts ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right")
+        Text("思考の過程を描く").lineLimit(1)
+      }
+      .font(.caption)
+      .foregroundStyle(drawThoughts ? Color.accentColor : .secondary)
+      .contentShape(Rectangle())
     }
-    .buttonStyle(.borderless)
+    .buttonStyle(.plain)
     .disabled(ThoughtSummarizer.config() == nil)
     .help(drawThoughts
       ? String(localized: "思考の過程を描く: オン（使った token: 入力 \(chat.thoughts.usage.inputTokens)、出力 \(chat.thoughts.usage.outputTokens)）")
@@ -721,6 +922,11 @@ struct ToolStep {
 
   var running: String { verb.running + (target.map { "（\($0)）" } ?? "") + "…" }
   var done: String { verb.done + (target.map { "（\($0)）" } ?? "") }
+  /// The folded row: the verb, then what it acted on as written.
+  var verbOnly: (running: String, done: String) { (verb.running + "…", verb.done) }
+  var subject: String? {
+    target ?? toolArgumentTarget(try? JSONValue.parse(args.components(separatedBy: "\n→ ").first ?? args))
+  }
 }
 
 /// A helper at work (delegate): its name in its bird's colour and what it
@@ -811,9 +1017,33 @@ struct ToolRow: View {
           }
         }
         .frame(width: 14)
-        Text(!title.isEmpty ? title : interrupted ? step.done + String(localized: "：止めました")
-             : item.tool?.ok == nil ? step.running : step.done + (item.tool!.ok! ? "" : String(localized: "：失敗")))
-          .font(.caption).foregroundStyle(item.tool?.ok == false && !interrupted ? .red : .secondary).lineLimit(1)
+        let failed = item.tool?.ok == false && !interrupted
+        let name = item.tool?.name ?? ""
+        let row = name != "web_search" ? item.presentation : nil
+        // A failure names its error; without one, the host's summary says what failed.
+        let found = row.map { toolTrail(name: name, arguments: $0.arguments, result: $0.result, failed: failed) } ?? ""
+        let trail = interrupted ? String(localized: "止めました")
+          : !found.isEmpty ? found : failed ? (!title.isEmpty ? title : String(localized: "失敗")) : ""
+        let subject = step.subject
+        // A shell command reads as typed at a prompt.
+        let verb = name == "project_shell" && subject != nil ? "$"
+          : item.tool?.ok == nil && !interrupted ? step.verbOnly.running : step.verbOnly.done
+        HStack(spacing: 4) {
+          Text(verbatim: verb).layoutPriority(2)
+          if let subject {
+            // Shortened before how it ended, which says more.
+            Text(verbatim: trail.isEmpty || subject.count <= 32 ? subject : subject.prefix(32) + "…")
+              .font(.caption.monospaced()).foregroundStyle(failed ? Color.red : Color.primary)
+              .layoutPriority(trail.isEmpty ? 0 : 1)
+          }
+          if !trail.isEmpty {
+            Text(verbatim: "· " + trail).foregroundStyle(interrupted ? Color.secondary : Color.red)
+          }
+        }
+        .font(.caption).foregroundStyle(failed ? .red : .secondary).lineLimit(1)
+        .contentShape(Rectangle())
+        .onTapGesture { open.toggle() }
+        .help([verb, subject ?? "", trail].filter { !$0.isEmpty }.joined(separator: " "))
         if let k = step.card, let tab, session.instance(k) != nil {
           Button("Card を表示") {
             tab.enter(Array(path(k).dropLast()))
@@ -836,7 +1066,8 @@ struct ToolRow: View {
       // The arguments and the result stay folded, failures included.
       if open {
         if item.tool?.name != "web_search", let row = item.presentation {
-          ToolCallDetail(arguments: row.arguments, result: row.result, lineLimit: DebugOptions.shared.fullErrorDetail ? nil : 40)
+          ToolCallDetail(name: item.tool?.name ?? "", arguments: row.arguments, result: row.result,
+                         failed: item.tool?.ok == false && row.state != .interrupted)
         } else {
           (item.tool?.name == "web_search" ? Text(Self.linked(item.text)) : Text(item.text))
             .font(.caption.monospaced()).textSelection(.enabled)
@@ -847,40 +1078,6 @@ struct ToolRow: View {
         }
       }
     }
-  }
-}
-
-/// A tool call unfolded: its arguments and the result as returned, JSON laid
-/// out to read. The folded row shows what was done and the short reason.
-struct ToolCallDetail: View {
-  let arguments: String
-  let result: String
-  var lineLimit: Int? = 40
-
-  static func readable(_ text: String) -> String {
-    guard let data = text.data(using: .utf8), let v = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-          v is [Any] || v is [String: Any],
-          let out = try? JSONSerialization.data(withJSONObject: v, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-          let s = String(data: out, encoding: .utf8) else { return text }
-    // A diagnostic inside the result reads with its own line breaks.
-    return s.replacingOccurrences(of: "\\n", with: "\n")
-  }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text("引数").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-      Text(verbatim: Self.readable(arguments)).lineLimit(lineLimit)
-      if !result.isEmpty {
-        Text("結果").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-        Text(verbatim: Self.readable(result)).lineLimit(lineLimit)
-      }
-    }
-    .font(.caption.monospaced())
-    .textSelection(.enabled)
-    .fixedSize(horizontal: false, vertical: true)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(6)
-    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
   }
 }
 
@@ -978,4 +1175,36 @@ func helperScope(_ scope: ChatRow.Scope?) -> String {
   return [String(localized: "読む Card: \(list(scope?.read))"),
           String(localized: "変更する Card: \(list(scope?.write))"),
           String(localized: "実行する Card: \(list(scope?.run))")].joined(separator: ", ")
+}
+
+/// How full the model's context is: a ring filled to the share of the window
+/// the latest request used, then the window's size ("200k", "1m").
+struct ContextGauge: View {
+  let context: ContextSize
+
+  var body: some View {
+    let window = context.windowTokens
+    let fraction = window > 0 ? min(1, Double(context.tokens) / Double(window)) : 0
+    let used = context.tokens.formatted(), total = window.formatted()
+    let percent = "\(Int((fraction * 100).rounded()))%"
+    HStack(spacing: 3) {
+      ZStack {
+        Circle().stroke(.tertiary, lineWidth: 1.5)
+        Circle().trim(from: 0, to: fraction)
+          .stroke(.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+          .rotationEffect(.degrees(-90))
+      }
+      .frame(width: 10, height: 10)
+      Text(window > 0 ? Self.size(window) : "–").font(.caption).foregroundStyle(.tertiary)
+    }
+    .fixedSize()
+    .help(window > 0 ? String(localized: "\(used) / \(total) トークン（\(percent)）") : "")
+  }
+
+  /// 1,000,000 as "1m", 200,000 as "200k".
+  static func size(_ tokens: Int) -> String {
+    if tokens < 1_000_000 { return "\(tokens / 1000)k" }
+    let millions = Double(tokens) / 1_000_000
+    return millions == millions.rounded() ? "\(Int(millions))m" : String(format: "%.1fm", millions)
+  }
 }

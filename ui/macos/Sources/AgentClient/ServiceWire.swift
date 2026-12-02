@@ -272,6 +272,7 @@ enum ServiceWire {
         let v = Tsugumi_Agent_ConversationActionRequestT()
         v.conversationId = fields["conversation_id"] as? String ?? ""
         v.action = Tsugumi_Agent_Action(rawValue: (fields["action"] as? NSNumber)?.uint8Value ?? (["Resume": UInt8(0), "Retry": UInt8(1), "Continue": UInt8(2), "Compact": UInt8(3), "Reset": UInt8(4)][fields["action"] as? String ?? ""] ?? 0)) ?? .resume
+        v.focus = fields["focus"] as? String
         return (Tsugumi_Agent_RequestPayload.conversationactionrequest.rawValue, v)
       case "ConversationCancelRequest":
         let v = Tsugumi_Agent_ConversationCancelRequestT()
@@ -411,11 +412,9 @@ enum ServiceWire {
     var result = Conversation()
     result.rows = v.rows.compactMap { $0.map(ChatRow.init) }
     result.id = v.id
-    if let counts = v.usage {
-      result.usage.inputTokens = Int(clamping: counts.inputTokens)
-      result.usage.outputTokens = Int(clamping: counts.outputTokens)
-      result.usage.cacheReadTokens = Int(clamping: counts.cacheReadTokens)
-      result.usage.cacheWriteTokens = Int(clamping: counts.cacheWriteTokens)
+    if let context = v.context {
+      result.context.tokens = Int(clamping: context.tokens)
+      result.context.windowTokens = Int(clamping: context.windowTokens)
     }
     return result
   }
@@ -645,7 +644,7 @@ enum ServiceWire {
       return ["decision": Int(v.decision.rawValue), "trusted_folder": v.trustedFolder ?? ""]
     case let v as Tsugumi_Host_SkillT:
       return ["name": v.name, "description": v.description ?? "", "path": v.path,
-              "source_folder": v.sourceFolder ?? "", "attachment_folder": v.attachmentFolder ?? "", "status": v.status, "scoped": v.scoped, "scope": v.scope, "always": v.always]
+              "source_folder": v.sourceFolder ?? "", "attachment_folder": v.attachmentFolder ?? "", "status": v.status, "scoped": v.scoped, "scope": v.scope]
     case let v as Tsugumi_Host_SkillFolderT:
       return ["path": v.path, "status": v.status]
     case let v as Tsugumi_Host_SkillsListT:

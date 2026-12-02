@@ -15,7 +15,7 @@ Claude Code ── MCP (stdio) ── tsugumi mcp ── Agent RPC (external) �
 - The MCP server (`tsugumi mcp`, `cli/src/mcp.cc`) calls `tsugumi-hostd` on its Agent socket as the external-agent principal. The service validates tool arguments, applies saves with `origin: agent` and follows runs through the project RPC.
 - Agent events and project notifications let the app and the Web UI show the work and run progress. A model key in Tsugumi is not required for Claude Code to use the tools.
 - Connecting the plugin is your go-ahead: Claude Code reads, changes and runs the open project and uses its shell without a prompt. A save that widens a Card's permissions (network, host folders, a host-kept secret, looser isolation) waits for your decision. Deleting run history, clearing the build cache, version changes, lock updates and adding templates are done when you ask. The call returns `decision_required` naming what waits; the request stays open and the app or the Web UI shows it on the project, also when one opens later. A disconnected page does not cancel a core conversation. [Agent permission boundary](design/security.md#the-agents-permission-boundary)
-- The MCP server exposes hostd's tool catalog, `tsugumi_open` and `tsugumi_close`, and Agent API operations prefixed with `agent_` (described from the embedded `agent.bfbs`, `cli/src/agent_catalog.cc`). Its tool list names only the operations that read the person's side (`agent_decision_list`, `agent_conversation_list`, `agent_conversation_get`), since a client resends the list every turn; the others stay callable and are `tsugumi agent` commands. Claude Code can also use its own file tools and subagents; their permissions belong to Claude Code.
+- The MCP server exposes hostd's tool catalog, `tsugumi_open`, `tsugumi_close`, `tsugumi_projects` (the open projects, then the recent ones, each with its display name, folder path and whether it is open, so a project known by name can be opened), and Agent API operations prefixed with `agent_` (described from the embedded `agent.bfbs`, `cli/src/agent_catalog.cc`). Its tool list names only the operations that read the person's side (`agent_decision_list`, `agent_conversation_list`, `agent_conversation_get`), since a client resends the list every turn; the others stay callable and are `tsugumi agent` commands. Claude Code can also use its own file tools and subagents; their permissions belong to Claude Code.
 - Each open project's environment holds one of the shared VM's 16 project slots. A session holds the project it opened last until `tsugumi_close` or until it ends; a window or Web UI page holds the project it shows. When a start finds every slot taken, hostd stops the least recently used environment that nothing holds and nothing runs in; when none is free, the start fails and names what holds each slot.
 
 ## Setup
@@ -42,7 +42,7 @@ claude mcp add tsugumi -- "/Applications/Tsugumi.app/Contents/Helpers/tsugumi" m
 ## Using it
 
 - Use `/tsugumi:open <project folder>`, or ask "in this Tsugumi project, do …". Claude Code calls `tsugumi_open` first. Watch the project and respond to approvals in the Mac app or Web UI that shows it.
-- The command inside the Mac app reaches that app's host: the same state folder, startup lock, shared VM and settings as the app (`~/Library/Application Support/Tsugumi`, or `Tsugumi-dev` for Tsugumi Dev; the command reads the channel from the app's `Info.plist`). A window that shows the project, or one on Home, shows it; when none is free, the command opens the app with the project, behind the frontmost app. With the app closed, the command starts the host as the app would (`tsugumi-hostd --ensure` with the same arguments).
+- The command inside the Mac app reaches that app's host: the same state folder, startup lock, shared VM and settings as the app (`~/Library/Application Support/Tsugumi`, or `Tsugumi-dev` for Tsugumi Dev; the command reads the channel from the app's `Info.plist`). A window that shows the project, or one on Home, shows it; when none is free, the command opens the app with the project, behind the frontmost app. With the app closed, the command starts the host as the app does, through the app's launch agent (launchd runs it; [who starts hostd](design/VMStoreHealth.md#who-starts-hostd)); before the app's first launch it says to open the app once.
 - A command from a checkout reaches the same host as `tsugumi web` (`tsugumi-hostd --ensure` on the same state folder and startup lock) and starts one if there is none. hostd's `ShowRequest` shows the project on a page that shows it or a Home page (a page showing another project is not switched); otherwise hostd opens it in a browser, so the page key never reaches Claude Code ([Security §7](design/security.md#the-agents-permission-boundary)).
 - A host keeps running after Claude Code closes. Concurrent command, plugin and app starts use one host per state folder. A host that already runs keeps its build until it is stopped.
 - To create a project, call `tsugumi_open` with a new or empty folder and `create: true`.
@@ -60,7 +60,7 @@ The same tools are subcommands of the `tsugumi` command, generated from the cata
 
 ```bash
 tsugumi --help                      # the tools and families
-tsugumi run plan --help             # one tool's options, from its schema
+tsugumi runs plan --help            # one tool's options, from its schema
 tsugumi project inspect             # the project at or above this folder (or --project <folder>)
 tsugumi run status --run-id <id>    # a run's status
 tsugumi runs cancel --run-id <id>   # a family action (through the `tools` tool)
@@ -78,8 +78,8 @@ family can clear the project cache and delete run history, and `versions`
 can check out a saved version. In the shared VM, `project_shell` can edit
 sources of writable Cards and use private scratch. Attached folders are
 read-only. A successful command saves its source changes together. Use
-`project_edit` for Card metadata and schemas. The `canvas` family's
-`delete_cards` (`tsugumi canvas delete cards --base-rev <rev> --cards
+`edit` for Card metadata and schemas. The `project` family's
+`delete_cards` (`tsugumi project delete cards --base-rev <rev> --cards
 outer/step`, one `--cards` per Card) deletes Cards as the canvas does: their wires, layout and a
 Card in Card's project go in the same save, which versions keep. Widening a Card's permissions
 still requires the person's approval, including on external reload.

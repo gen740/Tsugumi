@@ -1223,6 +1223,11 @@ auto ExecutionBroker::Authorize(const std::string& project,
   Require(!project.empty(), "Missing project identity");
   Require(control.is_absolute() && std::filesystem::is_directory(control),
           "Invalid project control directory");
+  // A guest's control folder is shared with every user of the project in
+  // the VM: there the capability stays beside it, on the Mac, and reaches
+  // the VM with the start request (vm_host.fbs Run).
+  const auto file = (guest ? control.parent_path() : control) /
+                    "execution-broker-capability";
   if (identity.empty()) {
     auto q = state_->db.prepare("DELETE FROM projects WHERE id=?");
     q.bind(1, project).run();
@@ -1232,7 +1237,7 @@ auto ExecutionBroker::Authorize(const std::string& project,
     state_->db.prepare("DELETE FROM project_services WHERE project=?")
         .bind(1, project)
         .run();
-    fs::remove_file_durable(control / "execution-broker-capability");
+    fs::remove_file_durable(file);
     H::ExecutionAuthorizationT result;
     result.endpoint = "unix:" + socket_path();
     result.capability_file = "";
@@ -1262,11 +1267,10 @@ auto ExecutionBroker::Authorize(const std::string& project,
       .bind(2, RegisteredProject(path))
       .run();
   transaction.commit();
-  fs::write_atomic(control / "execution-broker-capability", capability,
-                   guest ? 0644 : 0600);
+  fs::write_atomic(file, capability, 0600);
   H::ExecutionAuthorizationT result;
   result.endpoint = "unix:" + socket_path();
-  result.capability_file = (control / "execution-broker-capability").string();
+  result.capability_file = file.string();
   result.available = true;
   return result;
 }

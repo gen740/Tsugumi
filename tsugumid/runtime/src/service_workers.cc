@@ -49,6 +49,16 @@ class SelectedExecution final : public PreparedExecution {
 auto unsupported_local_option(const Settings& settings,
                               const RemoteTarget& target)
     -> std::optional<std::string> {
+  if (!settings.grants.devices.empty()) {
+    if (!target.devices_unavailable.empty()) return target.devices_unavailable;
+    if (!settings.sandbox.filesystem)
+      return "device grants require sandbox.filesystem";
+#ifdef __APPLE__
+    if (std::ranges::contains(settings.grants.devices, DeviceKind::usb,
+                              &DeviceGrant::kind))
+      return "USB device grants are unavailable on native macOS";
+#endif
+  }
 #ifdef __linux__
   if (!settings.grants.host_paths.empty() && !settings.sandbox.filesystem)
     return "named host paths require sandbox.filesystem";
@@ -121,7 +131,7 @@ auto effective_local_options(const Settings& settings) -> std::string {
 auto supports_remote_options(const Settings& settings) -> bool {
   return settings.sandbox.filesystem && settings.sandbox.pid &&
          !settings.reuse_worker && !settings.grants.gui &&
-         settings.grants.host_paths.empty();
+         settings.grants.host_paths.empty() && settings.grants.devices.empty();
 }
 auto score_from_output(std::string_view output) -> std::optional<double> {
   if (output.ends_with('\n')) output.remove_suffix(1);
@@ -310,6 +320,10 @@ auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
       hash.update(json::Encode(std::vector<std::string>{
           json::Quote(bind.name), json::Quote(bind.source),
           json::Quote(bind.target), bind.write ? "true" : "false"}));
+    for (const auto& device : device_binds(probe))
+      hash.update(json::Encode(std::vector<std::string>{
+          json::Quote("device"), json::Quote(device.name),
+          json::Quote(device.source), json::Quote(device.target)}));
     key = hash.finish_hex();
     if (!expected_key.empty() && expected_key != key)
       throw Failed(FailureKind::invalid_request,
@@ -755,6 +769,17 @@ auto Service::remote_targets(std::stop_token stop, bool recent) const
     local.resource_limits = worker_limits_available();
     local.namespace_isolation = worker_has_bwrap();
     local.gui = opts_.gcroots_dir.empty() && worker_gui_available();
+    local.devices_unavailable =
+        packed_builds_ ? "device grants are unavailable in a packed app"
+        : !opts_.gcroots_dir.empty()
+            ? "device grants are unavailable in the shared Linux VM"
+#ifdef __APPLE__
+        : !worker_has_seatbelt() ? "device grants require Seatbelt"
+#else
+        : !local.namespace_isolation
+            ? "device grants require a Linux worker with bubblewrap"
+#endif
+            : "";
   };
   if (packed_builds_) {
     RemoteTarget local;

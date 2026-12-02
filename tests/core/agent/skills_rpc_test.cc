@@ -198,31 +198,6 @@ TEST_F(SkillsFixture, ReplacingARegisteredDirectoryRequiresNewTrust) {
   EXPECT_EQ(Trust(root / "project"), H::ProjectTrustDecision::Trusted);
 }
 
-TEST_F(SkillsFixture, FolderTrustIsAppliedAndRevokedAtTheModelBoundary) {
-  ModelServer model;
-  Configure(model);
-  StartProject();
-  Write(directory.path / "project/skills/automatic.md",
-        "---\nalways: true\n---\nFOLDER_SKILL_SENTINEL");
-  ASSERT_TRUE(Roots({directory.path.string()}).Code().empty());
-  const auto conversation = Conversation("folder-trust");
-  model.Queue(AnthropicText("Applied."));
-  ASSERT_TRUE(Send(conversation, "Read this project.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(1));
-  WaitUntilIdle(conversation);
-  const auto request = model.Requests()[0];
-  const auto at = request.find("FOLDER_SKILL_SENTINEL");
-  ASSERT_NE(at, std::string::npos);
-  EXPECT_EQ(request.find("FOLDER_SKILL_SENTINEL", at + 1), std::string::npos);
-  ASSERT_TRUE(Roots({}).Code().empty());
-  const auto next = Conversation("after-folder-removal");
-  model.Queue(AnthropicText("No automatic project Skill."));
-  ASSERT_TRUE(Send(next, "Read this project.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(2));
-  WaitUntilIdle(next);
-  EXPECT_FALSE(model.Requests()[1].contains("FOLDER_SKILL_SENTINEL"));
-}
-
 TEST_F(SkillsFixture, TrustIsUnknownUntilAnsweredAndPersistsAcrossHostRestart) {
   Write(directory.path / "project/tsugumi.json", "{}");
   auto trust = [&](H::ProjectTrustDecision decision =
@@ -296,7 +271,7 @@ TEST_F(SkillsFixture, TrustFollowsTheFolderIdentityAndSurvivesOrdinarySaves) {
   EXPECT_EQ(trust(), unknown);
 }
 
-TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
+TEST_F(SkillsFixture, OnlyNamedSkillsReachTheModel) {
   ModelServer model;
   Configure(model);
   Write(directory.path / "project/skills/helpers.md", "PROJECT_HELPERS_POLICY");
@@ -308,7 +283,7 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
   ASSERT_TRUE(Send(untrusted, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(1));
   WaitUntilIdle(untrusted);
-  EXPECT_TRUE(model.Requests()[0].contains("[Skill helpers]"));
+  EXPECT_FALSE(model.Requests()[0].contains("[Skill "));
   EXPECT_FALSE(model.Requests()[0].contains("PROJECT_HELPERS_POLICY"));
   EXPECT_FALSE(model.Requests()[0].contains("PROJECT_AUTOMATIC_POLICY"));
   model.Queue(AnthropicText("The explicitly named Skill applied."));
@@ -340,83 +315,13 @@ TEST_F(SkillsFixture, AutomaticSkillsReachTheModelOnlyFromTrustedProjects) {
           .Code()
           .empty());
   const auto trusted = Conversation("trusted-skills");
-  model.Queue(AnthropicText("Trusted Skills applied."));
+  model.Queue(AnthropicText("Trusted project opened."));
   ASSERT_TRUE(Send(trusted, "Read this project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(3));
   WaitUntilIdle(trusted);
 
-  EXPECT_TRUE(model.Requests()[2].contains("PROJECT_HELPERS_POLICY"));
-  EXPECT_TRUE(model.Requests()[2].contains("PROJECT_AUTOMATIC_POLICY"));
-}
-
-TEST_F(SkillsFixture, AutomaticScopedSkillsAreRefusedBeforeAnyModelRequest) {
-  ModelServer model;
-  Configure(model);
-  Write(directory.path / "project/skills/automatic.md",
-        "---\nalways: true\nscope: [read]\n---\nWRITE_SENTINEL");
-  StartProject();
-  ASSERT_TRUE(
-      Call(*host, H::RequestPayload::ProjectTrustRequest,
-           [&](Builder& b) {
-             return H::CreateProjectTrustRequest(
-                        b,
-                        b.CreateString((directory.path / "project").string()),
-                        H::ProjectTrustDecision::Trusted)
-                 .Union();
-           })
-          .Code()
-          .empty());
-  const auto list = List();
-  const auto* skills = list.HostValue()->value_as_SkillsList()->skills();
-  bool found = false;
-  for (const auto* skill : *skills)
-    if (skill->name()->str() == "automatic") {
-      found = true;
-      EXPECT_EQ(skill->status(), H::SkillStatus::invalid_scope);
-    }
-  ASSERT_TRUE(found);
-  const auto conversation = Conversation("invalid-automatic-scope");
-  const auto sent = Send(conversation, "Read this project.");
-  ASSERT_TRUE(sent.Code().empty());
-  WaitUntilIdle(conversation);
-  const auto events = Events(conversation);
-  const auto* page = events.Value()->value_as_EventsPage();
-  ASSERT_NE(page, nullptr);
-  EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind() == A::EventKind::error;
-  }));
-  EXPECT_TRUE(model.Requests().empty());
-}
-
-TEST_F(SkillsFixture, RevokingTrustStopsFurtherAutomaticProjectSkillRequests) {
-  ModelServer model;
-  Configure(model);
-  Write(directory.path / "project/skills/helpers.md", "PROJECT_POLICY");
-  StartProject();
-  auto decide = [&](H::ProjectTrustDecision decision) {
-    return Call(*host, H::RequestPayload::ProjectTrustRequest, [&](Builder& b) {
-      return H::CreateProjectTrustRequest(
-                 b, b.CreateString((directory.path / "project").string()),
-                 decision)
-          .Union();
-    });
-  };
-  ASSERT_TRUE(decide(H::ProjectTrustDecision::Trusted).Code().empty());
-  const auto conversation = Conversation("revoke-skill-trust");
-  model.Queue(AnthropicTool("list-demos", "demo_list", "{}"), true);
-  ASSERT_TRUE(
-      Send(conversation, "Read the available examples.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(1));
-  ASSERT_TRUE(decide(H::ProjectTrustDecision::Untrusted).Code().empty());
-  model.Release();
-  WaitUntilIdle(conversation);
-  const auto events = Events(conversation);
-  const auto* page = events.Value()->value_as_EventsPage();
-  ASSERT_NE(page, nullptr);
-  EXPECT_TRUE(std::ranges::any_of(*page->events(), [](const auto* entry) {
-    return entry->event()->kind() == A::EventKind::error;
-  }));
-  EXPECT_EQ(model.Requests().size(), 1u);
+  EXPECT_FALSE(model.Requests()[2].contains("PROJECT_HELPERS_POLICY"));
+  EXPECT_FALSE(model.Requests()[2].contains("PROJECT_AUTOMATIC_POLICY"));
 }
 
 TEST_F(SkillsFixture, NoProjectStillHasDemoAndMissingFoldersHaveStatus) {
@@ -611,8 +516,8 @@ TEST_F(AgentProjectFixture, SelectedCustomSkillContentsEnterTheModelPrompt) {
 TEST_F(SkillsFixture, DirectSkillStartsOneHelperWithItsExactScope) {
   ModelServer model;
   model.Queue(AnthropicTool(
-      "try-write", "project_save",
-      R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"selected"}}]})"));
+      "try-write", "tools",
+      R"({"family":"project","action":"save","arguments":{"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"selected"}}]}})"));
   model.Queue(AnthropicText(
       "Read only: [source](card:selected?file=src%2Fmain.py&lines=1-2) uses a "
       "clock."));

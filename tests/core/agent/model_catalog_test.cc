@@ -51,18 +51,21 @@ TEST(ModelCatalog, RolesExposeCapabilitiesWithoutWideningPermissions) {
   const auto check = [&](ModelRole role, bool can_delegate) {
     const auto names = Names(catalog.ModelSpecs(role, can_delegate));
     const std::set<std::string> unique(names.begin(), names.end());
-    for (const auto* name :
-         {"project_inspect", "project_file_read", "run_record"})
+    for (const auto* name : {"project_inspect", "read", "run_status"})
       EXPECT_TRUE(unique.contains(name));
-    EXPECT_EQ(unique.contains("tools"), role != ModelRole::Guide);
+    EXPECT_TRUE(unique.contains("tools"));
     if (role == ModelRole::Guide) {
       EXPECT_TRUE(unique.contains("guide_show"));
       for (const auto* name :
-           {"project_save", "project_edit", "run", "delegate"})
+           {"project_save", "project_edit", "edit", "run", "delegate"})
         EXPECT_FALSE(unique.contains(name));
     } else {
-      EXPECT_TRUE(unique.contains("project_edit"));
-      EXPECT_TRUE(unique.contains("project_save"));
+      EXPECT_TRUE(unique.contains("edit"));
+      EXPECT_TRUE(unique.contains("project_shell"));
+      // Host operations behind read and edit are not offered by name.
+      for (const auto* name : {"project_save", "project_edit", "project_file_read"})
+        EXPECT_FALSE(unique.contains(name));
+      EXPECT_EQ(catalog.FamilyTool("project", "validate", role), "project_validate");
       EXPECT_TRUE(unique.contains("run"));
       EXPECT_EQ(unique.contains("delegate"), can_delegate);
     }
@@ -94,14 +97,33 @@ TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
         EXPECT_TRUE(reachable.insert(name).second) << name;
       }
     }
-    for (const auto& spec : catalog.AllSpecs())
-      EXPECT_EQ(reachable.contains(spec.name), catalog.Allows(spec.name, role))
-          << spec.name;
+    // read and edit reach these by path; the rest are host operations that
+    // external clients call by name.
+    const std::set<std::string> resolved{
+        "project_file_read", "attached_folder_read", "demo_list", "demo_read",
+        "tool_result_read",  "run_history",          "run_status", "run_record",
+        "log_range",         "artifact_list",        "artifact_read",
+        "project_edit"};
+    const std::set<std::string> host_only{
+        "project_file_list", "project_file_stat", "project_file_format",
+        "layout_validate"};
+    for (const auto& spec : catalog.AllSpecs()) {
+      if (reachable.contains(spec.name))
+        EXPECT_TRUE(catalog.Allows(spec.name, role)) << spec.name;
+      else if (catalog.Allows(spec.name, role))
+        EXPECT_TRUE(resolved.contains(spec.name) ||
+                    host_only.contains(spec.name))
+            << spec.name;
+    }
   }
   const auto validation = json::Object(json::Get(
       json::Object(catalog.Find("project_validate")->spec.input_schema),
       "properties"));
   EXPECT_FALSE(validation.contains("changes"));
+  const auto save = json::Object(json::Get(
+      json::Object(catalog.Find("project_save")->spec.input_schema),
+      "properties"));
+  EXPECT_FALSE(save.contains("from_commit"));
 }
 
 TEST(ModelCatalog, FamilyModesRespectRolesAndRejectUnknownArguments) {
@@ -111,27 +133,22 @@ TEST(ModelCatalog, FamilyModesRespectRolesAndRejectUnknownArguments) {
   EXPECT_FALSE(catalog.Find("card_dependencies")->mutating);
   EXPECT_EQ(catalog.FamilyTool("runs", "value", ModelRole::Main),
             "run_value_read");
-  EXPECT_EQ(catalog.FamilyTool("canvas", "layout", ModelRole::Main),
+  EXPECT_EQ(catalog.FamilyTool("project", "layout", ModelRole::Main),
             "project_layout");
   // What agents call most is a core tool, not a family action.
   const auto main = catalog.ModelSpecs(ModelRole::Main);
-  for (const auto* name :
-       {"project_shell", "run_invocations", "artifact_list", "artifact_read"})
+  for (const auto* name : {"project_shell", "read", "edit", "run"})
     EXPECT_TRUE(std::ranges::any_of(
         main, [&](const ToolSpec& tool) { return tool.name == name; }))
         << name;
-  // Run status, history, logs and files are core tools, also for the guide.
+  // Run status and read (runs, logs and files) are core, also for the guide.
   const auto guide = catalog.ModelSpecs(ModelRole::Guide);
-  for (const auto* name :
-       {"run_status", "run_history", "log_range", "artifact_list",
-        "artifact_read"})
+  for (const auto* name : {"run_status", "read"})
     EXPECT_TRUE(std::ranges::any_of(
         guide, [&](const ToolSpec& tool) { return tool.name == name; }))
         << name;
-  const auto helper = catalog.ModelSpecs(ModelRole::ScopedHelper);
-  EXPECT_TRUE(std::ranges::any_of(helper, [](const ToolSpec& tool) {
-    return tool.name == "evaluate_nix";
-  }));
+  EXPECT_EQ(catalog.FamilyTool("sdk", "evaluate_nix", ModelRole::ScopedHelper),
+            "evaluate_nix");
   EXPECT_THROW(catalog.FamilyTool("runs", "cancel", ModelRole::Guide),
                host::Failure);
   EXPECT_THROW(
@@ -140,10 +157,37 @@ TEST(ModelCatalog, FamilyModesRespectRolesAndRejectUnknownArguments) {
   EXPECT_TRUE(catalog.FamilySpecs("maintenance", ModelRole::Guide).empty());
   EXPECT_TRUE(catalog.FamilySpecs("versions", ModelRole::ScopedHelper).empty());
   EXPECT_THROW(catalog.FamilySpecs("unknown", ModelRole::Main), host::Failure);
-  EXPECT_THROW(catalog.FamilyTool("files", "unknown", ModelRole::Main),
+  EXPECT_THROW(catalog.FamilyTool("project", "unknown", ModelRole::Main),
                host::Failure);
   EXPECT_THROW(catalog.Request("run_status", R"({"extra":1})", 1),
                host::Failure);
+}
+
+TEST(ModelCatalog, UnknownFamilyActionIsAnInvalidRequestListingItsActions) {
+  const Catalog catalog;
+  try {
+    catalog.FamilyTool("project", "unknown", ModelRole::Main);
+    FAIL() << "an unknown action resolved";
+  } catch (const host::Failure& failure) {
+    EXPECT_EQ(failure.code, host::FailureCode::invalid_request);
+    const std::string text = failure.what();
+    EXPECT_TRUE(text.contains("project")) << text;
+    EXPECT_TRUE(text.contains("unknown")) << text;
+    for (const auto& spec : catalog.FamilySpecs("project", ModelRole::Main))
+      EXPECT_TRUE(text.contains(spec.name)) << spec.name << ": " << text;
+  }
+  try {
+    catalog.FamilyTool("nothing", "stat", ModelRole::Main);
+    FAIL() << "an unknown family resolved";
+  } catch (const host::Failure& failure) {
+    EXPECT_EQ(failure.code, host::FailureCode::invalid_request);
+  }
+  try {
+    catalog.FamilyTool("runs", "cancel", ModelRole::Guide);
+    FAIL() << "a refused action resolved";
+  } catch (const host::Failure& failure) {
+    EXPECT_EQ(failure.code, host::FailureCode::permission_denied);
+  }
 }
 }  // namespace
 }  // namespace tsugumi::agent

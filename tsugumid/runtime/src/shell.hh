@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
-#include <vector>
 
 namespace tsugumi::shell {
 struct Output {
@@ -13,23 +12,11 @@ struct Output {
   std::array<bool, 2> truncated{};
   int status = 0;
   bool cancelled = false;
-  bool timed_out = false;
 };
 
-struct Mount {
-  std::filesystem::path source, target;
-  bool writable = false;
-};
-struct View {
-  std::filesystem::path hidden_root;
-  std::vector<std::filesystem::path> writable, protected_files, excluded;
-  std::vector<Mount> mounts;
-  std::filesystem::path output_prefix;
-};
-
+// Runs `command` with bash in `cwd` as this process's user. Full stdout and
+// stderr go to `output_prefix`.stdout/.stderr when it is given.
 auto Execute(const std::string& command, const std::string& cwd,
-             uint32_t timeout, const std::atomic<bool>& cancelled,
-             bool read_only, bool hide_credentials, bool no_project_socket,
-             const std::filesystem::path& control, const View& view = {})
-    -> Output;
+             const std::atomic<bool>& cancelled,
+             const std::filesystem::path& output_prefix = {}) -> Output;
 }  // namespace tsugumi::shell

@@ -80,6 +80,9 @@ struct ToolDispatch {
   auto ToolResources(const std::string& conversation,
                      const HelperScope* boundary) -> std::vector<std::string>;
   auto ProjectOf(const std::string& conversation) -> std::string;
+  // Completes a call's open receipt with the failure its model saw.
+  auto CompleteReceipt(const std::string& conversation, const std::string& call,
+                       const std::string& result) -> void;
   auto RequireHelperPermission(const HelperScope& boundary) -> void;
   auto Handle(const RequestIn& request, bool human,
               std::unique_lock<std::recursive_mutex>& lock) -> std::string;

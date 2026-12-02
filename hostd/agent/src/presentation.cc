@@ -61,12 +61,42 @@ auto OneLine(std::string text) -> std::string {
     if (c == '\n' || c == '\r' || c == '\t') c = ' ';
   return text;
 }
-// The reason a failure gives, short enough for one line of the chat: its
-// first non-empty line, cut at a character boundary. The whole result stays
-// in the row (the app's debug panel shows it).
+// The cause Nix names: the text of its last "error:" line that has any. Nix
+// prints its trace first ("error:\n … while fetching …") and the cause last.
+auto LastErrorLine(std::string_view text) -> std::string_view {
+  constexpr std::string_view kSpace = " \t\r";
+  std::string_view found;
+  for (std::size_t start = 0; start <= text.size();) {
+    const auto end = std::min(text.find('\n', start), text.size());
+    auto line = text.substr(start, end - start);
+    const auto from = line.find_first_not_of(kSpace);
+    line = from == std::string_view::npos ? std::string_view{} : line.substr(from);
+    if (line.starts_with("error:") &&
+        line.find_first_not_of(kSpace, 6) != std::string_view::npos)
+      found = line;
+    start = end + 1;
+  }
+  return found;
+}
+// The reason a failure gives, short enough for one line of the chat: Nix's
+// last error line, or else its first non-empty line, cut at a character
+// boundary. The whole result stays in the row (the app's debug panel shows it).
 auto ShortReason(std::string_view text) -> std::string {
   constexpr std::size_t kLimit = 160;
   constexpr std::string_view kSpace = " \t\r\n";
+  if (const auto cause = LastErrorLine(text);
+      !cause.empty() && text.find_first_not_of(kSpace) != text.find(cause)) {
+    std::string line(cause.substr(0, cause.find_last_not_of(kSpace) + 1));
+    bool more = false;
+    if (line.size() > kLimit) {
+      auto cut = kLimit;
+      while (cut > 0 && (static_cast<unsigned char>(line[cut]) & 0xC0) == 0x80)
+        --cut;
+      line.resize(cut);
+      more = true;
+    }
+    return OneLine(line) + (more ? "…" : "");
+  }
   const auto first = text.find_first_not_of(kSpace);
   if (first == std::string_view::npos) return {};
   auto line = text.substr(first, text.find('\n', first) - first);
@@ -86,9 +116,15 @@ auto ShortReason(std::string_view text) -> std::string {
 auto FailureSummary(A::ChatRowT& row) -> void {
   if (row.kind != A::ChatRowKind::tool || row.state != A::ChatRowState::failed) return;
   const auto envelope = LenientObject(row.result).value_or(json::Members{});
-  const auto failure = json::Text(envelope, "reply") == "Failure"
-                           ? LenientObject(json::Get(envelope, "value")).value_or(json::Members{})
-                           : envelope;
+  auto failure = json::Text(envelope, "reply") == "Failure"
+                     ? LenientObject(json::Get(envelope, "value")).value_or(json::Members{})
+                     : envelope;
+  // A result that carries its failure inside (EvaluateNixResult.failure).
+  if (const auto value =
+          LenientObject(json::Get(envelope, "value")).value_or(json::Members{});
+      json::Text(envelope, "reply") != "Failure" && value.contains("failure"))
+    if (auto inner = LenientObject(json::Get(value, "failure")))
+      failure = std::move(*inner);
   auto kind = json::Text(failure, "kind", json::Text(failure, "code"));
   std::ranges::replace(kind, '_', ' ');
   auto diagnostic =

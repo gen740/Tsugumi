@@ -96,36 +96,6 @@ TEST(HostSkillScope, CatalogExposesDeclarationsButNeverSkillBodies) {
             (std::set<std::string>{"read", "run"}));
   EXPECT_EQ(named("invalid").status, Tsugumi::Host::SkillStatus::invalid_scope);
 }
-TEST(HostSkillScope, AutomaticSkillsCannotDeclareAScope) {
-  TemporaryDirectory directory;
-  const auto root = directory.path / "skills";
-  for (const auto* declaration :
-       {"always: true\nscope: [read]", "scope: []\nalways: true"}) {
-    const auto text =
-        std::string("---\n") + declaration + "\n---\nWRITE_SENTINEL";
-    EXPECT_THROW(host::SkillScope(text), std::runtime_error);
-    EXPECT_THROW(host::ScopedSkillTask(text, "bad", {"a"}, ""),
-                 std::runtime_error);
-    Write(root / "bad.md", text);
-    const auto list = host::ListSkills(directory.path, {}, true);
-    const auto bad = std::ranges::find_if(
-        list.skills, [](const auto& skill) { return skill->name == "bad"; });
-    ASSERT_NE(bad, list.skills.end());
-    EXPECT_EQ((*bad)->status, Tsugumi::Host::SkillStatus::invalid_scope);
-    EXPECT_THROW(host::SelectScopedSkill(list, {"bad"}, "bad", {"a"}, ""),
-                 std::runtime_error);
-  }
-  // Overriding the automatically applied helpers Skill is also automatic,
-  // even when the override did not explicitly declare always.
-  Write(root / "helpers.md", "---\nscope: [read]\n---\nWRITE_SENTINEL");
-  const auto list = host::ListSkills(directory.path, {}, true);
-  const auto helpers = std::ranges::find_if(
-      list.skills, [](const auto& skill) { return skill->name == "helpers"; });
-  ASSERT_NE(helpers, list.skills.end());
-  EXPECT_EQ((*helpers)->status, Tsugumi::Host::SkillStatus::invalid_scope);
-  EXPECT_EQ(host::SkillScope("---\nalways: false\nscope: [read]\n---\n"),
-            std::vector<std::string>{"read"});
-}
 TEST(HostSkillScope, DirectSelectionRequiresOneDeclaredUnambiguousSkill) {
   TemporaryDirectory directory;
   Write(directory.path / "skills/plain.md", "# A normal prompt Skill");
@@ -157,8 +127,6 @@ TEST(HostSkills,
   const auto project = directory.path / "project";
   const auto personal = directory.path / "personal";
   Write(project / "skills/helpers.md", "PROJECT_POLICY");
-  Write(project / "skills/automatic.md",
-        "---\nalways: true\n---\nPROJECT_AUTOMATIC");
   Write(personal / "helpers.md", "PERSONAL_POLICY");
   const auto find = [](const auto& list, const std::string& name) {
     std::vector<std::string> paths;
@@ -170,16 +138,10 @@ TEST(HostSkills,
   EXPECT_EQ(
       find(trusted, "helpers"),
       (std::vector<std::string>{(project / "skills/helpers.md").string()}));
-  for (const auto& skill : trusted.skills)
-    if (skill->name == "helpers" || skill->name == "automatic")
-      EXPECT_TRUE(skill->always);
   const auto untrusted = host::ListSkills(project, {personal.string()}, false);
   EXPECT_EQ(find(untrusted, "helpers"),
             (std::vector<std::string>{(project / "skills/helpers.md").string(),
                                       (personal / "helpers.md").string()}));
-  for (const auto& skill : untrusted.skills)
-    if (skill->source_folder == (project / "skills").string())
-      EXPECT_FALSE(skill->always);
   const auto builtin = host::ListSkills({}, {});
   EXPECT_EQ(find(builtin, "helpers"),
             (std::vector<std::string>{"builtin:helpers"}));

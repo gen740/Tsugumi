@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -897,6 +900,8 @@ struct ModelStream {
         throw ProviderError("model closed an unknown content block");
       auto& block = it->second;
       block.closed = true;
+      // A call without arguments streams an empty input: that is {}.
+      if (block.has_arguments && block.arguments.empty()) block.arguments = "{}";
       if (block.has_arguments)
         block.value["input"] =
             ValidToolArguments(block.arguments) ? block.arguments : "{}";
@@ -1239,6 +1244,36 @@ auto ProviderNamed(std::string_view name) -> Tsugumi::Service::ProviderId {
   throw std::runtime_error("Unknown provider");
 }
 
+namespace {
+// Test-only measurement: with TSUGUMI_AGENT_USAGE_LOG set to a file path,
+// every completed model request appends one JSON line with its token counts
+// (uncached input, cache reads, cache writes, output) and the request's size.
+auto LogUsage(const ProviderConfig& config, std::string_view system,
+              const std::vector<ToolSpec>& tools, const std::string& body,
+              const ModelReply& reply) -> void {
+  const char* path = std::getenv("TSUGUMI_AGENT_USAGE_LOG");
+  if (!path || !*path) return;
+  const auto& u = reply.usage;
+  const auto cached = u.cache_read_tokens + u.cache_write_tokens;
+  const auto line = Encode(json::Members{
+      {"time_ms", std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count())},
+      {"model", Quote(config.model)},
+      {"input", std::to_string(u.input_tokens > cached ? u.input_tokens - cached : 0)},
+      {"cache_read", std::to_string(u.cache_read_tokens)},
+      {"cache_write", std::to_string(u.cache_write_tokens)},
+      {"output", std::to_string(u.output_tokens)},
+      {"tools", std::to_string(tools.size())},
+      {"system_bytes", std::to_string(system.size())},
+      {"body_bytes", std::to_string(body.size())},
+      {"stop", Quote(reply.stop_reason)}});
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  std::ofstream(path, std::ios::app) << line << '\n';
+}
+}  // namespace
+
 auto StreamReply(const ProviderConfig& config, std::string_view system,
                  const std::vector<Message>& messages,
                  const std::vector<ToolSpec>& tools, std::stop_token stop,
@@ -1264,6 +1299,7 @@ auto StreamReply(const ProviderConfig& config, std::string_view system,
           "application/json", false, &status);
       sse.Finish();
       reply = stream.Finish();
+      LogUsage(config, system, tools, body, *reply);
     } catch (const ProviderError& error) {
       std::string detail = error.what();
       std::string code = error.code;

@@ -8,16 +8,23 @@
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 
+#include <signal.h>
+#include <sys/file.h>
+
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <thread>
 
 #include "rpc.hh"
 #include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/protocol/host_generated.h"
+#include "tsugumi/util/flat_file.hh"
+#include "tsugumi/util/fs.hh"
 #include "tsugumi/util/process.hh"
 
 namespace tsugumi::cli {
@@ -50,6 +57,7 @@ struct AppBundle {
   bool release = false;
   std::string name;
   std::string version;
+  std::string agent;  // TsugumiHostAgent: the label of its hostd's launch agent
 };
 
 auto InfoString(CFBundleRef bundle, const char* key) -> std::string {
@@ -74,9 +82,10 @@ auto BundleOf(const f::path& self) -> std::optional<AppBundle> {
   const auto bundle = url ? CFBundleCreate(nullptr, url) : nullptr;
   if (url) CFRelease(url);
   if (!bundle) return std::nullopt;
-  AppBundle out{app, InfoString(bundle, "TsugumiChannel") == "release", InfoString(bundle, "CFBundleDisplayName"), {}};
+  AppBundle out{app, InfoString(bundle, "TsugumiChannel") == "release", InfoString(bundle, "CFBundleDisplayName"), {}, {}};
   if (out.name.empty()) out.name = InfoString(bundle, "CFBundleName");
   out.version = InfoString(bundle, "CFBundleShortVersionString");
+  out.agent = InfoString(bundle, "TsugumiHostAgent");
   CFRelease(bundle);
   if (out.name.empty()) out.name = "Tsugumi";
   return out;
@@ -97,9 +106,8 @@ auto LaunchFromEnvironment(const f::path& executable, std::string application)
     // folder of the app's channel (AppChannel.swift).
     const auto resources = bundle->app / "Contents" / "Resources";
     const auto macos = bundle->app / "Contents" / "MacOS";
-    const auto support = !Env("TSUGUMI_SUPPORT_DIR").empty()
-                             ? f::path(Env("TSUGUMI_SUPPORT_DIR"))
-                             : Home() / "Library" / "Application Support" / (bundle->release ? "Tsugumi" : "Tsugumi-dev");
+    const auto own = Home() / "Library" / "Application Support" / (bundle->release ? "Tsugumi" : "Tsugumi-dev");
+    const auto support = !Env("TSUGUMI_SUPPORT_DIR").empty() ? f::path(Env("TSUGUMI_SUPPORT_DIR")) : own;
     launch.app = bundle->app;
     launch.application = bundle->name;
     launch.version = bundle->version;
@@ -112,6 +120,9 @@ auto LaunchFromEnvironment(const f::path& executable, std::string application)
     launch.runtime = {"--vmhost", !Env("TSUGUMI_VMHOST").empty() ? Env("TSUGUMI_VMHOST") : (macos / "tsugumi-vmhost").string(),
                       "--vm-support", support.string(),
                       "--vm-image", !Env("TSUGUMI_VM_IMAGE").empty() ? Env("TSUGUMI_VM_IMAGE") : (resources / "tsugumi-vm").string()};
+    // The app's own state folder belongs to the app's launch agent (hostd's
+    // --launch-agent derives the same one); another one is an isolated host.
+    if (launch.state.lexically_normal() == (own / "host-core").lexically_normal()) launch.agent = bundle->agent;
     return launch;
   }
 #endif
@@ -200,7 +211,109 @@ auto ReadEnsureReply(int fd) -> std::optional<Tsugumi::Host::EnsureReplyT> {
 }
 }  // namespace
 
+namespace {
+// Who holds host.lock (its owner record's OS lock), or nothing.
+auto LockHolder(const f::path& state) -> std::optional<Tsugumi::Host::LockOwnerT> {
+  const auto path = state / "host.lock-owner";
+  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0) return std::nullopt;
+  struct flock writer{};
+  writer.l_type = F_WRLCK;
+  writer.l_whence = SEEK_SET;
+  const bool held = ::fcntl(fd, F_GETLK, &writer) == 0 && writer.l_type == F_WRLCK && writer.l_pid > 1;
+  ::close(fd);
+  if (!held) return std::nullopt;
+  Tsugumi::Host::LockOwnerT owner;
+  if (const auto bytes = fs::read_file(path))
+    if (auto record = flat::decode<Tsugumi::Host::LockOwner>(*bytes); record && record->pid == writer.l_pid)
+      owner = std::move(*record);
+  owner.pid = writer.l_pid;
+  return owner;
+}
+
+// host.ready, only while the process that wrote it holds host.lock.
+auto LiveHost(const f::path& state) -> std::optional<Ready> {
+  const auto bytes = fs::read_file(state / "host.ready");
+  auto ready = bytes ? flat::decode<Tsugumi::Host::HostReady>(*bytes) : std::nullopt;
+  const auto holder = LockHolder(state);
+  if (!ready || !holder || holder->pid != ready->pid) return std::nullopt;
+  return ready;
+}
+
+// What the folder holds while no host starts or stops (nobody holds
+// host.starting); nothing while one does.
+struct Quiet {
+  std::optional<Ready> ready;
+  std::optional<Tsugumi::Host::LockOwnerT> holder;  // holds the folder, never ready
+};
+auto QuietState(const f::path& state) -> std::optional<Quiet> {
+  // No such file: no host starts or stops here.
+  const int fd = ::open((state / "host.starting").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0 && errno != ENOENT) return std::nullopt;
+  std::optional<Quiet> out;
+  if (fd < 0 || ::flock(fd, LOCK_EX | LOCK_NB) == 0) {
+    out = Quiet{LiveHost(state), std::nullopt};
+    if (!out->ready) out->holder = LockHolder(state);
+  }
+  if (fd >= 0) ::close(fd);
+  return out;
+}
+
+// launchd starts the agent's process, or names the one that runs.
+auto Kickstart(const Launch& launch) -> pid_t {
+  proc::Spec spec;
+  spec.argv = {"/bin/launchctl", "kickstart", "-p", "gui/" + std::to_string(::getuid()) + "/" + launch.agent};
+  std::string errors;
+  const auto result = proc::run(spec, nullptr, std::nullopt, [&](proc::LineChunk chunk) {
+    for (const auto& line : chunk.lines) errors += line + "\n";
+  });
+  pid_t pid = 0;
+  try {
+    pid = std::stoi(result.out);
+  } catch (const std::exception&) {
+  }
+  if (!proc::exited_ok(result.status) || pid <= 1)
+    throw std::runtime_error("the host service of " + launch.application + " (" + launch.agent +
+                             ") could not be started: " + errors +
+                             "Open " + launch.app.filename().string() +
+                             " once to register it, and allow it under System Settings > General > "
+                             "Login Items & Extensions.");
+  return pid;
+}
+
+// The Mac app's own host: launchd runs it from the app's launch agent, so this
+// command is not its parent (CoreHostClient.swift does the same).
+auto StartAgent(const Launch& launch) -> Ready {
+  using namespace std::chrono_literals;
+  for (int attempts = 0;;) {
+    const auto quiet = QuietState(launch.state);
+    if (!quiet) {
+      // A host starts or stops (and stops the VM in order) in this folder.
+      std::this_thread::sleep_for(100ms);
+      continue;
+    }
+    if (quiet->ready) return *quiet->ready;
+    if (quiet->holder)
+      throw std::runtime_error(
+          (quiet->holder->application.empty() ? std::string("Another process")
+                                              : quiet->holder->application) +
+          " (PID " + std::to_string(quiet->holder->pid) + ") holds the host state folder " +
+          launch.state.string() + ". Quit it and retry.");
+    if (attempts++ == 3)
+      throw std::runtime_error("the Tsugumi host did not start; see " + (launch.state / "host.log").string());
+    // The process either publishes host.ready or ends: another host won the
+    // folder, or it failed and said why in host.log.
+    const auto pid = Kickstart(launch);
+    while (::kill(pid, 0) == 0 || errno == EPERM) {
+      if (auto ready = LiveHost(launch.state)) return *ready;
+      std::this_thread::sleep_for(100ms);
+    }
+  }
+}
+}  // namespace
+
 auto EnsureHost(const Launch& launch) -> Ready {
+  if (!launch.agent.empty()) return StartAgent(launch);
   if (!f::exists(launch.hostd))
     throw std::runtime_error("tsugumi-hostd not found: " + launch.hostd.string() + " (build the core first)");
   // Each start gets a short private socket folder; the host keeps its own

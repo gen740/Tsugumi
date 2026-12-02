@@ -12,17 +12,10 @@ inline const std::set<std::string> OwnedFields{"origin",
                                                "save_intent",
                                                "approved_permissions",
                                                "check_permissions",
-                                               "read_only",
-                                               "hide_credentials",
-                                               "no_project_socket",
                                                "transfers",
                                                "working_directory",
-                                               "writable_paths",
                                                "mounts",
-                                               "output_prefix",
-                                               "workspace_only",
-                                               "protected_paths",
-                                               "excluded_paths"};
+                                               "output_prefix"};
 inline auto StripOwnedFields(bool mutating, json::Members& args) -> void {
   for (const auto& field : OwnedFields) {
     if (field == "op_id" && !mutating) continue;
@@ -87,12 +80,7 @@ inline auto RestrictAgentRequest(std::string_view name,
                                  ::tsugumi::json::Members& arguments) -> void {
   if (name == "project_save" || name == "project_reload")
     arguments["check_permissions"] = "true";
-  if (name == "project_shell") {
-    arguments.erase("origin");
-    for (const auto* field :
-         {"read_only", "hide_credentials", "no_project_socket"})
-      arguments[field] = "true";
-  }
+  if (name == "project_shell") arguments.erase("origin");
 }
 
 }  // namespace tsugumi::host

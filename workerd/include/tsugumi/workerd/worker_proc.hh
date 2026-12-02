@@ -69,6 +69,18 @@ struct WorkerSpawn {
     std::string name;
   };
   std::vector<Bind> binds;
+  // A device node the Card may open (grants.devices). With filesystem
+  // isolation on Linux the node appears at `target`, and a USB device's
+  // sysfs directory is visible read-only at its own path, linked from
+  // `sysfs_link`.
+  struct Device {
+    std::string name;
+    std::string source;
+    std::string target;
+    std::string sysfs;
+    std::string sysfs_link;
+  };
+  std::vector<Device> devices;
   std::optional<uid_t> uid;
   std::optional<gid_t> gid;
 };

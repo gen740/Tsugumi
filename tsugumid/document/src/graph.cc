@@ -248,7 +248,8 @@ class Builder {
     std::string to_port;
   };
 
-  void read_settings(Node& n, const DefinitionDoc* def) {
+  void read_settings(Node& n, const DefinitionDoc* def,
+                     const D::Project& project) {
     auto& s = n.settings;
     s.name = n.path.back();
     if (!def) return;
@@ -290,6 +291,17 @@ class Builder {
         for (const auto* folder : *folders)
           s.grants.host_paths.push_back(
               {folder->name()->str(), *folder->write()});
+      // check_scope has checked that the project declares every name.
+      if (const auto* devices = grants->devices())
+        for (const auto* name : *devices) {
+          DeviceGrant grant{name->str(), DeviceKind::serial};
+          if (const auto* declared = project.devices())
+            for (const auto* device : *declared)
+              if (device->name()->string_view() == grant.name &&
+                  device->kind() == D::DeviceKind::usb)
+                grant.kind = DeviceKind::usb;
+          s.grants.devices.push_back(std::move(grant));
+        }
     }
     if (const auto* secrets = d.secrets())
       for (const auto* name : *secrets) s.secrets.push_back(name->str());
@@ -414,7 +426,7 @@ class Builder {
       n.settings.log_limit_bytes = *project.logLimitBytes();
       n.settings.output_limit_bytes = *project.outputLimitBytes();
       n.settings.output_limit_entries = *project.outputLimitEntries();
-      read_settings(n, def);
+      read_settings(n, def, project);
       switch (n.kind) {
         case CardType::Code:
           if (!doc_.sources.contains(n.def_dir + "default.nix"))

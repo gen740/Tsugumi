@@ -23,17 +23,17 @@
     "hosq": {
       "flake": false,
       "locked": {
-        "lastModified": 1793724295,
-        "narHash": "sha256-YlvfuUHoBYMzCTVLEHQMLVK5GJ4ca4A6jR1K5XgpUnQ=",
+        "lastModified": 1796171101,
+        "narHash": "sha256-BTZjoXdiueRc6L/XusB9gTvIS9Gk2XEwsDWpfEUfqHY=",
         "owner": "CLI20-dev",
         "repo": "hosq",
-        "rev": "1eb894224b0feffbb5b81d075d3e2c76160f99a1",
+        "rev": "c194f7f490ef023606fe06a6df4083d0356de531",
         "type": "github"
       },
       "original": {
         "owner": "CLI20-dev",
         "repo": "hosq",
-        "rev": "1eb894224b0feffbb5b81d075d3e2c76160f99a1",
+        "rev": "c194f7f490ef023606fe06a6df4083d0356de531",
         "type": "github"
       }
     },
@@ -66,11 +66,11 @@
     "tsugumi-demos": {
       "flake": false,
       "locked": {
-        "lastModified": 1796096304,
-        "narHash": "sha256-yHmbrj+rFtX1+0VTc/oBI4uvBoR2HTMytZABhJrvdd0=",
+        "lastModified": 1796163300,
+        "narHash": "sha256-G7DpQznzvvVU9xOdkZ9RkxcoT+YnjFyECvGBgn/WwtA=",
         "owner": "gen740",
         "repo": "tsugumi-demos",
-        "rev": "6a3b84e626df7b8c4406d698a1af5ea8b1a7e8a2",
+        "rev": "73e28a129c3dc64386107d3f5ee9a161074e44e5",
         "type": "github"
       },
       "original": {

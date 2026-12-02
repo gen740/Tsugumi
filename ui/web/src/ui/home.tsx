@@ -1,11 +1,10 @@
 // Initial setup (the core binaries), Home (new, existing and recent
-// projects) and Demos (opened as editable copies), and the Tsugumi art the
-// home and the loading card share: the bird on its branch on low-poly teal.
-import { useEffect, useRef, useState } from 'react'
+// projects) and Demos (opened as editable copies), the loading screen, and
+// the Tsugumi art they share: the bird, still, and the low-poly teal ground.
+import { useEffect, useState } from 'react'
 import { api, Demo, projectsFolder } from '../api'
 import { app } from '../model/app'
 import { useObserve } from '../model/observable'
-import { prefs } from '../model/prefs'
 import { relativeAge } from '../model/format'
 import { Button, Empty, showMenu, Sheet, TextField, Toggle } from './controls'
 import { DemoThumbnailPlayer } from './demoPlayer'
@@ -13,7 +12,7 @@ import { Icon } from './icons'
 import { guide } from '../model/guide'
 import { GuideCorner } from './guide'
 import { FolderPicker } from './sidebar'
-import { birdFeet, drawIdleScene, drawTemariScene, drawProgressScene, drawSpool, drawWorkflowBackdrop, HopWalker, PALETTE, SeededRandom, TsugumiBird } from './tsugumiArt'
+import { guideBirdPolygons, PALETTE, SeededRandom, TsugumiBird } from './tsugumiArt'
 import { L, language } from '../i18n'
 
 // ---- Art ---------------------------------------------------------------------------
@@ -64,47 +63,23 @@ function LowPolyBackground({ className }: { className?: string }) {
   )
 }
 
-/** The bird of the app icon, split into the bird, its wing (to flap around
- *  the shoulder, as the app's TsugumiBird does) and the branch it sits on. */
-type BirdArt = { bird: string; wing: string; perch: string }
-let birdArt: Promise<BirdArt> | undefined
-function loadBird() {
-  birdArt ??= fetch('/icon.svg').then((r) => r.text()).then((text) => {
-    const doc = new DOMParser().parseFromString(text, 'image/svg+xml')
-    const ser = new XMLSerializer()
-    const perch: string[] = [], bird: string[] = [], wing: string[] = []
-    // The icon's perch group also holds leaves above the branch: polygons low enough are the branch.
-    for (const p of [...(doc.querySelector('#perch')?.children ?? [])]) {
-      const ys = (p.getAttribute('points') ?? '').trim().split(/\s+/).map((xy) => Number(xy.split(',')[1]))
-      ;(ys.length && Math.min(...ys) >= 690 ? perch : bird).push(ser.serializeToString(p))
-    }
-    const wingPoints = new Set(TsugumiBird.facets.filter((f) => f.part === 'wing').map((f) => f.points.map((q) => `${q.x},${q.y}`).join(' ')))
-    for (const p of [...(doc.querySelector('#tsugumi-bird')?.children ?? [])]) {
-      const pts = (p.getAttribute('points') ?? '').trim().split(/\s+/).join(' ')
-      ;(wingPoints.has(pts) ? wing : bird).push(ser.serializeToString(p))
-    }
-    return { bird: bird.join(''), wing: wing.join(''), perch: perch.join('') }
-  }).catch(() => ({ bird: '', wing: '', perch: '' }))
-  return birdArt
-}
-
+/** The guide's bird (the in-app art, not the app icon), split into the bird and
+ *  its wing (to flap around the shoulder, as the app's TsugumiBird does). */
+let birdArt: { bird: string; wing: string } | undefined
 export function useBird() {
-  const [art, setArt] = useState<BirdArt>()
-  useEffect(() => {
-    let alive = true
-    void loadBird().then((a) => alive && setArt(a))
-    return () => {
-      alive = false
-    }
-  }, [])
-  return art
+  return (birdArt ??= guideBirdPolygons())
 }
 
-/** Home's bird with the key visual's temari (TsugumiTemariScene.swift), held
- *  still with the ball close when the settings or the system ask for less motion. */
-function TsugumiTemariScene() {
-  const scene = useArtCanvas((g, w, h, t) => drawTemariScene(g, w, h, t, 0.19), 0)
-  return <canvas ref={scene.ref} className="fill-abs" aria-hidden />
+/** The bird standing still, facing right (Home and the loading screen; StillBird in TsugumiArt.swift). */
+function StillBird() {
+  const art = useBird()
+  const B = TsugumiBird
+  const w = B.beakTip - B.tailTip, h = B.feet.y - B.top
+  return (
+    <svg className="still-bird" viewBox={`${B.tailTip} ${B.top} ${w} ${h}`} style={{ aspectRatio: `${w} / ${h}` }} aria-hidden>
+      <g dangerouslySetInnerHTML={{ __html: art.bird + art.wing }} />
+    </svg>
+  )
 }
 
 export interface LoadingContent {
@@ -115,108 +90,20 @@ export interface LoadingContent {
   dirty?: boolean
 }
 
-/** A canvas drawn every frame (or now and then, when the settings or the
- *  system ask for less motion: then at the fixed time `stillTime`). */
-function useArtCanvas(draw: (g: CanvasRenderingContext2D, w: number, h: number, t: number) => void, stillTime: number) {
-  useObserve(prefs)
-  const still = prefs.tsugumiStill
-  const ref = useRef<HTMLCanvasElement>(null)
-  const drawRef = useRef(draw)
-  drawRef.current = draw
-  useEffect(() => {
-    const c = ref.current
-    if (!c) return
-    const paint = () => {
-      const dpr = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight
-      if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
-        c.width = Math.round(w * dpr)
-        c.height = Math.round(h * dpr)
-      }
-      const g = c.getContext('2d')
-      if (!g) return
-      g.setTransform(dpr, 0, 0, dpr, 0, 0)
-      g.clearRect(0, 0, w, h)
-      drawRef.current(g, w, h, still ? stillTime : performance.now() / 1000)
-    }
-    if (still) {
-      paint()
-      const t = setInterval(paint, 250)
-      return () => clearInterval(t)
-    }
-    let frame = 0
-    const loop = () => {
-      paint()
-      frame = requestAnimationFrame(loop)
-    }
-    loop()
-    return () => cancelAnimationFrame(frame)
-  }, [still, stillTime])
-  return { ref, still }
-}
-
-/** The temari's column left of the words, and its centre: its thread runs
- *  straight up and hooks over the panel's top edge there, into the picture. */
-const SPOOL_WIDTH = 56
-const SPOOL_X = 22 + SPOOL_WIDTH / 2
-const CATCH_X = SPOOL_X
-
-/** The loading card (TsugumiLoadingCard.swift): a Card of the canvas with its
- *  ports and wires. The bird scene is its picture: the bird holds a thread
- *  unwound from the temari beside the words below; with a fraction the branch
- *  grows as the bar and the temari unwinds, without it the bird hops and pecks. */
-export function TsugumiLoadingCard({ content, onCancel }: { content: LoadingContent; onCancel?: () => void }) {
+/** The loading screen (TsugumiLoadingView.swift): the bird, still, over a
+ *  progress bar and the stage it is at. */
+export function TsugumiLoadingView({ content, onCancel }: { content: LoadingContent; onCancel?: () => void }) {
   const f = content.fraction === undefined ? undefined : Math.min(1, Math.max(0, content.fraction))
-  const [walker] = useState(() => new HopWalker())
-  // While the guide's bird flies in, the card has no bird of its own.
-  const hides = () => document.body.classList.contains('guide-handoff')
-  const backdrop = useArtCanvas((g, w, h, t) => drawWorkflowBackdrop(g, w, h, t, f), 0.3)
-  const scene = useArtCanvas((g, w, h, t) => f === undefined
-    ? drawIdleScene(g, w, h, t, CATCH_X, hides())
-    : drawProgressScene(g, w, h, t, f, CATCH_X, walker, !scene.still, hides()), f === undefined ? 2.8 : 0.6)
-  const spool = useArtCanvas((g, w, h, t) => drawSpool(g, w, h, t, f, SPOOL_X, CATCH_X), 2.8)
-  // Where the bird stands, for the guide's bird to land on.
-  const [size, setSize] = useState<{ w: number; h: number }>()
-  const picture = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const el = picture.current
-    if (!el) return
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  const bird = size && birdFeet(size.w, size.h, f)
   return (
-    <div className="loading-card-stack" role="status" aria-label={content.title} aria-valuetext={f !== undefined ? `${Math.floor(f * 100)}%` : content.message}>
-      <div className="loading-wire" />
-      <div className="loading-port input" />
-      <div className="loading-card">
-        <div className="loading-picture" ref={picture} data-guide-loading="">
-          <LowPolyBackground />
-          <canvas ref={backdrop.ref} className="loading-backdrop" aria-hidden />
-          <div className="loading-shade" />
-          <canvas ref={scene.ref} aria-hidden />
-          {bird && (
-            <div className="tsugumi-bird" aria-hidden style={{
-              left: bird.feet.x + (TsugumiBird.tailTip - TsugumiBird.feet.x) * bird.scale,
-              top: bird.feet.y + (TsugumiBird.top - TsugumiBird.feet.y) * bird.scale,
-              width: (TsugumiBird.beakTip - TsugumiBird.tailTip) * bird.scale,
-              height: (TsugumiBird.feet.y + 2 - TsugumiBird.top) * bird.scale,
-            }} />
-          )}
-        </div>
-        <div className="loading-text">
-          {f !== undefined && <div className="loading-percent mono-digits">{Math.floor(f * 100)}%</div>}
-          <div className="title3">{content.title}</div>
-          {content.message && <div className="callout secondary clamp3">{content.message}</div>}
-          {content.detail && <div className="caption mono tertiary ellipsis">{content.detail}</div>}
-          {content.dirty && <span className="label callout" style={{ color: PALETTE.rufous }}><Icon name="pencil.circle" />{L('未保存の変更があります（保持しています）')}</span>}
-          {onCancel && <Button onClick={onCancel}>{L('キャンセル')}</Button>}
-          {/* the temari beside the words; its thread catches on the picture's edge */}
-          <canvas ref={spool.ref} className="loading-spool" aria-hidden />
-        </div>
-      </div>
-      <div className="loading-port output" />
-      <div className="loading-wire" />
+    <div className="loading-screen" role="status" aria-label={content.title} aria-valuetext={f !== undefined ? `${Math.floor(f * 100)}%` : content.message}>
+      <StillBird />
+      <div className="title3">{content.title}</div>
+      {/* without a value the bar is indeterminate */}
+      <progress className="loading-bar" value={f} max={1} />
+      {content.message && <div className="callout secondary clamp3">{content.message}</div>}
+      {content.detail && <div className="caption mono tertiary ellipsis">{content.detail}</div>}
+      {content.dirty && <span className="label callout" style={{ color: PALETTE.rufous }}><Icon name="pencil.circle" />{L('未保存の変更があります（保持しています）')}</span>}
+      {onCancel && <Button onClick={onCancel}>{L('キャンセル')}</Button>}
     </div>
   )
 }
@@ -298,14 +185,14 @@ export function ProjectChooser({ onOpen }: { onOpen: (path: string) => void }) {
   )
 }
 
-/** The left column of home: the bird on its branch in the key visual's
- *  colours, the name, and the ways in. */
+/** The left column of home: the bird in the key visual's colours, the
+ *  name, and the ways in. */
 function HomeSidebar({ showDemos, onToggleDemos, onNew, onOpen }: { showDemos: boolean; onToggleDemos: () => void; onNew: () => void; onOpen: () => void }) {
   return (
     <div className="home-sidebar">
       <LowPolyBackground className="fill-abs" />
       <div className="home-sidebar-content">
-        <div className="home-scene"><TsugumiTemariScene /></div>
+        <StillBird />
         <div className="home-title">Tsugumi</div>
         <div className="col gap8 home-buttons">
           <Button kind="prominent" large icon="plus.square" guide="new_project" onClick={onNew}>{L('新規プロジェクト…')}</Button>

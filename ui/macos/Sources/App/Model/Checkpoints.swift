@@ -108,11 +108,30 @@ enum CheckpointSounds {
   @MainActor static func play(_ sound: String, read: ((String) async throws -> Data)?) async {
     guard !sound.isEmpty else { return }
     if isPreset(sound) {
-      if let url = presetURL(sound) { NSSound(contentsOf: url, byReference: true)?.play() }
+      if let url = presetURL(sound) { start(NSSound(contentsOf: url, byReference: true)) }
       return
     }
     guard let read, isProjectSound(sound), let data = try? await read(sound) else { return }
-    NSSound(data: data)?.play()
+    start(NSSound(data: data))
+  }
+
+  /// Sounds still playing. NSSound stops when it is released, so each one is
+  /// held here until it finishes.
+  @MainActor private static var playing: [ObjectIdentifier: (NSSound, Finished)] = [:]
+
+  @MainActor private static func start(_ sound: NSSound?) {
+    guard let sound else { return }
+    let finished = Finished()
+    sound.delegate = finished
+    playing[ObjectIdentifier(sound)] = (sound, finished)
+    if !sound.play() { playing[ObjectIdentifier(sound)] = nil }
+  }
+
+  private final class Finished: NSObject, NSSoundDelegate {
+    func sound(_ sound: NSSound, didFinishPlaying flag: Bool) {
+      let id = ObjectIdentifier(sound)
+      MainActor.assumeIsolated { CheckpointSounds.playing[id] = nil }
+    }
   }
 }
 
@@ -170,10 +189,19 @@ struct CheckpointTarget: Equatable {
   }
 }
 
+/// What the system lets the app's notifications do.
+struct CheckpointNotificationAccess: Equatable {
+  var status: UNAuthorizationStatus
+  /// Banners or alerts are on (notifications may be allowed with their style
+  /// set to "none").
+  var alerts: Bool = true
+}
+
 /// The part of UNUserNotificationCenter the notifier uses, so tests can stand in for it.
 @MainActor protocol CheckpointNotificationCenter: AnyObject {
-  func authorizationStatus() async -> UNAuthorizationStatus
-  func requestAuthorization() async -> Bool
+  func access() async -> CheckpointNotificationAccess
+  /// Throws when the system refuses to ask (UNError.notificationsNotAllowed).
+  func requestAuthorization() async throws -> Bool
   func add(_ request: UNNotificationRequest) async throws
 }
 
@@ -190,12 +218,15 @@ struct CheckpointTarget: Equatable {
     center.delegate = self
   }
 
-  func authorizationStatus() async -> UNAuthorizationStatus {
-    await center.notificationSettings().authorizationStatus
+  func access() async -> CheckpointNotificationAccess {
+    let settings = await center.notificationSettings()
+    return CheckpointNotificationAccess(
+      status: settings.authorizationStatus,
+      alerts: settings.alertSetting == .enabled && settings.alertStyle != .none)
   }
 
-  func requestAuthorization() async -> Bool {
-    (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+  func requestAuthorization() async throws -> Bool {
+    try await center.requestAuthorization(options: [.alert, .sound])
   }
 
   func add(_ request: UNNotificationRequest) async throws { try await center.add(request) }
@@ -215,13 +246,42 @@ struct CheckpointTarget: Equatable {
 /// Posts checkpoints. Presets play through the notification itself (their WAV
 /// files are in the bundle); a project's sound file is played by the app, since
 /// the system only plays sounds from the bundle or the Library's Sounds folder.
-@MainActor final class CheckpointNotifier {
+/// Without a banner the app still plays the sound, and `permission` says why
+/// where checkpoints are set.
+@MainActor @Observable final class CheckpointNotifier {
   static let shared = CheckpointNotifier()
 
+  /// Whether a checkpoint can show a banner, as the app last learned it.
+  enum Permission: Equatable {
+    /// No system center (`swift run`, tests), or not read yet.
+    case unknown
+    /// The system has not asked the person yet: the first checkpoint asks.
+    case notAsked
+    case allowed
+    /// Allowed with the style set to "none": no banner, only the sound.
+    case noBanner
+    /// The person turned notifications off or declined the system's question.
+    case off
+    /// The system refused to ask or to post; the message says why.
+    case failed(String)
+
+    init(_ access: CheckpointNotificationAccess) {
+      switch access.status {
+      case .notDetermined: self = .notAsked
+      case .authorized, .provisional, .ephemeral: self = access.alerts ? .allowed : .noBanner
+      default: self = .off
+      }
+    }
+  }
+
+  private(set) var permission: Permission = .unknown
+
   /// nil without an app bundle (`swift run`, tests): the system center needs one.
-  var center: CheckpointNotificationCenter?
-  var play: (String, ((String) async throws -> Data)?) async -> Void = { await CheckpointSounds.play($0, read: $1) }
-  var soundForPreset: (String) -> UNNotificationSound? = { id in
+  @ObservationIgnored var center: CheckpointNotificationCenter?
+  @ObservationIgnored var play: (String, ((String) async throws -> Data)?) async -> Void = {
+    await CheckpointSounds.play($0, read: $1)
+  }
+  @ObservationIgnored var soundForPreset: (String) -> UNNotificationSound? = { id in
     UNNotificationSound(named: UNNotificationSoundName(rawValue: "\(id).wav"))
   }
 
@@ -235,6 +295,42 @@ struct CheckpointTarget: Equatable {
     let system = SystemCheckpointCenter()
     system.onOpen = onOpen
     center = system
+    Task { await refreshPermission() }
+  }
+
+  /// Reads again what the system allows: the person may have changed it in
+  /// System Settings.
+  func refreshPermission() async {
+    guard let center else { return }
+    let access = await center.access()
+    // A refusal stays said while the system still has no answer.
+    if case .failed = permission, access.status == .notDetermined { return }
+    permission = Permission(access)
+  }
+
+  /// Asks the system for permission in its own dialog; returns whether
+  /// notifications are now allowed.
+  @discardableResult
+  func askPermission() async -> Bool {
+    guard let center else { return false }
+    do {
+      _ = try await center.requestAuthorization()
+    } catch {
+      refused(error, while: "asking for permission")
+      return false
+    }
+    permission = Permission(await center.access())
+    return permission == .allowed || permission == .noBanner
+  }
+
+  private func refused(_ error: Error, while doing: String) {
+    NSLog("Tsugumi checkpoint notification: the system refused \(doing): \(error)")
+    permission = .failed(error.localizedDescription)
+  }
+
+  /// System Settings › Notifications, at this app.
+  static var settingsURL: URL? {
+    URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")")
   }
 
   func request(for notice: CheckpointNotice) -> UNNotificationRequest {
@@ -259,18 +355,21 @@ struct CheckpointTarget: Equatable {
       await play(sound, notice.read)
       return false
     }
-    var status = await center.authorizationStatus()
-    if status == .notDetermined {
-      status = await center.requestAuthorization() ? .authorized : .denied
-    }
-    guard status == .authorized || status == .provisional else {
-      // No notification: the sound still says a checkpoint was reached.
+    // nil: the system had already been asked. A refused question leaves its reason in `permission`.
+    var asked: Bool?
+    if await center.access().status == .notDetermined { asked = await askPermission() }
+    if asked != false { permission = Permission(await center.access()) }
+    guard asked != false, permission == .allowed || permission == .noBanner else {
+      NSLog("Tsugumi checkpoint notification not posted: notifications are not allowed for this app")
+      // No notification: the sound still says a checkpoint was reached, and
+      // the checkpoint's settings say why there was no banner.
       await play(sound, notice.read)
       return false
     }
     do {
       try await center.add(request(for: notice))
     } catch {
+      refused(error, while: "posting")
       await play(sound, notice.read)
       return false
     }

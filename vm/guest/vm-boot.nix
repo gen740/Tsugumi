@@ -22,7 +22,7 @@
 #   cacert         TLS for cache.nixos.org and the pinned nixpkgs archive
 #   bash/coreutils/findutils/util-linux/e2fsprogs/gawk  /init (store disk,
 #                  overlay)
-#   busybox        udhcpc and ip for the NAT network
+#   busybox        udhcpc, ip and arping for the NAT network (network.sh)
 {
   lib,
   runCommand,
@@ -90,19 +90,12 @@ let
       (writeTextDir "etc/nsswitch.conf" "hosts: files dns\n")
     ];
   };
+  network = writeShellScript "tsugumi-network" (
+    "export PATH=${busybox}/bin\n" + builtins.readFile ./network.sh
+  );
+  # udhcpc detaches from the console once it holds the lease.
   udhcpcScript = writeShellScript "tsugumi-udhcpc" ''
-    PATH=${busybox}/bin
-    case "$1" in
-      deconfig) ip addr flush dev "$interface"; ip link set "$interface" up ;;
-      bound|renew)
-        ip addr flush dev "$interface"
-        ip addr add "$ip/$mask" dev "$interface"
-        for r in $router; do ip route add default via "$r" dev "$interface"; break; done
-        : > /run/resolv.conf
-        for d in $dns; do echo "nameserver $d" >> /run/resolv.conf; done
-        echo "network: $ip/$mask via $router, dns $dns"
-        ;;
-    esac
+    exec ${network} event /run "$1" >/dev/console 2>&1
   '';
   storeHealth = writeShellScript "tsugumi-store-health" (
     "export PATH=${
@@ -214,9 +207,8 @@ let
     mount -t tmpfs -o mode=755 tmpfs /mnt
 
     stage network
-    ip() { ${busybox}/bin/ip "$@"; }
-    ip link set lo up
-    ${busybox}/bin/udhcpc -i eth0 -s ${udhcpcScript} -q -f -t 0 || echo "no network (DHCP failed); Nix downloads will fail"
+    ${busybox}/bin/ip link set lo up
+    ${network} up /run ${udhcpcScript}
 
     # No project starts before repair succeeds.
     ${storeHealth} check /persist "$check_reason" \

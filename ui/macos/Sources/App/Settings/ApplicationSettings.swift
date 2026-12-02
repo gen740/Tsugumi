@@ -165,11 +165,14 @@ struct ApplicationSettings: View {
         }
       }
     }
+    // Below the title bar, as in standard settings windows: a list touching
+    // the window's top edge would scroll under the window's buttons and title.
+    .padding(.top, 1)
     .task { await readSavedState() }
-    // The pane is the window's title (with the project for its panes), on the
-    // window's own background, like the Card settings windows.
+    // The pane is the window's title (with the project for its panes), in a
+    // title bar of its own above the list and the pane.
     .navigationTitle(projectPane.map { "\($0.title) — \(project?.scopeName([]) ?? "")" } ?? category.title)
-    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
     .containerBackground(Color(nsColor: .windowBackgroundColor), for: .window)
   }
 }
@@ -187,7 +190,7 @@ private struct StorageNote: View {
 
 /// The settings of one project: kept in the project (or its environment).
 enum ProjectSettingsPane: String, CaseIterable, Identifiable {
-  case general, history, cache, hostPaths, secrets
+  case general, history, cache, hostPaths, hostDevices, secrets
   var id: String { rawValue }
   /// The settings window's selection for this pane.
   var selection: String { "project." + rawValue }
@@ -197,6 +200,7 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
     case .history: return String(localized: "実行履歴")
     case .cache: return String(localized: "ビルドキャッシュ")
     case .hostPaths: return String(localized: "ホストパス")
+    case .hostDevices: return String(localized: "ホストデバイス")
     case .secrets: return String(localized: "Card シークレット")
     }
   }
@@ -206,6 +210,7 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
     case .history: return "clock.arrow.circlepath"
     case .cache: return "shippingbox"
     case .hostPaths: return "folder"
+    case .hostDevices: return "cable.connector"
     case .secrets: return "key.horizontal"
     }
   }
@@ -215,7 +220,7 @@ enum ProjectSettingsPane: String, CaseIterable, Identifiable {
     case .general: return String(localized: "このプロジェクト（\(name)/tsugumi.json）")
     case .history: return String(localized: "このプロジェクトの実行環境（\(name)/.tsugumi/runs.sqlite）")
     case .cache: return String(localized: "このプロジェクトの実行環境（VM の中）")
-    case .hostPaths: return String(localized: "プロジェクトの tsugumi.json とこのホストの hostd")
+    case .hostPaths, .hostDevices: return String(localized: "プロジェクトの tsugumi.json とこのホストの hostd")
     case .secrets: return String(localized: "このホストの hostd（このプロジェクト用、値は表示されません）")
     }
   }
@@ -255,7 +260,7 @@ private struct GeneralSettings: View {
       Picker("Tsugumi のアニメーション", selection: $prefs.tsugumiMotion) {
         ForEach(AppPreferences.Motion.allCases) { Text($0.label).tag($0) }
       }
-      .help("Home と読み込み中の Tsugumi を動かすかどうか。デフォルトは macOS の「視差効果を減らす」に合わせます。")
+      .help("ガイドと Agent の Tsugumi を動かすかどうか。デフォルトは macOS の「視差効果を減らす」に合わせます。")
       TrustedFoldersSettings()
       UpdateSettings()
     }

@@ -16,6 +16,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/json.hh"
 
 namespace tsugumi::host {
 namespace {
@@ -119,9 +120,11 @@ auto EditProjectField(const std::string& document,
                       const H::ProjectFieldEditT& edit) -> std::string {
   ValidJson(document);
   std::string target_name = edit.file_path;
+  // Names every part a step carries, so a step with both a field and a match
+  // is reported as sent.
   for (const auto& step : edit.selector) {
-    target_name += !step->match ? "." + step->field
-                                : "[" + StructuredText(*step->match) + "]";
+    if (!step->field.empty() || !step->match) target_name += "." + step->field;
+    if (step->match) target_name += "[" + StructuredText(*step->match) + "]";
   }
   if (edit.old_value->present) ValidJson(edit.old_value->json);
   if (edit.new_value->present) ValidJson(edit.new_value->json);
@@ -829,6 +832,11 @@ auto PrepareProjectEdits(
     } else if (const auto* replace = entry->value.AsProjectTextEdit()) {
       auto& text = file(replace->file_path);
       if (!text) throw Failure(FailureCode::target_missing, replace->file_path);
+      // A layout's JSON view is matched one member per line, as read shows it.
+      if ((replace->file_path == "layout.bin" ||
+           IsExternalDocument(replace->file_path, "layout.bin")) &&
+          !text->contains('\n'))
+        text = schema::pretty_text(*text);
       if (replace->old_string.empty() || replace->expected_matches == 0)
         throw Failure(FailureCode::invalid_request,
                       "old_string and expected_matches must be nonempty");

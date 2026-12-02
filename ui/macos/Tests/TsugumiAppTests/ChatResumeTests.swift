@@ -353,7 +353,7 @@ import TsugumiTestSupport
       await chat.attach(folders: [first, t.directory.appendingPathComponent("missing")])
       #expect(chat.folders.isEmpty && chat.status != nil && !chat.attaching)
       // While hostd restarts the environment for the share, the window keeps
-      // the project and the chat: no loading card, no problem page.
+      // the project and the chat: no loading screen, no problem page.
       let session = t.session
       let seen = SeenDuringRestart()
       let watching = Task { @MainActor in

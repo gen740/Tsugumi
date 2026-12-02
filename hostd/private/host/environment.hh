@@ -111,6 +111,7 @@ struct EnvironmentOptions {
   std::shared_ptr<EnvironmentProcess> process;
   std::function<Tsugumi::Host::HostPathBindingsT(const std::string&)>
       host_paths;
+  std::function<Tsugumi::Host::HostDevicesT(const std::string&)> host_devices;
   std::function<std::function<void()>(const std::filesystem::path&)>
       reserve_project_identity;
   // What holds a project folder open: "page" (a window or Web UI page shows
@@ -133,6 +134,9 @@ class Environments {
   auto ChangeHostPaths(const std::string& project,
                        const std::function<std::string()>& change)
       -> std::string;
+  // Writes the project's device bindings for its running native core, which
+  // reads them when a Card starts; a shared-VM core gets none.
+  auto ChangeHostDevices(const std::string& project) -> void;
   // Commit registration under the same project lock as mount changes. The
   // callback must commit its whole batch or throw without changing resources.
   auto Attach(

@@ -1,7 +1,7 @@
 // Tabs of one project (the root workflow and opened child workflows) and the
 // workbench of the active tab: the sidebar, the canvas with the log/timeline/
 // terminal panel under it, and the chat beside it. While the environment
-// starts the loading card covers the window; when it stopped or failed a
+// starts the loading screen covers the window; when it stopped or failed a
 // problem page takes the canvas's place.
 import { ReactNode, useEffect, useRef, useState } from 'react'
 import { app } from '../model/app'
@@ -18,7 +18,7 @@ import { CanvasWorkspace } from './canvasWorkspace'
 import { ChatPanel, PermissionHost, PermissionPrompt } from './chat'
 import { guide, OPEN_PANELS } from '../model/guide'
 import { Button, Confirm, copyText, dragResize, Empty, Popover, Spinner, Value } from './controls'
-import { LoadingContent, TsugumiLoadingCard } from './home'
+import { LoadingContent, TsugumiLoadingView } from './home'
 import { Icon } from './icons'
 import { LogTimelinePanel } from './logs'
 import { WorkbenchSidebar } from './sidebar'
@@ -198,9 +198,9 @@ function Workbench({ workspace, session, tab }: { workspace: Workspace; session:
   )
 }
 
-// ---- Environment: loading card and problem page ----------------------------------------
+// ---- Environment: loading screen and problem page ----------------------------------------
 
-/** What the loading card says while the environment starts or the project
+/** What the loading screen says while the environment starts or the project
  *  opens; undefined once connected or when there is a problem to show instead. */
 export function loadingContent(session: ProjectSession): LoadingContent | undefined {
   if (session.connected || session.restartingEnvironment) return undefined
@@ -231,7 +231,7 @@ export function hasProblem(session: ProjectSession): boolean {
   return false
 }
 
-/** The loading card over the window, kept at least 300 ms so it never
+/** The loading screen over the window, kept at least 300 ms so it never
  *  flickers, fading in quickly and out a little slower. */
 function LoadingOverlay({ content, onCancel }: { content?: LoadingContent; onCancel?: () => void }) {
   const [shown, setShown] = useState(content)
@@ -260,7 +260,7 @@ function LoadingOverlay({ content, onCancel }: { content?: LoadingContent; onCan
   if (!shown) return null
   return (
     <div className={`loading-overlay${leaving ? ' leaving' : ''}`} style={{ pointerEvents: content ? 'auto' : 'none' }}>
-      <TsugumiLoadingCard content={shown} onCancel={onCancel} />
+      <TsugumiLoadingView content={shown} onCancel={onCancel} />
     </div>
   )
 }

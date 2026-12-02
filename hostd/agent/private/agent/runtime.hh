@@ -53,10 +53,6 @@ struct RuntimeHooks {
   std::function<std::string()> allocate_call;
   std::function<ToolResult(const ToolCall&, std::stop_token)> execute_tool;
   std::function<void(const RuntimeEvent&)> event;
-  // Called before a model request, including retries and compaction, when
-  // set. Throws when content may no longer be sent (a Skill whose project
-  // trust was revoked).
-  std::function<void()> check_project_trust;
   // Persist complete messages before executing any tool, and after each
   // result. This callback must throw on a failed commit.
   std::function<void(const std::vector<Message>&)> checkpoint;
@@ -79,19 +75,24 @@ struct RunResult {
   std::string error;
 };
 
-// Ephemeral baseline for the last normal model request in one conversation.
-// Restarts intentionally fall back to estimation, never cumulative UI usage.
+// The provider's count for the last reply in one conversation: its input and
+// output tokens, and the request and messages (that reply included) they
+// cover. Messages after them are estimated. Restarts fall back to estimating
+// everything, never cumulative UI usage.
 struct ContextUsage {
-  uint64_t input_tokens = 0;
+  uint64_t tokens = 0;
   size_t message_count = 0;
   std::string prefix_hash;
   std::string request_hash;
-  size_t omitted_before = 0;
-  ResultLimits result_limits{};
 };
 
+// Characters / 4, counting characters as UTF-16 code units like opencode and
+// pi do.
 auto EstimateTextTokens(std::string_view text) -> uint64_t;
 auto EstimateMessageTokens(const Message& message) -> uint64_t;
+// The request size at which compaction runs before sending: the window less
+// max(15% of it, 16000), the 16000 only for windows of 32000 or more.
+auto CompactionCeiling(uint64_t window) -> uint64_t;
 
 class Runtime {
  public:
@@ -100,11 +101,16 @@ class Runtime {
            std::vector<Message>& messages, const std::vector<ToolSpec>& tools,
            std::stop_token stop, const RuntimeHooks& hooks,
            ContextUsage* context = nullptr) const -> RunResult;
-  auto Compact(const ProviderConfig& config, std::string_view system,
-               std::vector<Message>& messages,
-               const std::vector<ToolSpec>& tools, std::stop_token stop,
-               const RuntimeHooks& hooks, ContextUsage* context = nullptr) const
-      -> void;
+  // Replaces the older messages with one summary and returns true, or returns
+  // false when no message can be summarized: there are none, or every one
+  // belongs to an unanswered tool call.
+  [[nodiscard]] auto Compact(const ProviderConfig& config,
+                             std::string_view system,
+                             std::vector<Message>& messages,
+                             const std::vector<ToolSpec>& tools,
+                             std::stop_token stop, const RuntimeHooks& hooks,
+                             ContextUsage* context = nullptr,
+                             std::string_view focus = {}) const -> bool;
 
  private:
   RuntimeOptions options_;

@@ -464,6 +464,9 @@ final class UIScript {
             say("permission: none asked")
           }
         }
+      case "chatdraft":
+        // chatdraft <text>: puts text in the chat input without sending it (`\n` is a new line).
+        NotificationCenter.default.post(name: .chatDraft, object: w.dropFirst().joined(separator: " ").replacingOccurrences(of: "\\n", with: "\n"))
       case "chatsend":
         // chatsend <text>: sends to the configured model (real provider)
         if let s = session { AppModel.shared.chat(for: s).send(w.dropFirst().joined(separator: " ")) }

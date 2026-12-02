@@ -7,6 +7,7 @@ import AppKit
 let repo = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent()
 let svg = repo.appendingPathComponent("docs/assets/tsugumi-icon.svg")
 let icns = repo.appendingPathComponent("ui/macos/Resources/AppIcon.icns")
 

@@ -35,6 +35,9 @@ class Link {
   Link(const Link&) = delete;
   auto operator=(const Link&) -> Link& = delete;
 
+  // Called when the link closes, before its waiting calls fail, so that their
+  // callers see the closing first. Close may call it more than once.
+  std::function<void()> closing;
   // Called once on the reader thread when the peer has gone away.
   std::function<void()> closed;
   auto Start() -> void;

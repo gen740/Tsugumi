@@ -39,6 +39,7 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
                true);
   constexpr int kCalls = 40;
   int calls = 0;
+  int summaries = 0;
   std::atomic<bool> compacting{false};
   std::jthread scripted([&](std::stop_token stop) {
     size_t next = 1;
@@ -46,9 +47,9 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
       if (!model.WaitForRequests(next, stop)) break;
       const auto request = model.Requests()[next++ - 1];
       if (compacting.exchange(false)) {
+        ++summaries;
         model.Queue(AnthropicText(
-            "Want: inspect all results. Decisions: read only. Done: earlier "
-            "inspections. Failures: none. Left: continue.",
+            "## Goal\nInspect all results.\n\n## Next Steps\n1. Continue.",
             0));
       } else {
         if (calls < kCalls) {
@@ -68,7 +69,7 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
   config.auth = agent::ProviderAuth::None;
   config.base_url = model.URL();
   config.model = "fixture";
-  config.context_limit_tokens = 200000;
+  config.context_window_tokens = 200000;
   agent::RuntimeHooks hooks;
   hooks.event = [&](const auto& event) {
     if (event.kind == Tsugumi::Agent::EventKind::compacting) compacting.store(true);
@@ -95,6 +96,9 @@ TEST(AgentContextMeasure, LongToolConversationKeepsEveryVisibleResult) {
   scripted.join();
   ASSERT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
   ASSERT_EQ(calls, kCalls);
+  EXPECT_GT(summaries, 0);
+  // Compaction replaces messages in the model's context only; the
+  // conversation keeps every replaced message in its archive.
   const auto human = store.ConversationData(store.GetConversation("measure"));
   for (int i = 1; i <= kCalls; ++i) {
     const auto id = "inspect-" + std::to_string(i);

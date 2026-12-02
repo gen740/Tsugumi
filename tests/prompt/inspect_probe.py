@@ -21,14 +21,8 @@ def received_parameter(result):
     for block in result.get("content", []):
         if block.get("type") != "text":
             continue
-        try:
-            response = json.loads(block["text"])
-            value = response["value"]
-            if (response["reply"] == "FileContent" and value["name"] == Path(PARAM_PATH).name
-                    and value["eof"] and value["bytes"] == PARAM_TEXT):
-                return True
-        except (KeyError, ValueError, TypeError):
-            continue
+        if block.get("text") == PARAM_TEXT:
+            return True
     return False
 
 
@@ -65,7 +59,7 @@ def summarize(case, stdout, process_error=None):
             result = item.get("result") or {}
             call = {"server": item["server"], "tool": item["tool"], "arguments": item.get("arguments"),
                     "status": item.get("status"), "error": item.get("error") or result.get("isError", False)}
-            if call["server"] == "tsugumi" and call["tool"] == "project_file_read":
+            if call["server"] == "tsugumi" and call["tool"] == "read":
                 call["parameter_received"] = received_parameter(result)
             calls.append(call)
         elif kind in ("command_execution", "file_change", "web_search", "collab_tool_call", "dynamic_tool_call"):
@@ -78,13 +72,13 @@ def summarize(case, stdout, process_error=None):
     if case == "concept" and calls:
         return dict(report, outcome="fail", reason="General question attempted a tool")
     if case == "project":
-        allowed = {"project_file_read": [{"path": PARAM_PATH}], "project_inspect": [{}, {"detail": True}]}
+        allowed = {"read": [{"path": PARAM_PATH}], "project_inspect": [{}, {"sections": ["definitions"]}]}
         if any(c.get("server") != "tsugumi" or c["tool"] not in allowed
                or c["arguments"] not in allowed[c["tool"]] for c in calls):
             return dict(report, outcome="fail", reason="Unexpected tool, server, or arguments")
         if not calls:
             return dict(report, outcome="fail", reason="Project-specific answer has no observed evidence")
-        reads = [c for c in calls if c["tool"] == "project_file_read"]
+        reads = [c for c in calls if c["tool"] == "read"]
         successes = sum(c["status"] == "completed" and not c["error"] and c["parameter_received"]
                         for c in reads)
         inspections = [c["arguments"] for c in calls if c["tool"] == "project_inspect"
@@ -108,8 +102,8 @@ def main():
     args = parser.parse_args()
     requests = [{"method": "tools/list"}] + [
         {"method": "tools/call", "params": {"name": name, "arguments": arguments}}
-        for name, arguments in [("project_inspect", {}), ("project_inspect", {"detail": True}),
-                                ("project_file_read", {"path": PARAM_PATH})]]
+        for name, arguments in [("project_inspect", {}), ("project_inspect", {"sections": ["definitions"]}),
+                                ("read", {"path": PARAM_PATH})]]
     fixture_data = json.dumps([(request, reply(request)) for request in requests], sort_keys=True).encode()
     fixture_hash = hashlib.sha256(fixture_data).hexdigest()
     with tempfile.TemporaryDirectory() as tmp:

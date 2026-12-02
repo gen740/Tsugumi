@@ -31,6 +31,18 @@
   gawk,
   gnutar,
   gzip,
+  python3,
+  jq,
+  git,
+  curl,
+  diffutils,
+  patch,
+  file,
+  which,
+  procps,
+  unzip,
+  zip,
+  xz,
   nix,
   attic-client,
   cachix,
@@ -48,6 +60,18 @@ let
     gawk
     gnutar
     gzip
+    python3
+    jq
+    git
+    curl
+    diffutils
+    patch
+    file
+    which
+    procps
+    unzip
+    zip
+    xz
     nix
     attic-client
     cachix

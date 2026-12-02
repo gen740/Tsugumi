@@ -363,8 +363,11 @@ public final class SharedVM: NSObject, VZVirtualMachineDelegate, VZVirtioSocketL
         guard self.control === channel else { return }
         self.clockTask?.cancel()
         self.stopIdleMemory()
-        self.console.note("guest control: \(error)")
-        if !self.lock.withLock({ self.stopping }) {
+        // Shutting down closes the stream on purpose: that is no failure.
+        if self.lock.withLock({ self.stopping }) {
+          self.console.note("guest control closed")
+        } else {
+          self.console.note("guest control: \(error)")
           self.setVMState(.failed("guest control: \(error)"))
         }
       }

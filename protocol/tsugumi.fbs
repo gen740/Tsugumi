@@ -118,6 +118,8 @@ table SandboxCapabilities {
   network:IsolationGuarantee;
   gui:bool;
   host_paths:bool;
+  /// Device grants (serial and, on Linux, USB) on this service.
+  devices:bool;
 }
 
 /// An execution service registered with this project's host.
@@ -335,14 +337,13 @@ table SessionHelloRequest {
 /// -> OpenResult. Creates (or replaces) the connection's subscription.
 table ProjectOpenRequest { view_id:string (id: 0); }
 
-/// -> ProjectSnapshot. Read current documents, definitions, sources and revision.
+/// -> ProjectSnapshot. Read the project's documents, definitions, sources and revision.
 table ProjectInspectRequest {}
 
-/// -> CardIdResult. Reserve a permanent unique Card id from stem; repeated calls reserve fresh ids.
+/// -> CardIdResult. Reserve a new permanent Card id derived from stem.
 table CardIdRequest {
   stem:string (id: 0, required);
-  /// Project-relative directory: empty for the root, or externals/<id>/,
-  /// repeated for nesting. May name a project being created in the same draft.
+  /// "" (root) or externals/<id>/, repeated for nesting.
   project_path:string (id: 1);
 }
 table CardIdResult {
@@ -361,7 +362,7 @@ table SourceTransfer {
   expected_hash:string;
 }
 
-/// -> SaveResult. Apply document changes atomically at base_rev.
+/// -> SaveResult. Apply whole-document changes atomically at base_rev.
 table ProjectSaveRequest {
   base_rev:uint64 = null (id: 0);
   op_id:string (id: 1, required);
@@ -395,9 +396,8 @@ table ProjectReloadRequest {
   check_permissions:bool (id: 4);
 }
 
-/// -> ProjectValidateResult. Check the latest revision; targets = [] means everything; mode = executable.
+/// -> ProjectValidateResult. Check a revision. targets: Cards to check, empty for all; mode defaults to executable.
 table ProjectValidateRequest {
-  /// Omitted: the latest revision.
   at_rev:uint64 = null (id: 0);
   targets:[Tsugumi.Data.CardPath] (id: 1);
   mode:Tsugumi.Data.ValidateMode (id: 2);
@@ -471,13 +471,13 @@ table RunCategoryDeleteResult {
   category:RunRecordCategory (id: 1);
 }
 
-/// -> RunHistoryDeleteResult. Delete finished runs and their records, values, logs and files. ended_before is a Unix-millisecond cutoff; omitted means all finished runs.
+/// -> RunHistoryDeleteResult. Delete finished runs with their records, values, logs and files. ended_before: Unix-millisecond cutoff; omitted deletes all finished runs.
 table RunHistoryDeleteRequest {
   op_id:string (id: 0, required);
   ended_before:int64 = null (id: 1);
 }
 
-/// -> VersionResult. Commit saved changes and tag the version with name and message.
+/// -> VersionResult. Commit saved changes as a version named name, with message.
 table VersionMarkRequest {
   op_id:string (id: 0, required);
   origin:string (id: 1, required);
@@ -485,7 +485,7 @@ table VersionMarkRequest {
   message:string (id: 3);
 }
 
-/// -> SaveResult. Commit current changes and restore the project from commit.
+/// -> SaveResult. Commit current changes, then restore the project from commit.
 table VersionCheckoutRequest {
   base_rev:uint64 = null (id: 0);
   op_id:string (id: 1, required);
@@ -493,10 +493,10 @@ table VersionCheckoutRequest {
   commit:string (id: 3, required);
 }
 
-/// -> VersionGraph, newest first.
+/// -> VersionGraph. List versions, newest first.
 table VersionGraphRequest {
   limit:uint32 = null (id: 0);
-  /// Include the comment changes of each commit relative to its first parent.
+  /// Include each commit's comment changes.
   include_comments:bool (id: 1);
 }
 
@@ -518,14 +518,13 @@ table VersionDiffRequest {
 /// -> VersionComments. Read a version’s comment changes from its first parent.
 table VersionCommentsRequest { commit:string (id: 0, required); }
 
-/// -> OperationResult.
+/// -> OperationResult. Read the outcome of an operation by op_id.
 table OperationGetRequest { op_id:string (id: 0, required); save_intent:string (id: 1); }
 
-/// -> SourcePage. List project files; depth = 0 (0..8), include_directories = false, limit = 100.
+/// -> SourcePage. List project files. depth 0..8 (default 0), include_directories default false, limit default 100.
 table ProjectFileListRequest {
-  /// Relative to the project; "" or "." is the project folder.
+  /// Project-relative; "" is the project folder.
   path:string (id: 0, required);
-  /// Omitted: the latest revision.
   at_rev:uint64 = null (id: 1);
   depth:uint32 = null (id: 2);
   include_directories:bool = null (id: 3);
@@ -533,23 +532,22 @@ table ProjectFileListRequest {
   limit:uint32 = null (id: 5);
 }
 
-/// -> SourceInfo.
+/// -> SourceInfo. Read a file's size and hash.
 table ProjectFileStatRequest {
   path:string (id: 0, required);
   at_rev:uint64 = null (id: 1);
 }
 
-/// -> FileContent. Read a file page; offset defaults to 0, limit_bytes to 262144 (max 1 MiB).
+/// -> FileContent. Read a page of a project file. offset default 0; limit_bytes default 262144, max 1 MiB.
 table ProjectFileReadRequest {
   path:string (id: 0, required);
-  /// Omitted: the latest revision.
   at_rev:uint64 = null (id: 1);
   if_hash:string (id: 2);
   offset:uint64 = null (id: 3);
   limit_bytes:uint32 = null (id: 4);
 }
 
-/// -> InputTypesResult. Read resolved incoming sources and full types. output_port selects an upstream output instead.
+/// -> InputTypesResult. Read a Card's incoming wires with their sources and full FlatBuffers schemas, or with output_port, that output's.
 table InputTypesRequest {
   card:Tsugumi.Data.CardPath (id: 0, required);
   output_port:string (id: 1);
@@ -568,45 +566,43 @@ table InputTypesResult {
   inputs:[InputType] (id: 1);
 }
 
-/// -> OutputTypesResult. Compile _outputs.fbs text to reflection schema; port and type_name optionally set an output's type in returned text.
+/// -> OutputTypesResult. Compile _outputs.fbs text; port and type_name set that output's type in the returned text.
 table OutputTypesRequest {
   text:string (id: 0, required);
   port:string (id: 1);
   type_name:string (id: 2);
 }
 
-/// -> CardDependenciesResult. Inspect the saved Code Card's build plan for its execution system. Return its runtime closure if the output is already realised in the project core's Nix store. An unbuilt output returns built=false and an empty list. If eligible workers would require different plans, the request returns unsupported without running a placement probe.
+/// -> CardDependenciesResult. Read a saved Code Card's build plan and, if its output is built, its runtime closure (built=false otherwise). Unsupported when eligible workers need different plans.
 table CardDependenciesRequest {
   card:Tsugumi.Data.CardPath (id: 0, required);
   at_rev:uint64 = null (id: 1);
 }
 
-/// -> EvaluateNixResult. Evaluate a Nix expression on the local system in the saved Card's directory with its nixPath, params and inputs. Returns JSON. For Build SDK, evaluate (import ./. { inherit params inputs; }).api with build enabled to return the derivation's output files.
+/// -> EvaluateNixResult. Evaluate a Nix expression in a saved Card's directory on the local system, with its nixPath, params and inputs in scope; returns JSON.
 table EvaluateNixRequest {
-  /// Card path segments from the root project.
   card:Tsugumi.Data.CardPath (id: 0, required);
   at_rev:uint64 = null (id: 1);
-  /// Nix expression relative to this Card's definition directory.
   expression:string (id: 2, required);
-  /// Realize the derivation returned by the expression. Defaults to false.
+  /// Build the derivation the expression returns and return its files.
   build:bool = false (id: 3);
 }
 
-/// -> RunPlanResult. Preview the Cards a run reaches; propagate defaults to true.
+/// -> RunPlanResult. List the Cards a run from card would reach. propagate default true.
 table RunPlanRequest {
   at_rev:uint64 = null (id: 0);
   card:Tsugumi.Data.CardPath (id: 1, required);
   propagate:bool = null (id: 2);
 }
 
-/// -> RunAccepted. Start a run at base_rev. If a required host path is unbound, ask the user to choose a folder in Project Settings > Host Paths. propagate defaults to true. The root project's maxConcurrency limits the invocations running at once, and its nixJobs and nixCores set local builds.
+/// -> RunAccepted. Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone.
 table RunRequest {
   base_rev:uint64 = null (id: 0);
   op_id:string (id: 1, required);
   origin:string (id: 2, required);
   card:Tsugumi.Data.CardPath (id: 3, required);
   propagate:bool = null (id: 4);
-  /// Typed starting values for a packed debug run.
+  /// Starting values of a packed debug run.
   inputs:[PackedRunInput] (id: 5);
 }
 
@@ -616,40 +612,24 @@ table PackedRunInput {
   bytes:[ubyte] (id: 2, required);
 }
 
-/// -> RunStatus. Cancel run_id. A step can be silent for a long time: before cancelling, check with run_status that its CPU time has stopped growing and it is not waiting.
+/// -> RunStatus. Cancel run_id.
 table RunCancelRequest { run_id:string (id: 0, required); }
 
-/// -> RunStatus. Read run_id; omitted selects the active run, then the latest locally started run, then idle. An active run lists its Cards in progress with their stage, what a remote execution waits for or builds, the derivations being built, CPU time and time since their last output.
+/// -> RunStatus. Read a run's state: run_id, or omitted, the active run, else the latest started run.
 table RunStatusRequest { run_id:string (id: 0); }
 
-table ShellMount { path:string (required); name:string (required); project_relative:bool; writable:bool; }
+table ShellMount { path:string (required); name:string (required); project_relative:bool; }
 
-/// -> ProjectShellResult. Run a command in a staged Card source workspace; successful source edits save atomically. Attached folders are at attached/<SHA-256(path)[0:16]>; scratch/ persists. timeout_ms defaults to 10000 (1..30000). Returns exit status, bounded stdout/stderr and full-output paths.
+/// -> ProjectShellResult. Run a bash command as the project's shell user in the VM, in a staged copy of the project; when it exits 0, the files it wrote, deleted or moved are saved atomically. Attached folders are at attached/<SHA-256(path)[0:16]>/; scratch/ persists. Commands not on PATH: `nix shell nixpkgs#<pkg> -c <cmd>`. Returns the exit status, bounded stdout and stderr, and paths of the full output.
 table ProjectShellRequest {
   op_id:string (id: 0, required);
   command:string (id: 1, required);
-  timeout_ms:uint32 = null (id: 2);
-  /// Make the filesystem read-only except command scratch, writable_paths and writable mounts.
-  read_only:bool (id: 3);
-  /// Hide the control directory, home credentials and shared temporary files.
-  hide_credentials:bool (id: 4);
-  /// Block Unix socket connections (except macOS name resolution). On macOS,
-  /// also block local IP endpoints, session Mach services and outside signals.
-  no_project_socket:bool (id: 5);
   /// Explicit workspace relative to the project root; absent uses the project.
-  working_directory:string (id: 6);
-  /// Writable subtrees relative to working_directory, with a read-only root.
-  writable_paths:[string] (id: 7);
-  /// Workspace mounts by name. Attached folders are read-only; conversation or helper scratch is writable.
-  mounts:[ShellMount] (id: 8);
+  working_directory:string (id: 2);
+  /// Folders linked into the workspace by name while the command runs.
+  mounts:[ShellMount] (id: 3);
   /// Persist full stdout/stderr below this project-relative prefix.
-  output_prefix:string (id: 9);
-  /// Hide the original project while exposing only the workspace.
-  workspace_only:bool (id: 10);
-  /// Read-only files inside writable subtrees (including reserved placeholders).
-  protected_paths:[string] (id: 11);
-  /// Host-selected absolute paths denied in this shell view, including mounts.
-  excluded_paths:[string] (id: 12);
+  output_prefix:string (id: 4);
 }
 
 table ProjectShellResult {
@@ -658,13 +638,12 @@ table ProjectShellResult {
   exit_code:int32 = -1 (id: 2);
   signal:int32 (id: 3);
   cancelled:bool (id: 4);
-  timed_out:bool (id: 5);
-  stdout_truncated:bool (id: 6);
-  stderr_truncated:bool (id: 7);
-  output_prefix:string (id: 8);
+  stdout_truncated:bool (id: 5);
+  stderr_truncated:bool (id: 6);
+  output_prefix:string (id: 7);
 }
 
-/// -> RunPage. The project's runs, newest accepted first.
+/// -> RunPage. List the project's runs, newest first.
 table RunHistoryRequest {
   card:Tsugumi.Data.CardPath (id: 0);
   artifacts_only:bool = null (id: 1);
@@ -672,7 +651,7 @@ table RunHistoryRequest {
   limit:uint32 = null (id: 3);
 }
 
-/// -> InvocationPage. A Card's invocations in a run, ascending by number.
+/// -> InvocationPage. List a Card's invocations in a run, ascending.
 table RunInvocationsRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1, required);
@@ -691,7 +670,7 @@ table RunDefinitionPathsRequest {
 }
 table RunDefinitionPaths { paths:[string] (required); }
 
-/// -> RecordResult. Read a Card's invocation record; choose invocation or follow_latest=true.
+/// -> RecordResult. Read a Card's invocation record: port values, artifacts and failures. Give invocation or follow_latest=true.
 table RunRecordRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1, required);
@@ -699,11 +678,10 @@ table RunRecordRequest {
   follow_latest:bool = null (id: 3);
 }
 
-/// -> FileContent. Read a recorded port value page; offset defaults to 0.
+/// -> FileContent. Read a page of a recorded port value.
 table RunValueReadRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1, required);
-  /// Required: the invocation number; run_invocations lists a Card's invocations in a run.
   invocation:uint64 = null (id: 2);
   side:Tsugumi.Data.ValueSide (id: 3);
   port:string (id: 4, required);
@@ -711,43 +689,41 @@ table RunValueReadRequest {
   limit_bytes:uint32 = null (id: 6);
 }
 
-/// -> ArtifactPage. List a run's artifacts (invocation requires card), or
-/// look up artifact_ids: unknown ids are left out. Each row reports whether the sealed artifact is broken.
+/// -> ArtifactPage. List a run's artifacts (invocation requires card), or the
+/// artifacts with artifact_ids. Each row says whether the artifact is broken.
 table ArtifactListRequest {
   run_id:string (id: 0);
   card:Tsugumi.Data.CardPath (id: 1);
   invocation:uint64 = null (id: 2);
   cursor:string (id: 3);
   limit:uint32 = null (id: 4);
-  /// uuid text; without run_id.
+  /// UUIDs; without run_id.
   artifact_ids:[string] (id: 5);
 }
 
-/// -> FileContent. Read a member by artifact UUID. Pages report broken=true if the bytes come from a damaged artifact.
+/// -> FileContent. Read a page of an artifact member. broken=true marks bytes from a damaged artifact.
 table ArtifactReadRequest {
   artifact_id:string (id: 0, required);
   member:string (id: 1);
   offset:uint64 = null (id: 2);
   limit_bytes:uint32 = null (id: 3);
-  /// Read the current contents of a broken artifact only when the person chooses Open.
+  /// Read a broken artifact's current contents; set when the person chooses Open.
   open_anyway:bool = false (id: 4);
 }
 
-/// -> LogSlice. Read recorded run logs. stream=output is what the Card's process wrote to stdout and stderr, as one stream in write order. Select the Card and stream=build for Nix evaluation and build output from its execution target, including failed builds and a build in progress. Use run_record for the failure diagnostic. invocation requires card. Read the latest lines with tail=true. To follow the stream, send next_offset as offset and omit tail.
+/// -> LogSlice. Read a run's log. invocation requires card. tail=true reads the end; next_offset continues.
 table LogRangeRequest {
   run_id:string (id: 0, required);
   card:Tsugumi.Data.CardPath (id: 1);
   invocation:uint64 = null (id: 2);
-  /// output (a Card's stdout and stderr, in the order written), journal or
-  /// build.
+  /// output: a Card process's stdout and stderr; build: a Card's Nix evaluation
+  /// and build; journal: the run's own log.
   stream:Tsugumi.Data.LogStream (id: 3);
   offset:uint64 = null (id: 4);
   tail:bool = null (id: 5);
-  /// Maximum number of bytes to read.
-  /// Escaped as JSON, the text also fits: a log with many control characters returns a shorter slice.
+  /// Maximum bytes; the slice also fits this size escaped as JSON.
   limit_bytes:uint32 = null (id: 6);
-  /// Read up to limit_bytes immediately before this exclusive byte offset.
-  /// Cannot be combined with tail or a nonzero offset.
+  /// Read up to limit_bytes ending before this byte offset; not with tail or offset.
   before:uint64 = null (id: 7);
   /// Read the terminal display. Offsets and the size use four units per Unicode scalar.
   terminal:bool = false (id: 8);
@@ -1059,6 +1035,7 @@ table FileContent {
 table NixPathLockedSource {
   rev:string (id: 0);
   narHash:string (id: 1, required);
+  immutableUrl:string (id: 2);
 }
 
 table RewrittenParamLiteral {

@@ -155,6 +155,14 @@ auto seatbelt_profile(const WorkerSpawn& sp, const std::string& scratch,
         quote(sp.artifact_staging.string()) + ") (require-not (subpath " +
         quote(artifacts.string()) + "))))\n";
   }
+  // A granted device: exactly its node, with the ioctls a serial port needs
+  // (termios). The path is the node itself, never a folder of devices.
+  for (const auto& device : sp.devices) {
+    const auto rule = " (literal " + quote(device.source) + ")";
+    read += rule;
+    write += rule;
+    devices += rule;
+  }
   for (const auto& bind : sp.binds) {
     const auto rule = " (subpath " + quote(bind.source) + ")";
     read += rule;
@@ -221,6 +229,9 @@ auto card_launch(const WorkerSpawn& sp, const std::string& scratch,
   if (sp.gui || sp.sandbox.limits.limited())
     throw Failed(FailureKind::unsupported,
                  "native macOS does not support GUI grants or sandbox limits");
+  if (!sp.devices.empty() && !sp.sandbox.filesystem && !sp.sandbox.identity)
+    throw Failed(FailureKind::unsupported,
+                 "device grants require filesystem isolation");
   if (!profile.empty()) {
     if (!worker_has_seatbelt())
       throw Failed(FailureKind::permission_denied, "Seatbelt is unavailable");
@@ -238,6 +249,9 @@ auto card_launch(const WorkerSpawn& sp, const std::string& scratch,
                  sp.sandbox.pid || sp.sandbox.ipc || sp.sandbox.identity))
     throw Failed(FailureKind::unsupported,
                  "the requested Card isolation requires bubblewrap");
+  if (!sp.devices.empty() && !filesystem)
+    throw Failed(FailureKind::unsupported,
+                 "device grants require filesystem isolation");
   if (bwrap) {
     auto& argv = spec.argv;
     argv = {TSUGUMI_BWRAP, "--unshare-user", "--die-with-parent"};
@@ -331,6 +345,16 @@ auto card_launch(const WorkerSpawn& sp, const std::string& scratch,
                                  bind.source, bind.target});
         for (const auto& path : hidden)
           argv.insert(argv.end(), {"--tmpfs", path.string()});
+      }
+      // Only the granted nodes: --dev gave the worker a /dev of its own.
+      for (const auto& device : sp.devices) {
+        argv.insert(argv.end(), {"--dev-bind", device.source, device.target});
+        // libusb finds a USB device through sysfs: its own directory, read
+        // only, and the link the bus lists it by.
+        if (!device.sysfs.empty())
+          argv.insert(argv.end(), {"--ro-bind", device.sysfs, device.sysfs,
+                                   "--symlink", device.sysfs,
+                                   device.sysfs_link});
       }
       if (!artifact_scratch.empty()) {
         const auto root = artifact_scratch.string();
@@ -429,6 +453,13 @@ auto card_launch(const WorkerSpawn& sp, const std::string& scratch,
 #endif
     if (!bind.name.empty())
       spec.env.push_back(grant_environment(bind.name) + "=" + path);
+  }
+  for (const auto& device : sp.devices) {
+    auto path = device.source;
+#ifdef __linux__
+    path = device.target;
+#endif
+    spec.env.push_back(device_environment(device.name) + "=" + path);
   }
   spec.env.insert(spec.env.end(), gui_env.begin(), gui_env.end());
   if (trace::LaunchEnabled())

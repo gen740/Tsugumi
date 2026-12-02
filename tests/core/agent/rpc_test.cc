@@ -17,10 +17,10 @@ namespace {
 // server, then selects it on a human-owned conversation.
 class DesktopChatFixture : public AgentProjectFixture {
  protected:
-  auto ConfigureDesktop(const ModelServer& model, uint32_t input_limit = 0)
+  auto ConfigureDesktop(const ModelServer& model, uint32_t context_window = 0)
       -> void {
     StartProject();
-    Configure(model, input_limit);
+    Configure(model, context_window);
   }
 
   auto DesktopConversation(const std::string& id) -> std::string {
@@ -68,7 +68,8 @@ TEST_F(DesktopChatFixture, DefaultFixtureBudgetAllowsSendingAndCompacting) {
     ASSERT_TRUE(state.contains("Desktop answer " + std::to_string(turn)))
         << Events(conversation, true).View();
   }
-  model.Queue(AnthropicText("Earlier desktop messages were answered."));
+  model.Queue(
+      AnthropicText("## Goal\nEarlier desktop messages were answered."));
   ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationActionRequest,
                    [&](Builder& b) {
                      return A::CreateConversationActionRequest(
@@ -100,8 +101,13 @@ TEST_F(DesktopChatFixture, DefaultFixtureBudgetAllowsSendingAndCompacting) {
 TEST_F(DesktopChatFixture,
        OversizedRequestReportsContextFullAndANewChatCanSend) {
   ModelServer model;
-  ConfigureDesktop(model);
+  // 25000 tokens of a new message leave no room for a summary in 32000.
+  ConfigureDesktop(model, 32000);
   const auto conversation = DesktopConversation("desktop-oversized");
+  model.Queue(AnthropicText("An earlier answer."));
+  ASSERT_TRUE(DesktopSend(conversation, "hello", "earlier").Code().empty());
+  WaitUntilIdle(conversation);
+  ASSERT_EQ(model.Requests().size(), 1u);
   ASSERT_TRUE(DesktopSend(conversation, std::string(100000, 'y'), "too-large")
                   .Code()
                   .empty());
@@ -114,32 +120,76 @@ TEST_F(DesktopChatFixture,
     if (item->event()->kind() == A::EventKind::error) {
       ++errors;
       ASSERT_NE(item->event()->message(), nullptr);
-      EXPECT_EQ(item->event()->message()->str(),
-                "the conversation no longer fits the model's context");
+      EXPECT_TRUE(item->event()->message()->str().starts_with(
+          "the conversation summary request needs about "))
+          << item->event()->message()->str();
+      EXPECT_EQ(item->event()->code(),
+                Tsugumi::Service::FailureCode::context_full);
     }
   EXPECT_EQ(errors, 1u) << trace.View();
-  EXPECT_TRUE(model.Requests().empty());
-  EXPECT_EQ(JsonString(state, "/conversation/messages/0/content/0/text"),
+  EXPECT_EQ(model.Requests().size(), 1u);
+  EXPECT_EQ(JsonString(state, "/conversation/messages/2/content/0/text"),
             std::string(100000, 'y'));
   const auto fresh = DesktopConversation("desktop-fresh");
   model.Queue(AnthropicText("A fresh conversation can answer."));
   ASSERT_TRUE(DesktopSend(fresh, "hello", "fresh-turn").Code().empty());
   EXPECT_TRUE(WaitUntilIdle(fresh).contains("A fresh conversation can answer."))
       << Events(fresh, true).View();
-  EXPECT_EQ(model.Requests().size(), 1u);
+  EXPECT_EQ(model.Requests().size(), 2u);
 }
 
-TEST_F(DesktopChatFixture, TooSmallExplicitBudgetRejectsEvenAShortMessage) {
+TEST_F(DesktopChatFixture, TooSmallWindowEndsWithContextFullUnsent) {
   ModelServer model;
-  ConfigureDesktop(model, 6000);
+  // The real system prompt and tool catalog alone pass the 510 ceiling, and
+  // even the summary transcript leaves no room in 600.
+  ConfigureDesktop(model, 600);
   const auto conversation = DesktopConversation("desktop-small-budget");
   ASSERT_TRUE(
       DesktopSend(conversation, "hello", "small-budget").Code().empty());
   WaitUntilIdle(conversation);
-  EXPECT_EQ(
-      JsonString(Events(conversation, true).View(), "/events/0/event/message"),
-      "the conversation no longer fits the model's context");
+  const auto events = Events(conversation, true).View();
+  EXPECT_TRUE(JsonString(events, "/events/0/event/message")
+                  .starts_with("the conversation summary request needs about"))
+      << events;
   EXPECT_TRUE(model.Requests().empty());
+}
+
+TEST_F(DesktopChatFixture, ManualCompactionIsAvailableFromTheFirstMessage) {
+  ModelServer model;
+  ConfigureDesktop(model);
+  const auto compact = [&](const std::string& conversation,
+                           const std::string& focus = {}) {
+    return Call(*human, A::RequestPayload::ConversationActionRequest,
+                [&](Builder& b) {
+                  return A::CreateConversationActionRequest(
+                             b, b.CreateString(conversation),
+                             A::Action::Compact,
+                             focus.empty() ? flatbuffers::Offset<flatbuffers::String>()
+                                           : b.CreateString(focus))
+                      .Union();
+                });
+  };
+  // With no messages, the host says so.
+  const auto empty = DesktopConversation("desktop-compact-empty");
+  const auto refused = compact(empty);
+  EXPECT_EQ(refused.Code(), "invalid_request");
+  ASSERT_NE(refused.Failure(), nullptr);
+  EXPECT_EQ(refused.Failure()->message()->str(),
+            "The conversation has no messages");
+  EXPECT_TRUE(model.Requests().empty());
+  // One exchange is enough to compact.
+  const auto conversation = DesktopConversation("desktop-compact-early");
+  model.Queue(AnthropicText("The only answer."));
+  ASSERT_TRUE(DesktopSend(conversation, "hello", "early").Code().empty());
+  WaitUntilIdle(conversation);
+  model.Queue(AnthropicText("## Goal\nAnswer the greeting."));
+  // /compact's text reaches the summary request as its focus.
+  ASSERT_TRUE(compact(conversation, "KEEP_THE_GREETING").Code().empty());
+  const auto state = WaitUntilIdle(conversation);
+  EXPECT_TRUE(state.contains("Answer the greeting.")) << state;
+  EXPECT_TRUE(Events(conversation, true).View().contains("compacted"));
+  ASSERT_EQ(model.Requests().size(), 2u);
+  EXPECT_TRUE(model.Requests()[1].contains("Additional focus: KEEP_THE_GREETING"));
 }
 
 TEST_F(AgentFixture,
@@ -200,7 +250,7 @@ TEST_F(AgentFixture, MainAndHelperContinueUsingToolsUntilCancelled) {
     constexpr size_t count = 3;
     for (size_t i = 0; i < count; ++i)
       model.Queue(
-          AnthropicTool("long-" + std::to_string(i), "demo_list", "{}"));
+          AnthropicTool("long-" + std::to_string(i), "read", R"({"path":"demo:"})"));
     model.Queue(AnthropicText("Must be cancelled"), true);
     Configure(model);
     const auto conversation =
@@ -249,10 +299,7 @@ TEST_F(AgentFixture, UnixAndWebSocketExposeTheSameAgentProtocol) {
     EXPECT_FALSE(unix_tools.contains(name)) << name;
   for (const auto& entry : unix_tools)
     EXPECT_FALSE(entry.first.starts_with("guide_")) << entry.first;
-  ASSERT_TRUE(unix_tools.contains("project_save"));
-  const auto save =
-      J::Object(J::Get(unix_tools.at("project_save"), "inputSchema"));
-  EXPECT_FALSE(J::Object(J::Get(save, "properties")).contains("from_commit"));
+  EXPECT_FALSE(unix_tools.contains("project_save"));
 }
 
 // Inspect the actual provider requests as well as the external RPC catalog.
@@ -313,21 +360,17 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
       Call(*external, A::RequestPayload::ToolCatalogRequest,
            [](Builder& b) { return A::CreateToolCatalogRequest(b).Union(); });
   EXPECT_EQ(names(external_catalog.View()), main_tools);
-  for (const auto* name :
-       {"project_edit", "project_copy", "project_connect", "project_save"}) {
+  for (const auto* name : {"read", "edit", "project_shell"}) {
     EXPECT_TRUE(main_tools.contains(name)) << name;
     EXPECT_TRUE(helper_tools.contains(name)) << name;
   }
   auto expected_helper_tools = main_tools;
   EXPECT_EQ(expected_helper_tools.erase("delegate"), 1u);
-  EXPECT_EQ(expected_helper_tools.erase("nix_path_lock_update"), 1u);
-  EXPECT_EQ(expected_helper_tools.erase("template_list"), 1u);
-  // A scoped helper reads its Cards' records, not artifacts by id.
-  EXPECT_EQ(expected_helper_tools.erase("artifact_read"), 1u);
   EXPECT_EQ(helper_tools, expected_helper_tools);
-  EXPECT_TRUE(guide_tools.contains("template_list"));
+  // The guide lists templates through the templates family.
+  EXPECT_TRUE(guide_tools.contains("tools"));
   for (const auto* catalog : {&main_tools, &helper_tools, &guide_tools}) {
-    for (const auto* name : {"demo_list", "demo_read", "project_inspect"})
+    for (const auto* name : {"read", "project_inspect"})
       EXPECT_TRUE(catalog->contains(name));
     std::set<std::string> guidance;
     for (const auto& name : *catalog)
@@ -336,9 +379,9 @@ TEST_F(AgentFixture, ToolCatalogsKeepGuidanceExclusiveToTheGuideRole) {
                             ? std::set<std::string>{"guide_show"}
                             : std::set<std::string>{});
   }
-  EXPECT_TRUE(main_tools.contains("project_save"));
   for (const auto* name :
-       {"delegate", "project_edit", "project_connect", "project_make_subgraph",
+       {"delegate", "edit", "add_note", "project_edit", "project_connect",
+        "project_make_subgraph",
         "project_layout", "project_delete_cards", "project_copy", "project_save",
         "run", "run_cancel"})
     EXPECT_FALSE(guide_tools.contains(name));
@@ -377,20 +420,20 @@ TEST_F(AgentProjectFixture, ModelCallsIndexedActionsThroughTheProjectPath) {
   EXPECT_FALSE(actions.contains("status"));  // a core tool
   EXPECT_TRUE(actions.contains("cancel"));
   const auto direct =
-      Tool(conversation, "project_file_stat", R"({"path":"tsugumi.json"})");
+      Tool(conversation, "run_history", R"({"limit":3})");
   const auto indexed = Tool(
       conversation, "tools",
-      R"({"family":"files","action":"stat","arguments":{"path":"tsugumi.json"}})");
+      R"({"family":"runs","action":"history","arguments":{"limit":3}})");
   ASSERT_TRUE(direct.Code().empty());
   ASSERT_TRUE(indexed.Code().empty());
   EXPECT_EQ(direct.Value()->value_as_ToolResult()->text()->str(),
             indexed.Value()->value_as_ToolResult()->text()->str());
   model.Queue(
-      AnthropicTool("stat", "tools",
-                    R"({"family":"files","action":"stat","arguments":{"path":"tsugumi.json"}})"));
-  model.Queue(AnthropicText("File described."));
-  ASSERT_TRUE(Send(conversation, "Describe tsugumi.json.").Code().empty());
-  EXPECT_TRUE(WaitUntilIdle(conversation).contains("File described."));
+      AnthropicTool("history", "tools",
+                    R"({"family":"runs","action":"history","arguments":{"limit":3}})"));
+  model.Queue(AnthropicText("Runs listed."));
+  ASSERT_TRUE(Send(conversation, "List the runs.").Code().empty());
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("Runs listed."));
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 2u);
   const auto reply = J::Text(
@@ -461,7 +504,7 @@ TEST_F(AgentFixture, ModelDemoListIsBoundedAndTheUICatalogKeepsItsMetadata) {
   }
   ModelServer model;
   Configure(model);
-  model.Queue(AnthropicTool("list-demos", "demo_list", "{}"));
+  model.Queue(AnthropicTool("list-demos", "read", R"({"path":"demo:"})"));
   model.Queue(AnthropicText("Listed demos."));
   ASSERT_TRUE(Send(conversation, "List the bundled demos.").Code().empty());
   WaitUntilIdle(conversation);
@@ -721,8 +764,8 @@ TEST_F(AgentProjectFixture,
   ModelServer model;
   // Giving a Card the network waits for the person's decision.
   const std::string edit =
-      R"({"edits":[{"file_path":"definitions/a/_card.json","selector":[{"field":"grants"},{"field":"network"}],"old_value":{"present":true,"value":false},"new_value":{"present":true,"value":true}}]})";
-  model.Queue(AnthropicTool("pending-edit", "project_edit", edit));
+      R"({"path":"definitions/a/_card.json","old_string":"\"network\": false","new_string":"\"network\": true"})";
+  model.Queue(AnthropicTool("pending-edit", "edit", edit));
   model.Queue(AnthropicText("Followed the new message"));
   Configure(model);
   Write(directory.path / "project/definitions/a/_card.json",
@@ -747,7 +790,7 @@ TEST_F(AgentProjectFixture,
   EXPECT_TRUE(JsonBool(snapshot, "/resumable"));
   EXPECT_EQ(JsonString(snapshot, "/interrupted_operation/kind"), "tool");
   EXPECT_EQ(JsonString(snapshot, "/interrupted_operation/name"),
-            "project_edit");
+            "edit");
   EXPECT_EQ(JsonString(snapshot, "/interrupted_operation/id"), "1");
   EXPECT_EQ(JsonString(snapshot, "/interrupted_operation/arguments_json"),
             edit);
@@ -883,7 +926,7 @@ TEST_F(AgentFixture, PublicCancellationStopsAnInFlightModelRequest) {
 TEST_F(AgentFixture, AnInterruptedModelStreamNeverExecutesItsToolCall) {
   ModelServer model;
   auto incomplete =
-      AnthropicTool("unfinished", "demo_read", R"({"path":"ja/example.json"})");
+      AnthropicTool("unfinished", "read", R"({"path":"demo:ja/example.json"})");
   incomplete.erase(incomplete.rfind("data:"));
   model.Queue(incomplete);
   model.Queue(AnthropicText("Recovered from the interrupted response."));
@@ -902,7 +945,7 @@ TEST_F(AgentFixture, AnInterruptedModelStreamNeverExecutesItsToolCall) {
 TEST_F(AgentFixture, OutputLimitDoesNotExecuteEvenAnOtherwiseCompleteToolCall) {
   ModelServer model;
   auto limited =
-      AnthropicTool("cut-output", "demo_read", R"({"path":"ja/example.json"})");
+      AnthropicTool("cut-output", "read", R"({"path":"demo:ja/example.json"})");
   const auto reason = limited.find("\"stop_reason\":\"tool_use\"");
   ASSERT_NE(reason, std::string::npos);
   limited.replace(reason, std::string("\"stop_reason\":\"tool_use\"").size(),
@@ -922,10 +965,10 @@ TEST_F(AgentFixture, OutputLimitDoesNotExecuteEvenAnOtherwiseCompleteToolCall) {
 
 TEST_F(AgentFixture, InvalidToolArgumentsReturnAnErrorWithoutReadingTheDemo) {
   ModelServer model;
-  model.Queue(AnthropicTool("broken-object", "demo_read", "{\"path\":"));
-  model.Queue(AnthropicTool("wrong-shape", "demo_read", "[{}]"));
-  model.Queue(AnthropicTool("fixed-object", "demo_read",
-                            R"({"path":"ja/example.json"})"));
+  model.Queue(AnthropicTool("broken-object", "read", "{\"path\":"));
+  model.Queue(AnthropicTool("wrong-shape", "read", "[{}]"));
+  model.Queue(AnthropicTool("fixed-object", "read",
+                            R"({"path":"demo:ja/example.json"})"));
   model.Queue(AnthropicText("The corrected call read the demo."));
   Configure(model);
   const auto conversation = Conversation("invalid-arguments");
@@ -993,9 +1036,9 @@ TEST_F(AgentFixture,
   model.Queue(AnthropicText(earlier));
   model.Queue(AnthropicText("SECOND_LONG_ANSWER " + std::string(1500, 'b')));
   model.Queue(
-      AnthropicText("THIRD_LONG_ANSWER " + std::string(1500, 'c'), 109000));
-  model.Queue(
-      AnthropicText("Earlier decisions were retained in a brief summary."));
+      AnthropicText("THIRD_LONG_ANSWER " + std::string(1500, 'c'), 140000));
+  model.Queue(AnthropicText(
+      "## Goal\nEarlier decisions were retained in a brief summary."));
   model.Queue(AnthropicText("The fourth turn continued after compaction."));
   Configure(model);
   const auto conversation = Conversation("automatic-compaction");
@@ -1007,9 +1050,8 @@ TEST_F(AgentFixture,
     ASSERT_TRUE(model.WaitForRequests(turn));
     WaitUntilIdle(conversation);
   }
-  // The real system prompt and tool catalog must fit too. Measured usage
-  // triggers compaction; a 4K budget cannot even hold those fixed inputs.
-  Configure(model, 110000);
+  // Measured usage (140000 + 4) passes the 127500 ceiling of 150000.
+  Configure(model, 150000);
   ASSERT_TRUE(Send(conversation, "Keep working.", "turn-4").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(5));
   const auto state = WaitUntilIdle(conversation);
@@ -1051,19 +1093,20 @@ TEST_F(AgentFixture, AHelpersCompactionKeepsItsEarlierOperationsReadable) {
   // Report usage near the real input budget after the second and third
   // operations. Token usage, rather than serialized bytes, triggers compaction.
   const auto full_context_tool = [](const std::string& id) {
-    auto stream = AnthropicTool(id, "demo_list", "{}");
+    auto stream = AnthropicTool(id, "read", R"({"path":"demo:"})");
     const std::string usage = "\"input_tokens\":12";
     stream.replace(stream.find(usage), usage.size(), "\"input_tokens\":130000");
     return stream;
   };
-  model.Queue(AnthropicTool("inspect-0", "demo_list", "{}"));
+  model.Queue(AnthropicTool("inspect-0", "read", R"({"path":"demo:"})"));
   model.Queue(full_context_tool("inspect-1"));
-  model.Queue(AnthropicText("FIRST_HELPER_SUMMARY"));
+  model.Queue(AnthropicText("## Goal\nFIRST_HELPER_SUMMARY"));
   model.Queue(full_context_tool("inspect-2"));
-  model.Queue(AnthropicText("SECOND_HELPER_SUMMARY"));
+  model.Queue(AnthropicText("## Goal\nSECOND_HELPER_SUMMARY"));
   model.Queue(AnthropicText("The helper inspected three times."));
   model.Queue(AnthropicText("The parent received the helper's result."));
-  Configure(model, 110000);
+  // 130000 passes the 127500 ceiling of 150000.
+  Configure(model, 150000);
   const auto conversation = Conversation("compacting-helper");
   ASSERT_TRUE(Send(conversation, "Delegate the inspection.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(8));
@@ -1379,9 +1422,10 @@ TEST_F(AgentFixture, MainAgentStartsAllTasksAcrossDelegateCalls) {
     ASSERT_TRUE(finish(second, "batch-two").Code().empty());
     completed = true;
     EXPECT_EQ(model.Requests().size(), 4u);
+    // Helpers' requests do not set the conversation's context size.
     EXPECT_EQ(
-        JsonUInt(Get(conversation).View(), "/conversation/usage/inputTokens"),
-        48u);
+        JsonUInt(Get(conversation).View(), "/conversation/context/tokens"),
+        0u);
   }
 }
 
@@ -1502,12 +1546,9 @@ TEST_F(AgentFixture, ShortenedHelperResultsPointToFullTraceAndSumUsageOnce) {
       JsonString(state,
                  "/conversation/helpers/0/result/messages/1/content/0/text"),
       long_text);
-  // Inputs accumulate: parent (12 + 12) + helper (12 + 7 + 3).
-  // Outputs accumulate across every reply: delegate 8 + helper 4 + parent 4.
-  EXPECT_EQ(JsonUInt(state, "/conversation/usage/inputTokens"), 46u);
-  EXPECT_EQ(JsonUInt(state, "/conversation/usage/outputTokens"), 16u);
-  EXPECT_EQ(JsonUInt(state, "/conversation/usage/cacheReadTokens"), 7u);
-  EXPECT_EQ(JsonUInt(state, "/conversation/usage/cacheWriteTokens"), 3u);
+  // The context size is the parent's latest request (12) and its reply (4);
+  // a helper's requests (12 + 7 + 3) do not replace it.
+  EXPECT_EQ(JsonUInt(state, "/conversation/context/tokens"), 16u);
   // Replaying the completed delegation returns its receipt without another
   // model call or charging the helper a second time.
   ASSERT_TRUE(
@@ -1519,24 +1560,18 @@ TEST_F(AgentFixture, ShortenedHelperResultsPointToFullTraceAndSumUsageOnce) {
           .empty());
   EXPECT_EQ(model.Requests().size(), 3u);
   const auto replayed = Get(conversation).View();
-  EXPECT_EQ(JsonUInt(replayed, "/conversation/usage/inputTokens"), 46u);
-  EXPECT_EQ(JsonUInt(replayed, "/conversation/usage/outputTokens"), 16u);
-  EXPECT_EQ(JsonUInt(replayed, "/conversation/usage/cacheReadTokens"), 7u);
-  EXPECT_EQ(JsonUInt(replayed, "/conversation/usage/cacheWriteTokens"), 3u);
+  EXPECT_EQ(JsonUInt(replayed, "/conversation/context/tokens"), 16u);
   model.Queue(AnthropicText("A separate turn."));
   ASSERT_TRUE(Send(conversation, "Continue.", "turn-2").Code().empty());
   const auto next = WaitUntilIdle(conversation);
-  EXPECT_EQ(JsonUInt(next, "/conversation/usage/inputTokens"), 58u);
-  EXPECT_EQ(JsonUInt(next, "/conversation/usage/outputTokens"), 20u);
-  EXPECT_EQ(JsonUInt(next, "/conversation/usage/cacheReadTokens"), 7u);
-  EXPECT_EQ(JsonUInt(next, "/conversation/usage/cacheWriteTokens"), 3u);
+  EXPECT_EQ(JsonUInt(next, "/conversation/context/tokens"), 16u);
 }
 
 TEST_F(AgentFixture,
        ServiceCallNumbersSurviveRestartAndDoNotRetainProviderIds) {
   ModelServer model;
   const std::string provider_id = "call_0123456789abcdef0123456789abcdef";
-  model.Queue(AnthropicTool(provider_id, "demo_list", "{}"));
+  model.Queue(AnthropicTool(provider_id, "read", R"({"path":"demo:"})"));
   model.Queue(AnthropicText("Done."));
   Configure(model);
   const auto conversation = Conversation("numbered-calls");
@@ -1553,7 +1588,7 @@ TEST_F(AgentFixture,
   host.reset();
   service.Stop();
   StartHost();
-  model.Queue(AnthropicTool(provider_id, "demo_list", "{}"));
+  model.Queue(AnthropicTool(provider_id, "read", R"({"path":"demo:"})"));
   model.Queue(AnthropicText("Again."));
   ASSERT_TRUE(Send(conversation, "List again.", "turn-2").Code().empty());
   const auto second = WaitUntilIdle(conversation);

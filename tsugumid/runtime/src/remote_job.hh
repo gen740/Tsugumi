@@ -22,6 +22,9 @@
 
 namespace tsugumi {
 
+inline constexpr char kRemoteDevicesUnavailable[] =
+    "device grants are unavailable on remote workers";
+
 struct RemoteTarget {
   std::string id;
   std::string native_system;
@@ -38,6 +41,8 @@ struct RemoteTarget {
   // than kContract makes the host list it as out of date.
   uint32_t worker_contract = 0;
   ExecutionResources capacity{};
+  // Why the worker opens no granted device; empty when it does.
+  std::string devices_unavailable = kRemoteDevicesUnavailable;
 };
 
 struct RemoteJobState {

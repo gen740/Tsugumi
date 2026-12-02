@@ -69,11 +69,11 @@ TEST(SchemaDecode, NestedUnknownAndWrongTypedSettingsKeepTheirLocation) {
 }
 
 struct Coordinate {
-  t::String<"id"> id;
-  t::Array<"position", Number> position;
+  t::Field<"id", v::String> id;
+  t::Field<"position", v::Array<Number>> position;
 };
 struct Geometry {
-  t::Array<"cards", Obj<Coordinate>> cards;
+  t::Field<"cards", v::Array<Obj<Coordinate>>> cards;
 };
 
 template <class S>

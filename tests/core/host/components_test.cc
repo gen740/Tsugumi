@@ -450,6 +450,8 @@ TEST(HostComponents, DemoReferencesKeepTheConfiguredRootAndReadLimit) {
       demos.List(),
       R"([{"description":"One line","name":"Sample","path":"ja/sample"}])");
   EXPECT_EQ(demos.Read("example.md"), "reference");
+  Write(directory.path / "ja/sample/definitions/a/src/main.py", "");
+  EXPECT_EQ(demos.Read("ja/sample"), R"(["definitions/a/src/main.py"])");
   EXPECT_THROW(demos.Read("../example.md"), host::Failure);
   EXPECT_THROW(demos.Read("/example.md"), host::Failure);
   Write(directory.path / "boundary.md", std::string(1u << 20, 'x'));

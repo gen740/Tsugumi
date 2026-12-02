@@ -23,6 +23,8 @@ namespace {
 // A `tools` call runs the family action it names, so its result has that
 // tool's shape. Anything else, including a schema listing, keeps its own name.
 auto ResultTool(const ContentBlock& call) -> std::string {
+  // read's result is already its text, not the operation's reply.
+  if (call.name == "read") return call.name;
   static const Catalog catalog;
   try {
     return catalog
@@ -55,45 +57,26 @@ auto ClipMiddle(std::string_view text, size_t limit, std::string_view reference)
          std::string(text.substr(tail));
 }
 
-auto ResultLimits::Halve() -> void {
-  constexpr size_t kMinBytes = 1024;
-  tool = std::max(kMinBytes, tool / 2);
-  shell = std::max(kMinBytes, shell / 2);
-}
-
-auto RequestMessages(const std::vector<Message>& messages,
-                     size_t omitted_before, ResultLimits limits)
+auto RequestMessages(const std::vector<Message>& messages, size_t limit)
     -> std::vector<Message> {
   auto view = messages;
   std::map<std::string, ContentBlock> calls;
-  for (size_t i = 0; i < view.size(); ++i) {
-    for (auto& block : view[i].content) {
+  for (auto& message : view) {
+    for (auto& block : message.content) {
       if (block.type == "tool_use") calls[block.id] = block;
       if (block.type != "tool_result") continue;
       const auto reference =
-          "read the saved result with tool_result_read " +
+          "read the saved result with read " +
           json::Encode(json::Members{
-              {"call_id", json::Quote(block.id)},
-              {"offset", json::Quote("0")},
-              {"limit_bytes", std::to_string(kResultPageBytes)}}) +
-          "; offset is a byte offset in the original result; advance by "
-          "next_offset";
-      if (i < omitted_before) {
-        const auto& call = calls[block.id];
-        block.text = "[Earlier result omitted: " + call.name + " " +
-                     ClipMiddle(call.input, 512, "arguments abbreviated") +
-                     "; " + reference + "]";
-        block.images.clear();
-      } else {
-        const auto name = ResultTool(calls[block.id]);
-        const auto limit = name == "project_shell" ? limits.shell : limits.tool;
-        if (!block.is_error &&
-            (name == "project_shell" || name == "project_file_read" ||
-             name == "attached_folder_read"))
-          block.text = FileResultForModel(block.text, limit, reference);
-        else if (name != "input_types")
-          block.text = ClipMiddle(block.text, limit, reference);
-      }
+              {"path", json::Quote("result:" + block.id)}}) +
+          "; offset and limit select its lines";
+      const auto name = ResultTool(calls[block.id]);
+      if (!block.is_error &&
+          (name == "project_shell" || name == "project_file_read" ||
+           name == "attached_folder_read"))
+        block.text = FileResultForModel(block.text, limit, reference);
+      else if (name != "input_types")
+        block.text = ClipMiddle(block.text, limit, reference);
     }
   }
   return view;

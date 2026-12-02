@@ -52,10 +52,6 @@ final class GuideStage {
   var away = false {
     didSet { if away != oldValue { GuideController.shared.birdLeft(project, by: away ? 1 : -1) } }
   }
-  /// Where the loading card's bird stands while the card is shown (its feet and size).
-  var loadingBird: (feet: CGPoint, scale: CGFloat)?
-  /// The guide's bird is flying into the loading card: the card draws no bird until it lands.
-  var handoff = false
 }
 
 /// Tsugumi's flights in a window: the stage its targets and homes report to,
@@ -67,7 +63,11 @@ struct GuideWindowLayer: ViewModifier {
 
   func body(content: Content) -> some View {
     content.overlay { GuideFlyer() }.environment(stage)
-      .onChange(of: project, initial: true) { stage.project = project }
+      .onChange(of: project, initial: true) { old, new in
+        stage.project = new
+        // A project opens in this window: what was said by a demo's card on Home is done.
+        if old == nil, new != nil, GuideController.shared.bubble?.target?.hasPrefix("demo:") == true { GuideController.shared.dismissBubble() }
+      }
       // The window closes with the bird in it (a Card's settings): it is back at
       // its home in the project's window, and what it said there is done.
       .onDisappear {
@@ -477,11 +477,9 @@ struct ChatChoices: View {
 
 /// The bird away from its home, over the whole window: it flies to what the
 /// guide points at, perches beside it with its bubble, and flies home when
-/// the bubble is closed. When a project loads it flies into the loading
-/// card's bird and grows to its size (the card's bird is it), and comes out
-/// of it again when loading ends. In a window without a home (a Card's
-/// settings) it appears beside the target. Without motion it appears there
-/// instead of flying.
+/// the bubble is closed. In a window without a home (a Card's settings) it
+/// appears beside the target. Without motion it appears there instead of
+/// flying.
 struct GuideFlyer: View {
   @Environment(GuideStage.self) private var stage
   @Environment(\.guideWindow) private var window
@@ -492,9 +490,7 @@ struct GuideFlyer: View {
   @State private var scale: CGFloat = 0.1
   @State private var flyingUntil = Date.distantPast
   @State private var arrived = false
-  /// Landed in the loading card: the card's own bird is shown instead.
-  @State private var inCard = false
-  /// Facing left (mirrored); in the loading card it faces as the card's bird does.
+  /// Facing left (mirrored).
   @State private var facingLeft = true
   /// Where the user dragged the perched bird (and its bubble) out of the way,
   /// for the target it stands by; a new target starts without it.
@@ -524,12 +520,11 @@ struct GuideFlyer: View {
     return p.spot
   }
 
-  /// Where the bird goes: into the loading card, beside its target, or home.
-  /// Home is where its home is shown now (nil: none yet; the bird waits where it is).
-  private enum Goal: Equatable { case loading(CGPoint, CGFloat), perch(CGPoint, scale: CGFloat, left: Bool), home(CGPoint?) }
+  /// Where the bird goes: beside its target, or home. Home is where its
+  /// home is shown now (nil: none yet; the bird waits where it is).
+  private enum Goal: Equatable { case perch(CGPoint, scale: CGFloat, left: Bool), home(CGPoint?) }
 
   private func goal(_ o: CGPoint, _ size: CGSize) -> Goal {
-    if guide.available, window != nil, let l = stage.loadingBird { return .loading(l.feet, l.scale) }
     if let spot = perch {
       let r = spot.frame
       var p = feetPoint(r, origin: o, size: size)
@@ -544,7 +539,7 @@ struct GuideFlyer: View {
       let o = geo.frame(in: .global).origin
       let size = geo.size
       ZStack(alignment: .topLeading) {
-        if stage.away, let f = feet, !inCard {
+        if stage.away, let f = feet {
           let left = facingLeft
           TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
@@ -631,33 +626,13 @@ struct GuideFlyer: View {
       }
     }
     switch goal {
-    case .loading(let p, let s):
-      // From wherever it is (its home, a demo's card) into the loading card's bird.
-      if !stage.away {
-        guard let start = last else {
-          // Nowhere to come from: it is the card's bird at once.
-          stage.away = true
-          inCard = true
-          return
-        }
-        feet = start
-        scale = Self.birdScale
-        stage.away = true
-      }
-      inCard = false
-      arrived = false
-      facingLeft = false
-      stage.handoff = true
-      // What it said by the demo's card is done.
-      if guide.bubble?.target?.hasPrefix("demo:") == true { guide.dismissBubble() }
-      go(p, scale: s) { inCard = true; stage.handoff = false }
     case .perch(let p, let s, let left):
       // Already there (let go after a drag): it stays, no flight.
-      if stage.away, !inCard, feet == p, scale == s { return }
-      if !stage.away || inCard {
-        // Out of the loading card where it was, from home, or (no home) right there.
-        if !inCard { feet = last ?? p; scale = Self.birdScale }
-        inCard = false
+      if stage.away, feet == p, scale == s { return }
+      if !stage.away {
+        // From home, or (no home) right there.
+        feet = last ?? p
+        scale = Self.birdScale
         stage.away = true
       }
       arrived = false
@@ -666,12 +641,6 @@ struct GuideFlyer: View {
     case .home(let home):
       guard stage.away else { return }
       arrived = false
-      stage.handoff = false
-      if inCard {
-        // Out of the loading card: from the card's bird, as it is.
-        inCard = false
-        facingLeft = false
-      }
       // No home shown yet (Home has gone, the chat not there yet): it waits where it is.
       guard let home else { return }
       facingLeft = home.x < (feet?.x ?? home.x)
@@ -767,7 +736,6 @@ struct GuidePerformer {
     Task {
       do {
         let url = try await model.copyDemo(demo)
-        // The bird stays by the demo's card until the loading card comes, then flies into it.
         guide.startTour(demo, copy: url)
         window?.openProject(url)
         guide.actionFinished("open_demo", project: url.path)

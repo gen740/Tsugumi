@@ -293,8 +293,6 @@ auto Scan(const fs::path& folder, H::SkillsListT& out) -> void {
             if (end != lines.end()) {
               body = end - lines.begin() + 1;
               for (auto line = lines.begin() + 1; line != end; ++line) {
-                if (line->starts_with("always:"))
-                  skill->always = TrimWhitespace(line->substr(7)) == "true";
                 if (line->starts_with("name:"))
                   skill->name =
                       Normalize(CleanName(TrimWhitespace(line->substr(5))));
@@ -341,17 +339,8 @@ auto SkillScope(std::string_view text)
   };
   if (!next() || line != "---") return std::nullopt;
   std::optional<std::vector<std::string>> result;
-  bool always = false;
   while (next()) {
-    if (line == "---") {
-      if (always && result)
-        throw std::runtime_error(
-            "A Skill cannot combine always: true with scope; select target "
-            "Cards to run a scoped Skill");
-      return result;
-    }
-    if (line.starts_with("always:"))
-      always = TrimWhitespace(line.substr(7)) == "true";
+    if (line == "---") return result;
     if (!line.starts_with("scope:")) continue;
     if (result) throw std::runtime_error("Duplicate Skill scope declaration");
     auto value = Trim(line.substr(6), " \t");
@@ -579,7 +568,6 @@ auto ListSkills(const fs::path& project,
     helpers->path = "builtin:helpers";
     helpers->description = "How to delegate when the person asks";
     helpers->status = H::SkillStatus::ready;
-    helpers->always = true;
     out.skills.push_back(std::move(helpers));
   }
   if (!project.empty()) Scan(project / "skills", out);
@@ -614,18 +602,6 @@ auto ListSkills(const fs::path& project,
            winners[skill->name] != skill->path;
   });
   for (auto& skill : out.skills) {
-    const bool in_project =
-        !project.empty() &&
-        skill->source_folder == (project / "skills").string();
-    if (skill->name == "helpers" && (!in_project || trusted))
-      skill->always = true;
-    if (skill->always && skill->scoped) {
-      skill->status = H::SkillStatus::invalid_scope;
-      skill->description =
-          "An automatically applied Skill cannot declare scope; select target "
-          "Cards to run a scoped Skill";
-    }
-    if (in_project && !trusted) skill->always = false;
     if (skill->path.starts_with("builtin:")) continue;
     if (project.empty() ||
         !tsugumi::fs::valid_relative_path(

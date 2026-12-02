@@ -412,9 +412,10 @@ TEST_F(AgentExclusionRPC, FilesOutsideTheProjectFilesAreNamedAsSuch) {
           Tool(c, name, j::Encode(j::Members{{"path", Quote(path)}}));
       EXPECT_EQ(Error(result), "invalid_path") << name << " " << path;
       EXPECT_TRUE(Diagnostic(result).contains(
-          "is in the project folder but outside the files"))
+          "is in the project folder but not among the files"))
           << Diagnostic(result);
-      EXPECT_TRUE(Diagnostic(result).contains("attach its folder"));
+      EXPECT_TRUE(Diagnostic(result).contains("A trackedPaths entry makes it readable"));
+      EXPECT_TRUE(Diagnostic(result).contains("Attach > Attach Folder"));
     }
   }
   // Paths the person hid from the Agent and absent paths stay missing.
@@ -439,8 +440,9 @@ TEST_F(AgentExclusionRPC, AnAttachedProjectFolderIsReadThroughItsAttachment) {
     const auto diagnostic = Diagnostic(result);
     EXPECT_TRUE(diagnostic.contains("already allowed you to read"))
         << diagnostic;
-    EXPECT_EQ(diagnostic.contains(" and path notes/flow.md;"),
-              !relative.empty())
+    // read takes the file's absolute path in the attached folder.
+    EXPECT_TRUE(diagnostic.contains("read takes its absolute path ")) << diagnostic;
+    EXPECT_EQ(diagnostic.contains("/bambalab/notes/flow.md;"), !relative.empty())
         << diagnostic;
     EXPECT_FALSE(diagnostic.contains("ask the person")) << diagnostic;
   }
@@ -456,7 +458,36 @@ TEST_F(AgentExclusionRPC, AnAttachedProjectFolderIsReadThroughItsAttachment) {
   EXPECT_TRUE(Diagnostic(Tool(c, "project_file_read",
                               j::Encode(j::Members{
                                   {"path", Quote("reference/other/a.md")}})))
-                  .contains("ask the person to attach its folder"));
+                  .contains("Attach > Attach Folder"));
+}
+TEST_F(AgentExclusionRPC, TrackedDataIsReadFromTheProjectFolder) {
+  Write(directory.path / "project/data/tokyo.csv", "date,temp\n2025-01-01,7.5\n");
+  Write(directory.path / "project/data/hidden.csv", "HIDDEN_DATA_SENTINEL");
+  Write(directory.path / "project/loose.csv", "loose");
+  StartProject(false, R"({"name":"Project","nixPath":[],"trackedPaths":["data"],"agentExclude":["data/hidden.csv"],"canvas":{"cards":[],"connections":[]}})");
+  const auto c = Conversation("tracked");
+  const auto read = Tool(c, "project_file_read", R"({"path":"data/tokyo.csv"})");
+  EXPECT_EQ(Error(read), "") << Diagnostic(read);
+  const auto value = j::Object(j::Get(j::Object(JsonString(read.View(), "/text")), "value", "{}"));
+  EXPECT_EQ(j::Text(value, "bytes"), "date,temp\n2025-01-01,7.5\n");
+  EXPECT_EQ(j::Text(value, "shell_path"), "data/tokyo.csv");
+  EXPECT_TRUE(j::Text(value, "hint").contains("read-only")) << j::Text(value, "hint");
+  EXPECT_EQ(Error(Tool(c, "project_file_list", R"({"path":"data"})")),
+            "invalid_path");
+  EXPECT_EQ(Error(Tool(c, "project_file_read",
+                       R"({"path":"data/tokyo.csv","if_hash":"old"})")),
+            "invalid_request");
+  // The folder lists its files, without the ones the person hid.
+  const auto folder = Tool(c, "project_file_read", R"({"path":"data"})");
+  EXPECT_EQ(Error(folder), "") << Diagnostic(folder);
+  EXPECT_TRUE(folder.View().contains("tokyo.csv")) << folder.View();
+  EXPECT_FALSE(folder.View().contains("hidden.csv")) << folder.View();
+  EXPECT_EQ(Error(Tool(c, "project_file_read", R"({"path":"data/hidden.csv"})")),
+            "not_found");
+  // A file the project does not list still says how it could be read.
+  const auto loose = Tool(c, "project_file_read", R"({"path":"loose.csv"})");
+  EXPECT_EQ(Error(loose), "invalid_path");
+  EXPECT_TRUE(Diagnostic(loose).contains("trackedPaths")) << Diagnostic(loose);
 }
 TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
   const auto demo = directory.path / "demos/ja/finished";
@@ -481,10 +512,10 @@ TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
           R"({"source":"demo","demo":"ja/finished","card":"step","id":"copied","base_rev":"0"})")),
       "not_found");
   ModelServer model;
-  model.Queue(AnthropicTool("list", "demo_list", "{}"));
+  model.Queue(AnthropicTool("list", "read", R"({"path":"demo:"})"));
   model.Queue(
-      AnthropicTool("read", "demo_read",
-                    R"({"path":"ja/finished/definitions/step/src/note.txt"})"));
+      AnthropicTool("read", "read",
+                    R"({"path":"demo:ja/finished/definitions/step/src/note.txt"})"));
   model.Queue(AnthropicText("Done"));
   Configure(model);
   const auto result = Tool(
@@ -548,44 +579,6 @@ TEST_F(AgentExclusionRPC, AttachedAliasesCannotReadOrCopyExcludedSources) {
           "{\"source\":\"attached\",\"folder\":" + Quote(attached.string()) +
               R"(,"base_rev":"0","files":[{"from":"secret.txt","to":"definitions/public/copied.txt"}]})")),
       "not_found");
-}
-// This profile regression must run outside the agent's development sandbox.
-// Keep it separate from the other host tests so it can be selected explicitly.
-TEST_F(AgentExclusionRPC,
-       ShellProfileDeniesExcludedProjectDemoAndMountedPaths) {
-  if (::geteuid() == 0)
-    GTEST_SKIP() << "Shell commands require an unprivileged project user";
-  const auto demo = directory.path / "demos/en/finished";
-  Write(demo / "secret.txt", "EXCLUDED_DEMO");
-  const auto c = Open({".git", "definitions/hidden", demo.string()}, true);
-  // Opening makes the project a repository; the secret goes into that .git
-  // (a .git that is not a repository would keep the project from opening).
-  Write(directory.path / "project/.git/secret", "EXCLUDED_GIT");
-  // Attaching their common ancestor is the route most likely to bypass a
-  // workspace-only allowlist. The explicit deny must survive this mount.
-  const auto attached = directory.path;
-  ASSERT_TRUE(Call(*host, H::RequestPayload::RegisterFolderRequest,
-                   [&](Builder& b) {
-                     return H::CreateRegisterFolderRequest(
-                                b, b.CreateString(project_id),
-                                b.CreateString("folder:root"),
-                                b.CreateString(attached.string()))
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  const auto mount =
-      "attached/" + crypto::sha256_hex(attached.string()).substr(0, 16) + '/';
-  const auto command = "cat definitions/hidden/src/secret.txt " +
-                       Quote((demo / "secret.txt").string()) + ' ' + mount +
-                       "project/.git/secret " + mount +
-                       "demos/en/finished/secret.txt; true";
-  const auto result = Tool(c, "project_shell",
-                           j::Encode(j::Members{{"command", Quote(command)}}));
-  ASSERT_EQ(Error(result), "") << result.View();
-  const auto output =
-      JsonString(JsonString(result.View(), "/text"), "/value/stdout_bytes");
-  EXPECT_FALSE(output.contains("EXCLUDED_"));
 }
 }  // namespace
 }  // namespace tsugumi::test

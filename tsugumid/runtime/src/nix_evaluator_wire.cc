@@ -8,12 +8,13 @@ auto pack_source(const std::string& name, const NixSource& source)
   result.name = name;
   result.url = source.url;
   result.rev = source.rev;
+  result.immutableUrl = source.immutable_url;
   result.narHash = source.nar_hash;
   return result;
 }
 
 auto unpack_source(const Tsugumi::Document::LockEntryT& source) -> NixSource {
-  return {source.url, source.rev, source.narHash};
+  return {source.url, source.rev, source.narHash, source.immutableUrl};
 }
 
 auto pack_scope(const NixCall& call) -> std::unique_ptr<E::ScopeT> {

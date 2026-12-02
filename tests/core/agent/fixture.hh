@@ -286,7 +286,8 @@ class AgentFixture : public ::testing::Test {
       return A::CreateToolCallRequest(
                  b, b.CreateString(conversation), b.CreateString(project_id),
                  b.CreateString("project_inspect"),
-                 b.CreateString(R"({"detail":true})"), b.CreateString(operation))
+                 b.CreateString(R"({"sections":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]})"),
+                 b.CreateString(operation))
           .Union();
     });
   }
@@ -342,13 +343,13 @@ class AgentFixture : public ::testing::Test {
   // names it and agent.provider selects it. An input budget lowers the
   // fixture model's context window through its catalog, as a provider
   // reports one, from a separate catalog server so `model` keeps its queue.
-  auto Configure(const ModelServer& model, uint32_t input_budget = 0) -> void {
-    if (input_budget) {
+  // A context window of 0 keeps the host's window for an unlisted model.
+  auto Configure(const ModelServer& model, uint32_t context_window = 0)
+      -> void {
+    if (context_window) {
       ModelServer catalog;
-      // The host reserves the reply limit (32768) and 5% of the window.
-      const auto window = (input_budget + 32768) * 20 / 19 + 1;
       catalog.QueueHTTP(R"({"data":[{"id":"fixture","max_input_tokens":)" +
-                        std::to_string(window) + "}]}");
+                        std::to_string(context_window) + "}]}");
       if (!Settings({{"agent.fixturePort", std::to_string(catalog.Port())}})
                .Code()
                .empty())

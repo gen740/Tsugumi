@@ -33,17 +33,17 @@ struct Fd {
 };
 
 struct JobJson {
-  schema::t::String<"project_scope"> project_scope;
-  schema::t::String<"job_id"> job_id;
-  schema::t::String<"state"> state;
-  schema::t::Uint64<"bytes"> bytes;
-  schema::t::String<"last_written"> last_written;
-  schema::t::String<"core_life_id"> core_life_id;
-  schema::t::String<"reason"> reason;
+  schema::t::Field<"project_scope", schema::v::String> project_scope;
+  schema::t::Field<"job_id", schema::v::String> job_id;
+  schema::t::Field<"state", schema::v::String> state;
+  schema::t::Field<"bytes", schema::v::Uint64> bytes;
+  schema::t::Field<"last_written", schema::v::String> last_written;
+  schema::t::Field<"core_life_id", schema::v::String> core_life_id;
+  schema::t::Field<"reason", schema::v::String> reason;
 };
 struct ListJson {
-  schema::t::String<"state_dir"> state_dir;
-  schema::t::Array<"jobs", schema::Obj<JobJson>> jobs;
+  schema::t::Field<"state_dir", schema::v::String> state_dir;
+  schema::t::Field<"jobs", schema::v::Array<schema::Obj<JobJson>>> jobs;
 };
 
 struct Entry {

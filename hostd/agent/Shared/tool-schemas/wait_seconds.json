@@ -1,5 +1,5 @@
 {
   "type": "integer",
   "minimum": 0,
-  "description": "Wait up to this many seconds for the run to end (max 1800); default 0 returns immediately. The run goes on when the wait ends."
+  "description": "Wait up to N seconds (max 1800, default 0)."
 }

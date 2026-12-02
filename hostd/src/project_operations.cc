@@ -86,9 +86,23 @@ auto NixPath(std::string_view document) -> json::Members {
   return entries;
 }
 
+// A name that cannot be locked keeps its previous entry and its failure.
+using LockFailures = std::vector<std::pair<std::string, Failure>>;
+
+auto LockFailureText(const LockFailures& failures) -> std::string {
+  std::string text;
+  for (const auto& [name, failure] : failures)
+    text += (text.empty() ? "" : "\n") + std::string("nixPath ") +
+            json::Quote(name) + ": " + failure.what();
+  return text;
+}
+
+// Each name resolves on its own: the entries that resolved are written even
+// when others fail, and every failure is reported with its name.
 auto UpdatedLock(const std::string& path, const std::string& project,
                  const std::optional<std::string>& old, const std::string& name,
-                 const OperationCall& call) -> std::string {
+                 const OperationCall& call, LockFailures& failures)
+    -> std::string {
   const auto declarations = NixPath(project);
   if (!name.empty() && !declarations.contains(name))
     throw Failure(FailureCode::not_found, "Undeclared nixPath name " + name);
@@ -99,15 +113,23 @@ auto UpdatedLock(const std::string& path, const std::string& project,
       if (declarations.contains(key)) locked.emplace(key, std::move(raw));
     }
   }
+  size_t resolved = 0;
   for (const auto& [key, entry] : declarations) {
     if (!name.empty() && name != key) continue;
     // An explicit update re-resolves the URL even when it is unchanged.
     const auto url = json::Object(entry).at("url");
-    auto source = Value(call("nix_path_lock_source", {{"url", url}}));
-    source.emplace("name", json::Quote(key));
-    source.emplace("url", url);
-    locked[key] = json::Encode(source);
+    try {
+      auto source = Value(call("nix_path_lock_source", {{"url", url}}));
+      source.emplace("name", json::Quote(key));
+      source.emplace("url", url);
+      locked[key] = json::Encode(source);
+      ++resolved;
+    } catch (const Failure& failure) {
+      failures.emplace_back(key, failure);
+    }
   }
+  if (resolved == 0 && !failures.empty())
+    throw Failure(failures.front().second.code, LockFailureText(failures));
   std::vector<std::string> entries;
   for (auto& [_, entry] : locked) entries.push_back(std::move(entry));
   return parse_project_lock(path, "{\"entries\":" + json::Encode(entries) + "}")
@@ -118,8 +140,8 @@ auto UpdatedLock(const std::string& path, const std::string& project,
 auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
              const EditFileRead& read,
              const std::function<void(const std::string&)>& authorize,
-             const OperationContext& context, const OperationCall& call)
-    -> SavePlan {
+             const OperationContext& context, const OperationCall& call,
+             LockFailures& lock_failures) -> SavePlan {
   if (const auto* edits = body.AsProjectEdits())
     return PrepareProjectEdits(*edits, base, read, authorize);
   if (const auto* replacement = body.AsProjectReplaceDocuments()) {
@@ -260,7 +282,8 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
   if (const auto* update = body.AsProjectUpdateNixPathLock()) {
     const auto path = prefix + "tsugumi.lock";
     const auto previous = get(path);
-    put(path, UpdatedLock(path, project, previous, update->name, call));
+    put(path, UpdatedLock(path, project, previous, update->name, call,
+                          lock_failures));
     return ProjectSaveChanges(base, originals, staged, {}, LockWrite::UpdatePins);
   }
   const auto layout_path = prefix + "layout.bin";
@@ -1069,12 +1092,13 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
       }
       return bytes;
     };
+    LockFailures lock_failures;
     auto edits = Prepare(
         operation.body, base, read,
         [&](const auto& path) {
           if (context.authorize_file) context.authorize_file(path, base);
         },
-        context, call);
+        context, call, lock_failures);
     if (edits.changes.empty()) {
       Tsugumi::HostSave::SaveProjectT project;
       project.json = base.files.at("tsugumi.json");
@@ -1104,9 +1128,15 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
                 undo.GetBufferPointer() + undo.GetSize());
           }
         }};
-    return SubmitProjectSave(std::move(edits), base, patches, call, save,
-                             preparation)
-        .reply;
+    auto reply = SubmitProjectSave(std::move(edits), base, patches, call, save,
+                                   preparation)
+                     .reply;
+    // The resolved pins are saved; the names that failed are reported.
+    if (!lock_failures.empty())
+      throw Failure(lock_failures.front().second.code,
+                    "tsugumi.lock was updated except for:\n" +
+                        LockFailureText(lock_failures));
+    return reply;
   } catch (const Failure& failure) {
     if (context.origin == "ui" &&
         (failure.code == FailureCode::value_conflict ||

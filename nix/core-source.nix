@@ -39,11 +39,15 @@ lib.fileset.toSource {
       (lib.fileset.fileFilter (file: file.hasExt "fbs") ../protocol)
       ../hostd/agent/Shared/system-prompt.md
       ../hostd/agent/Shared/guide-prompt.md
+      ../hostd/agent/Shared/compaction-prompt.md
       ../hostd/agent/Shared/demo-skill.md
       ../hostd/agent/Shared/helpers-skill.md
       ../hostd/agent/Shared/review-skill.md
       ../hostd/agent/Shared/rerun-compare-skill.md
       ../hostd/agent/Shared/project-files.md
+      ../hostd/agent/Shared/start.md
+      ../hostd/agent/Shared/cards.md
+      ../hostd/agent/Shared/card-settings.md
       ../hostd/agent/Shared/agent.json
       ../hostd/agent/Shared/tool-schemas
       ../hostd/agent/Shared/guide-script.json

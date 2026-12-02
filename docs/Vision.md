@@ -89,4 +89,4 @@ Research is the starting point.
 **Towards a foundation where people and AI learn, try and improve together while looking at the structure of the same work.**
 We will grow the ideas described here, one at a time, into real experience.
 
-[Back to the README](../README.md#the-flow-of-processing-as-a-common-language-for-people-and-ai)
+[Back to the problem](Problem.md#beyond-research)

@@ -14,3 +14,23 @@ table BuildCpuRequest {}
 // process.
 table BuildCpuReply { cpu_ms:ulong = null; error:string; }
 root_type BuildCpuRequest;
+
+// On the Unix socket /run/tsugumi-shell (TSUGUMI_VM_SHELL in the core's
+// environment) a project's core asks tsugumi-vmd to run one project_shell
+// command as the project's shell user, a second user of the project that is
+// not the core's. One connection carries one command: a size-prefixed
+// ShellRequest whose first byte carries exactly two descriptors
+// (SCM_RIGHTS), the command's stdout and stderr. vmd answers one ShellReply
+// when the command has ended. The core ends the command early by shutting
+// down its side of the connection for writing: vmd then sends the command's
+// process group SIGTERM, and SIGKILL 250 ms later, and still replies.
+// Only the core of a running project may ask (its uid and its core cgroup,
+// from the socket's peer credentials).
+table ShellRequest {
+  // Run with bash -c, in the project's namespaces and cgroup.
+  command:string (required);
+  // Absolute, as the project sees it.
+  cwd:string (required);
+}
+// status: the command's wait status; error: why it did not run.
+table ShellReply { status:int = -1; error:string; }

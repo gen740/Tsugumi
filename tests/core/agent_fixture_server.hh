@@ -94,6 +94,9 @@ auto AnthropicText(std::string_view text, uint64_t input_tokens = 12)
     -> std::string;
 auto AnthropicTool(std::string_view id, std::string_view name,
                    std::string_view arguments) -> std::string;
+// The tools call of a family action.
+auto Family(std::string_view family, std::string_view action,
+            std::string_view arguments) -> std::string;
 auto AnthropicFamilyTool(std::string_view id, std::string_view family,
                          std::string_view action, std::string_view arguments)
     -> std::string;

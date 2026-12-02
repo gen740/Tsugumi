@@ -59,6 +59,7 @@ export class CardEditorModel extends Observable {
   get limitWorkers() {
     const def = this.definition
     const folders = arr(get(def, 'grants', 'hostPaths')) ?? []
+    const devices = arr(get(def, 'grants', 'devices')) ?? []
     const gui = bool(get(def, 'grants', 'gui'))
     const filesystem = bool(get(def, 'sandbox', 'filesystem'))
     return this.session.executionServices.filter(worker => {
@@ -66,6 +67,7 @@ export class CardEditorModel extends Observable {
       const native = s(worker.nativeSystem)
       if (!worker.systems.map(s).includes(this.systems.includes(native) ? native : this.systems[0])) return false
       if (gui && !worker.sandbox?.gui || folders.length && !(filesystem && worker.sandbox?.hostPaths)) return false
+      if (devices.length && !(filesystem && worker.sandbox?.devices)) return false
       return worker.kind === R.ExecutionServiceKind.local ||
         (filesystem && bool(get(def, 'sandbox', 'pid')) && !bool(get(def, 'reuseWorker')))
     })

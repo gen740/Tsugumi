@@ -8,6 +8,9 @@ from Tsugumi.Host.EnsureOutcome import EnsureOutcome
 from Tsugumi.Host.EnsureReply import EnsureReplyT
 from Tsugumi.Host.HostReady import HostReadyT
 from Tsugumi.Host.LockOwner import LockOwnerT
+from Tsugumi.Document.DeviceKind import DeviceKind
+from Tsugumi.State.HostDeviceBinding import HostDeviceBindingT
+from Tsugumi.State.HostDeviceBindings import HostDeviceBindingsT
 from Tsugumi.State.HostPathBinding import HostPathBindingT
 from Tsugumi.State.HostPathBindings import HostPathBindingsT
 from Tsugumi.State.ServerReady import ServerReady
@@ -121,3 +124,15 @@ def write_host_path_bindings(control, bindings):
         binding.key, binding.path, binding.write = key, value["path"], value["write"]
         table.bindings.append(binding)
     (control / "host-path-bindings.bin").write_bytes(_bytes(table))
+
+
+def write_host_device_bindings(control, bindings):
+    """control/host-device-bindings.bin from {scope + name: (kind, device)}."""
+    table = HostDeviceBindingsT()
+    table.bindings = []
+    for key, (kind, device) in bindings.items():
+        binding = HostDeviceBindingT()
+        binding.key, binding.device = key, device
+        binding.kind = DeviceKind.usb if kind == "usb" else DeviceKind.serial
+        table.bindings.append(binding)
+    (control / "host-device-bindings.bin").write_bytes(_bytes(table))

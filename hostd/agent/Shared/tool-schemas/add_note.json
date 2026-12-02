@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "properties": {
+    "card": {
+      "type": "string",
+      "description": "Card path (outer/inner inside a Card in Card)."
+    },
+    "text": {
+      "type": "string",
+      "description": "Markdown text."
+    }
+  },
+  "required": ["card", "text"],
+  "additionalProperties": false
+}

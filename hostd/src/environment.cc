@@ -176,9 +176,7 @@ auto Environments::Impl::LogTail(const Entry& entry) -> std::string {
 auto Environments::Impl::Revoke(Entry& entry) -> void {
   authorization.revoke(entry.state.key);
   if (entry.capability_file) {
-    entry.capability_file->Remove(
-        std::filesystem::path(entry.state.control_dir) /
-        "execution-broker-capability");
+    entry.capability_file->Remove(entry.capability_path);
     entry.capability_file.reset();
   }
 }
@@ -335,6 +333,7 @@ auto Environments::Impl::Authorize(Entry& entry) -> H::ExecutionAuthorizationT {
                                        entry.state.control_dir);
   entry.control_directory = FileIdentity::Read(entry.state.control_dir);
   entry.capability_file = FileIdentity::Read(grant.capability_file);
+  entry.capability_path = grant.capability_file;
   entry.state.execution_scope_unavailable = !grant.available;
   return grant;
 }

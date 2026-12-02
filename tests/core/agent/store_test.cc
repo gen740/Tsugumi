@@ -262,6 +262,82 @@ TEST_F(ConversationStoreTest,
 }
 
 TEST_F(ConversationStoreTest,
+       ToolFailuresOfEveryKindAreRecordedResultsAndTheTurnContinues) {
+  Create("failing");
+  ModelServer model;
+  host::Credentials credentials{gate, home.db, {}};
+  host::Settings settings(directory.path, credentials, nullptr);
+  const auto port = SettingBytes(std::to_string(model.Port()));
+  home.db
+      .prepare(
+          "INSERT OR REPLACE INTO setting_values "
+          "VALUES('','agent.fixturePort',?)")
+      .bind_blob(1, {reinterpret_cast<const char*>(port.data()), port.size()})
+      .run();
+  agent::Providers providers(gate, host::ProviderHostFor(home.db, settings));
+  providers.Configure(
+      "failing",
+      {.profile = "desktop",
+       .provider_id = Tsugumi::Service::ProviderId::fixture,
+       .model = "fixture"});
+  bool stopping = false;
+  std::stop_source shutdown;
+  agent::Turns::Dependencies turn_dependencies;
+  turn_dependencies.scrub = [](std::string text) { return text; };
+  turn_dependencies.event = [](const auto&, const auto&) {};
+  agent::Turns turns(gate, host::TurnHostFor(home.db), *store, providers,
+                     shutdown, stopping, std::move(turn_dependencies));
+  // The host writes the call's receipt as sent and then fails internally.
+  agent::ToolHost host;
+  host.run_project_tool = [](const agent::ProjectToolCall& request,
+                             const agent::CallRecord& record,
+                             std::stop_token) -> agent::ProjectToolOutcome {
+    record.put({request.call.id, "digest", "sent", "", false, "",
+                "failing-" + request.call.id});
+    throw host::Failure(host::FailureCode::internal_error,
+                        "HOST_INVARIANT_SENTINEL");
+  };
+  agent::ToolDispatch::Dependencies dependencies;
+  dependencies.scrub = [](std::string text) { return text; };
+  dependencies.event = [](const auto&, const auto&) {};
+  agent::ToolDispatch tools(gate, *store, turns, shutdown, std::move(host),
+                            std::move(dependencies));
+  model.Queue(AnthropicTool("inspect", "project_inspect", "{}"));
+  model.Queue(AnthropicText("Reported the failure."));
+  auto messages = agent::ParseMessages(
+      R"([{"role":"user","content":[{"type":"text","text":"Inspect."}]}])");
+  const auto result = agent::Runtime().Run(
+      providers.ForConversation("failing"), "system", messages, tools.Specs(),
+      {}, tools.Hooks("failing"));
+  EXPECT_EQ(result.outcome, agent::RunOutcome::Finished) << result.error;
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[1].contains("internal_error"));
+  EXPECT_TRUE(requests[1].contains("HOST_INVARIANT_SENTINEL"));
+  ASSERT_EQ(store->State("failing").receipts.size(), 1u);
+  const auto receipt = store->State("failing").receipts.front();
+  EXPECT_EQ(receipt.state, "completed");
+  EXPECT_TRUE(receipt.error);
+  EXPECT_TRUE(receipt.result.contains("HOST_INVARIANT_SENTINEL"));
+
+  // A saved call without a result is reconciled with facts only.
+  store->PutReceipt("failing", {"open-call", "digest", "sent", "", false, "",
+                                "failing-open-call"});
+  const auto reconcile = tools.Hooks("failing").reconcile_tool;
+  const auto unresolved = reconcile({"open-call", "project_inspect", "{}"});
+  ASSERT_TRUE(unresolved);
+  EXPECT_TRUE(unresolved->is_error);
+  EXPECT_EQ(unresolved->text,
+            "No result was recorded for this call (op_id=failing-open-call).");
+  // A saved call that names no action of its family is answered, not thrown.
+  const auto unknown = reconcile(
+      {"unknown-action", "tools", R"({"family":"project","action":"nothing"})"});
+  ASSERT_TRUE(unknown);
+  EXPECT_TRUE(unknown->is_error);
+  EXPECT_TRUE(unknown->text.contains("invalid_request")) << unknown->text;
+}
+
+TEST_F(ConversationStoreTest,
        ProjectFilesKeepTheirLocksAndRecoverySeparateFromHome) {
   std::lock_guard lock(gate.mutex);
   const auto root = Register("project");
@@ -310,7 +386,7 @@ TEST_F(ConversationStoreTest, AConversationIsOneReadableAppendOnlyFile) {
   {
     agent::ConversationStore::Batch batch(*store, "readable");
     store->SetTitle("readable", "Title");
-    store->SetUsage("readable", R"({"inputTokens":3})");
+    store->SetContext("readable", R"({"tokens":3})");
     batch.Commit();
   }
   EXPECT_EQ(std::ranges::count(Read(path), '\n'), 4);
@@ -322,7 +398,7 @@ TEST_F(ConversationStoreTest, AConversationIsOneReadableAppendOnlyFile) {
   Write(path, Read(path) + R"({"type":"title","title":"torn)");
   Open();
   EXPECT_EQ(store->State("readable").title, "Title");
-  EXPECT_EQ(store->State("readable").usage, R"({"inputTokens":3})");
+  EXPECT_EQ(store->State("readable").context, R"({"tokens":3})");
   EXPECT_EQ(agent::ParseMessages(store->State("readable").messages).size(), 2u);
   EXPECT_EQ(Read(path).back(), '\n');
   // A damaged complete line is reported, never skipped.
@@ -851,6 +927,23 @@ TEST(AgentPresentation, PlainToolErrorsKeepTheirDiagnosticInTheSummary) {
   EXPECT_EQ(row.result, "PLAIN_DIAGNOSTIC");
   EXPECT_TRUE(row.summary_en.contains("PLAIN_DIAGNOSTIC"));
   EXPECT_TRUE(row.summary_ja.contains("PLAIN_DIAGNOSTIC"));
+}
+
+TEST(AgentPresentation, AnEvaluationFailureShowsNixsCause) {
+  // EvaluateNixResult carries its failure inside; Nix prints its trace first
+  // and the cause on its last error line.
+  const auto conversation = Snapshot(R"({"id":"s","messages":[
+    {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"evaluate_nix","input":"{\"card\":[\"chandra_fetch\"]}"}]},
+    {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"{\"reply\":\"EvaluateNixResult\",\"value\":{\"rev\":3,\"failure\":{\"kind\":\"nix_failed\",\"diagnostic\":\"error:\\n       … while fetching the input 'https://example.invalid/x'\\n\\n       error: unable to download 'https://example.invalid/x': HTTP error 404\"}}}"}]}]})");
+  const auto& row = *conversation.rows[0]->children[0];
+  EXPECT_EQ(row.state, Tsugumi::Agent::ChatRowState::failed);
+  for (const auto* summary : {&row.summary_ja, &row.summary_en}) {
+    EXPECT_TRUE(summary->contains("nix failed")) << *summary;
+    EXPECT_TRUE(summary->contains(
+        "error: unable to download 'https://example.invalid/x': HTTP error 404"))
+        << *summary;
+    EXPECT_FALSE(summary->contains("while fetching")) << *summary;
+  }
 }
 
 TEST(AgentPresentation, LongToolErrorsShowAShortReason) {

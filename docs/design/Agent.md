@@ -15,7 +15,7 @@ hostd starts `tsugumi-agentd` from its own folder (`TSUGUMI_AGENTD` names anothe
 
 Each conversation is one append-only JSONL file: `.tsugumi/sessions/<id>.jsonl` in its project (under `.tsugumi/agent.lock`), or `sessions/<id>.jsonl` in hostd's state folder for Home. The first line names the conversation, its project, role and owner. Every later line is one record: a change to the messages (only the messages after the unchanged prefix), the title, a turn, a tool receipt, a helper and its messages, a delegation reservation, the model binding, usage, a call ID counter, or a presentation event. Changes that belong together, such as a turn's start with its message and model binding, are one line holding an array of records, so a crash keeps all of them or none. Records are written and fsynced before the step that depends on them; events are written without waiting for the disk.
 
-Opening a conversation replays its lines. A last line without its newline is an append that did not finish and is cut off; any other unreadable line makes the conversation unavailable and is never skipped. A turn that was running when its writer stopped becomes interrupted. A tool call's receipt is written as `sent` before the host dispatches it and `completed` with its result after; a call whose receipt stays `sent` has an unknown outcome and is never dispatched again on its own (the model is asked to check `operation_get`). Replaced messages, such as those removed by compaction, stay readable in the archive that the replay rebuilds.
+Opening a conversation replays its lines. A last line without its newline is an append that did not finish and is cut off; any other unreadable line makes the conversation unavailable and is never skipped. A turn that was running when its writer stopped becomes interrupted. A tool call's receipt is written as `sent` before the host dispatches it and `completed` with its result after, a failure of any kind included: the failure is the call's result, the model sees its kind and cause, and the turn continues. Only a failure whose outcome is unknown leaves the receipt `sent`. A call whose receipt stays `sent` is never dispatched again on its own; when a later turn finds it without a result, its result states that no result was recorded and names its `op_id`. Replaced messages, such as those removed by compaction, stay readable in the archive that the replay rebuilds.
 
 ## Commands in the project environment
 
@@ -23,23 +23,46 @@ Helpers have separate scratch and command/output directories, including unscoped
 
 Use `project_copy` to transfer an explicit list of `{from,to}` files from an attached folder, another Card or the caller's private scratch into Card sources. The host moves bytes through the normal save; the model receives only paths, sizes and SHA-256 hashes. Attached sources must be folders the person attached, Card sources need read scope, and destinations need write scope (helpers' exact sets apply). Links and traversal are refused. Copy and shell saves stream file bytes through private durable staging files and the normal journal; file contents do not cross the RPC frame or require a whole-file buffer. Document JSON remains limited to 8 MiB and the source manifest to 10,000 entries. For larger data, keep the folder attached and let a Card read it with a named `grants.hostPaths` entry, after approval.
 
-`attached_folder_read` and Agent `project_file_read` return bounded pages: default 256 KiB, maximum 1 MiB, with total size and continuation offsets. A 200 MB attached file reads only the requested page. The UI can still fetch every page. Model-facing pages may be smaller to preserve valid JSON and correct continuation offsets within the tool-result budget. Use `project_copy` to move large files.
+`read` reads the first 1 MiB of a project file or an attached file (by its absolute path) and gives the model up to 16 KiB of its lines from `offset`, with the next offset when more follow; images come back as images, other binary files as their size. A 200 MB attached file reads only that first page; `project_shell` reaches the rest. Use the `project` family's `copy` to move large files.
 
-`project_shell` needs no decision: it runs only where the project
-environment isolates it (the shared VM; other environments do not offer it).
-The command runs in a staged project-shaped working directory. It can read
-the scoped Card files and edit writable Cards' sources. Attached folders
-appear at `attached/<SHA-256(folder path)[0:16]>/` and private `scratch/`
-persists for the conversation or helper. Root `tsugumi.json`, `layout.bin`
-and each Card's `_card.json`, `README.md`, `_inputs.fbs` and
-`_outputs.fbs` are read-only in the staging area. Use `project_edit` for
-small changes to those files.
+`project_shell` needs no decision: it runs only in the shared VM (other
+environments do not offer it). `tsugumi-vmd` runs the command with bash as
+the project's shell user, a second non-root user of the project that cannot
+open the core's RPC socket, broker capability, run history or run scratch,
+with the VM's environment for a project. It has no sandbox of its own, by
+design: the Agent is isolated inside the VM, which is the isolation boundary
+between the Agent and the Mac, and within the VM the per-project users, file
+permissions and the nix-daemon's rules protect the rest, so a second layer
+inside the VM is not needed
+([security](security.md#the-agents-permission-boundary)). It runs in a
+staged project-shaped working directory: a copy of the scoped Card files,
+with attached folders linked at `attached/<SHA-256(folder path)[0:16]>/` and
+private `scratch/`, which persists for the conversation or helper. The
+project's data, the files `trackedPaths` in `tsugumi.json` lists outside
+`definitions/`, `externals/` and `.tsugumi/`, appear at their own paths as
+read-only copies (APFS clones on the Mac) and are never saved back; `read`
+reads them from the project folder too. Writing,
+deleting and moving files is done with the command itself: when it exits 0,
+its changes are saved atomically. Changes to sources alone go through the
+source transfer; when a command also changes a structural file
+(`tsugumi.json`, a Card's `_card.json`, `README.md`, `_comments.json`,
+`_inputs.fbs`, `_outputs.fbs`) or creates a Card, every change is one
+project edit with each file's confirmed hash as its guard. A Card is deleted
+with the `project` family's `delete_cards`; `layout.bin` is edited as its
+JSON view with `edit`.
+
+Commands not on PATH are run through Nix, for example
+`nix shell nixpkgs#poppler_utils -c pdftotext file.pdf -`: the command uses
+the VM's nix-daemon and `/nix/store` (`NIX_REMOTE=daemon`) and resolves
+names and reaches the network as the VM does.
 
 A successful, uncancelled command produces one validated save. Revision and
-file hashes detect concurrent changes. The timeout defaults to 10 seconds
-and is capped at 30. Each returned stream holds up to 256 KiB, keeping both
-ends when truncated. The model receives both ends within a 60,000-byte JSON
-budget. Total sizes and `full_output_path` identify complete
+file hashes detect concurrent changes. A command has no time limit of its
+own: it ends when it exits, or when the person or the turn cancels it
+(its process group gets TERM, then KILL 250 ms later). A command that wants
+a limit runs under `timeout` (coreutils is on PATH). Each returned stream
+holds up to 256 KiB, keeping both ends when truncated. The model receives
+both ends within a 60,000-byte JSON budget. Total sizes and `full_output_path` identify complete
 `.stdout` and `.stderr` files under `.tsugumi/agent-files/`.
 
 See the [RPC contract](Protocol.md#projectshell) and
@@ -79,14 +102,29 @@ Besides Anthropic's Messages API, OpenAI's API and the ChatGPT plan are supporte
 The host-side `tsugumi-hostd` owns provider endpoints, revisioned settings and OAuth credentials. The clients keep settings screens, presentation snapshots and browser opening. hostd stores API keys in its owner-only store on every platform; clients save and remove them through it. Host RPC supplies settings get/update, secret-input provider set/status and sign-in begin/action/status; ordinary model selections contain no endpoint or credential. The app and the Web UI share one settings and ChatGPT account profile per host. Hostd validates OAuth, handles the callback and owns refresh and revocation. See [API keys and sign-in](security.md#7-the-models-api-keys-agent).
 
 - Supports the Anthropic Messages API and the OpenAI Responses API, responding by streaming. OpenAI can be used with an API key or with the user's ChatGPT plan (Sign in with ChatGPT, the procedure for open-source tools) ([Security](security.md#the-chatgpt-plan-sign-in-with-chatgpt)).
-- Each provider is a `ProviderId` (anthropic, openai, chatgpt, fixture); settings keep its name (`agent.provider`). Its endpoint is fixed, or the signed-in ChatGPT account's API resource; the local fixture is `http://127.0.0.1:<agent.fixturePort>` and serves one model, `fixture`. Every model is a setting the person sees: `agent.model*` for the chat, `agent.guideModel*` and `agent.summaryModel*` for the guide and the summaries. The reply token limit is one (32768, raised to the catalog's `largeOutputTokens` for xhigh and max effort), and the input budget is the model's context window from the catalog less that limit and a 5% margin.
+- Each provider is a `ProviderId` (anthropic, openai, chatgpt, fixture); settings keep its name (`agent.provider`). Its endpoint is fixed, or the signed-in ChatGPT account's API resource; the local fixture is `http://127.0.0.1:<agent.fixturePort>` and serves one model, `fixture`. Every model is a setting the person sees: `agent.model*` for the chat, `agent.guideModel*` and `agent.summaryModel*` for the guide and the summaries. The reply token limit is one (32768, raised to the catalog's `largeOutputTokens` for xhigh and max effort); each request lowers it to the room its input leaves in the model's context window from the catalog ([Context and compaction](#context-and-compaction)).
 - The chat's model menu chooses effort and Fast mode. hostd fetches and persists the model list from the provider; the effort levels and Fast mode offered for a model are only those confirmed in the provider's documentation (`modelOptions` in `hostd/agent/Shared/agent.json`). If nothing is chosen, these fields are not sent and the model's defaults apply.
 
 ## Tools and the RPC
 
-The Agent and outside agents (MCP) read the same tool catalog: the core tools by name, the rest through the `tools` families. A model reads a shaped view of each reply, while receipts and the clients keep the complete one (`hostd/agent/src/tool_views.cc`): `project_inspect` summarizes Cards, wires, files and the last run unless `detail` asks for the snapshot; a save reports what changed, its diagnostics and the changed Cards' ports; recorded values appear decoded from their FlatBuffers schema as JSON; a still-running `run` or `run_status` names the `run_status` call that waits again (up to 1800 s); and a failed run lists up to five failed Cards with their failures and log tails. When more Cards failed, `failed_cards_more` counts the rest. The `tools` family `runs`, action `latest`, lists the latest invocation of every Card in that run. Detailed file formats are on demand in `demo_read reference/project-files.md` (`hostd/agent/Shared/project-files.md`).
+The Agent and outside agents (MCP) read the same tool catalog, after pi's: a few general tools and the Tsugumi actions they cannot express. Always sent: `read` (a path: project file, attached file, `run:`, `run:<id>[/<card>[#<invocation>]][.log|.build]`, `artifact:<id>[/<member>]`, `demo:[<path>]`, `result:<call id>`), `edit` (`path`, `old_string`, `new_string`; the match is the guard), `project_shell` (`command`), `project_inspect` (`sections`), `run`, `run_status`, `add_note` (`card`, `text`), `delegate` and `tools`. Everything else is a `tools` family action: `project` (validate, card_id, connect, copy, delete_cards, layout, make_subgraph, reload, save: whole-document changes), `runs` (history, invocations, plan, cancel, latest, value), `sdk` (input_types, output_types, evaluate_nix, dependencies, lock_update), `views`, `versions`, `maintenance` and `templates`. Tool descriptions say only what a tool does and what its arguments accept. `read`, `edit` and `run` resolve to the host operations behind them (`Catalog::ResolveCall`); a model calls only what it is offered, while outside clients may still name those operations. `layout.bin` reads as its JSON view, one member per line with the notes' text, and `edit` matches that same text. `add_note` puts a note above the Card in the layout of the project holding it, under an id the host reserves.
+
+A model reads a shaped view of each reply, while receipts and the clients keep the complete one (`hostd/agent/src/tool_views.cc`): `project_inspect` returns the chosen sections as objects (by default the Cards, wires, files, settings, notes with the Card each is nearest to, diagnostics and the last run; `layout` and `definitions` on request), never a JSON document inside a string; `read` returns text by lines; a save reports what changed, its diagnostics and the changed Cards' ports; recorded values appear decoded from their FlatBuffers schema as JSON, a run record showing the first 4 KiB of a longer value with the `read` path (`run:<id>/<card>#<n>/<side>/<port>`) that gives the whole value, indented, by lines; a still-running `run` or `run_status` names the `run_status` call that waits again (up to 1800 s); and a failed run lists up to five failed Cards with their failures and log tails. When more Cards failed, `failed_cards_more` counts the rest. The `tools` family `runs`, action `latest`, lists the latest invocation of every Card in that run. Detailed file formats are on demand in `read demo:reference/project-files.md` (`hostd/agent/Shared/project-files.md`).
+
+The chat composers (Mac and Web) take slash commands; typing `/` lists them with one line each. `/compact [focus]` compacts the conversation, `/run [Card]` runs like the Run button or from that Card, and `/model [name]` lists the models or switches this conversation to one, as the model menu does.
 
 See the [RPC contract](Protocol.md) and [Agent permission boundary](security.md#the-agents-permission-boundary).
+
+## Context and compaction
+
+The runtime (`hostd/agent/src/runtime.cc`) follows opencode's and pi's compaction; every number in it names the constant it comes from.
+
+- **Count.** A request's size is the provider's count for the last reply (its input, cache reads and writes included, plus its output) and, for the messages after it, characters / 4. Without a valid count (a restart, another model, a changed system prompt or tool list) everything is estimated.
+- **When.** Before each model request, the conversation is compacted when that size reaches the context window less 15% of it or 16000 tokens, whichever is more (16000 only for windows of 32000 and more). The reply limit of every request is lowered to the room left, counting the estimated part 15% higher. With no known window, only the provider's refusal limits a request.
+- **What stays.** The newest messages within 15000 tokens stay as they are, starting where no tool call is open; when everything is within that, the person's latest message after the first starts them, or nothing stays. The rest becomes one summary message. Manual compaction is available whenever no turn runs; a conversation with no messages is refused with that fact.
+- **The summary.** The summary request is the request as it was sent plus the instruction from `hostd/agent/Shared/compaction-prompt.md` (an update when the conversation opens with a summary), so it reuses the provider's cache. When that does not fit, or the provider has just refused the conversation's size, the older messages go as one text transcript without tools, tool outputs cut to their first and last 1000 characters. A reply without the prompt's headings gets one reminder; a reply cut at its limit or calling a tool fails compaction, and errors pass through as they are.
+- **Refusal.** A provider's context refusal before any output compacts once and resends; a second refusal ends the turn with `context_full` and the provider's message.
+- **Records.** Replaced messages stay in the conversation's archive. Each tool result is sent at most 50 KiB (opencode's and pi's tool output limit), the same in every request; the whole result stays readable with `read result:<call id>`. Manual compaction (`Action.Compact`, the composer's `/compact`) carries the person's focus text (`ConversationActionRequest.focus`), which the summary instruction ends with as "Additional focus:" (pi's custom instructions).
 
 ## Web search
 
@@ -108,7 +146,7 @@ See the [RPC contract](Protocol.md) and [Agent permission boundary](security.md#
 
 Independent Drafts can be implemented by helper Agents.
 
-In either UI’s Agent settings, choose whether to allow unscoped helpers. Unscoped helpers are off by default so each helper’s work has a boundary a person can follow. The parent supplies separate `read_cards`, `write_cards` and `run_cards` arrays of exact permanent Card paths (`outer/step` includes only that Card). Inspection, files, saves, runs, records and logs enforce those boundaries in hostd; a container does not grant its children. Cards wired upstream of an assigned Card, transitively and through nested projects' boundaries, are readable as well, never writable or runnable, so a helper can follow what goes into its Cards; downstream Cards stay out unless assigned. A helper’s new `card_id` reservation grants it all three access kinds. Helpers may add their own reserved Cards and edit wires whose endpoints are in their read/write sets and which touch a writable Card. Small changes use `project_edit`, with keyed selectors and old/new values or exact text replacement, against the current document. The host preserves untouched document bytes. The canvas derives positions for Cards without saved coordinates. `project_connect` and the `canvas` family's `make_subgraph`, `layout` and `delete_cards` apply graph operations directly (`delete_cards` is the canvas's own selection delete, checked against the caller's `base_rev`); `project_copy` moves files without reading their bytes into the model. Whole-document `project_save` is for creating a project and for a large restructuring; a stale revision is refused with a request to read again, keeping the proposed input. The parent handles project-wide settings, layout edits, container-link changes and tools that cannot identify a Card. A helper may implement a Draft and rebind its wires in one save when all incident endpoints are assigned; otherwise the parent finishes that transaction.
+In either UI’s Agent settings, choose whether to allow unscoped helpers. Unscoped helpers are off by default so each helper’s work has a boundary a person can follow. The parent supplies separate `read_cards`, `write_cards` and `run_cards` arrays of exact permanent Card paths (`outer/step` includes only that Card). Inspection, files, saves, runs, records and logs enforce those boundaries in hostd; a container does not grant its children. Cards wired upstream of an assigned Card, transitively and through nested projects' boundaries, are readable as well, never writable or runnable, so a helper can follow what goes into its Cards; downstream Cards stay out unless assigned. A helper’s new `card_id` reservation grants it all three access kinds. Helpers may add their own reserved Cards and edit wires whose endpoints are in their read/write sets and which touch a writable Card. Small changes use `edit`, an exact text replacement against the current document; larger ones a `project_shell` command, saved as one edit. The host preserves untouched document bytes. The canvas derives positions for Cards without saved coordinates. The `project` family's `connect`, `make_subgraph`, `layout` and `delete_cards` apply graph operations directly (`delete_cards` is the canvas's own selection delete, checked against the caller's `base_rev`); its `copy` moves files without reading their bytes into the model. The parent handles project-wide settings, layout edits, container-link changes and tools that cannot identify a Card. A helper may implement a Draft and rebind its wires in one save when all incident endpoints are assigned; otherwise the parent finishes that transaction.
 
 Helper usage adds to the conversation’s usage. A shortened delegate result says so and identifies its full trace in the conversation’s existing helper records.
 
@@ -126,7 +164,7 @@ presentation baseline receives a reset with the complete row set.
 
 Conversation reads and event observation never start a turn. The Agent service persists the operation in flight; interrupted conversations expose that operation and wait for an explicit **Resume** request or a new message. Tool receipt reconciliation remains the boundary against replaying an interrupted operation.
 
-A Skill with front matter `scope: [read]`, `scope: [read, run]` or another inline list of `read`, `write`, `run` starts directly as a scoped helper. Choose it from a Card's **Run Skill** menu, or use `$name` in chat with selected Card references. One access prompt shows the Skill source and exact Card sets before the helper starts. No main Agent delegation is involved and this approval grants no project access. `always: true` cannot be combined with `scope`: automatic application has no selected Cards and cannot enforce a helper boundary. The Skill catalog reports this as an invalid declaration with its reason. A missing or invalid declaration cannot start a scoped helper; runtime instructions cannot add access. Run cancellation is limited to this helper's own runs, whose entire execution plan was checked against its run set.
+A Skill with front matter `scope: [read]`, `scope: [read, run]` or another inline list of `read`, `write`, `run` starts directly as a scoped helper. Choose it from a Card's **Run Skill** menu, or use `$name` in chat with selected Card references. One access prompt shows the Skill source and exact Card sets before the helper starts. No main Agent delegation is involved and this approval grants no project access. The Skill catalog reports an invalid declaration with its reason. A missing or invalid declaration cannot start a scoped helper; runtime instructions cannot add access. Run cancellation is limited to this helper's own runs, whose entire execution plan was checked against its run set.
 
 The bundled `$review` reads permissions alongside their apparent uses, sources of nondeterminism, resident-worker state and the build/run boundary. `$rerun-compare` reads and reruns selected Cards under the same conditions, comparing output content by schema, digest or complete inline bytes; incomplete retained data remains unknown. They contain natural-language instructions, with Japanese and English text, rather than language-specific analysers. Findings cite `card:outer/step?file=src%2Fmain.py&lines=12-18`, which opens those source lines, and state whether they were only read or run and observed. Keep individual findings with **Keep finding as comment**; those comments carry `finding: true` and are excluded from generation requests. Nothing rechecks, resolves or deletes them automatically. Each helper's trace remains expandable in the conversation after reconnecting.
 
@@ -148,12 +186,17 @@ The clients draw anchors, position and animate the bird, open panels and perform
 
 [Start a guided tour](../Usage.md#working-with-the-agent).
 
-## Automatic Skills and project trust
+## Skills, references and project trust
 
-The built-in `helpers` Skill applies without `$helpers`. It says to delegate only
-when the person asks, how to scope independent work and what a sub-agent returns.
-A same-name override inherits automatic application. Other Skills can declare
-`always: true` in their front matter to apply without being named.
+A Skill reaches the model only when the person names it with `$name`; no Skill
+is applied automatically. The Agent reads the host's own references on demand
+with `read demo:reference/<name>.md`: `project-files` (Card and project file
+fields, Drafts, comments, runs), `card-settings` (Checkpoint, host paths,
+devices, secrets, limits, Card in Card), `cards` (implementing a Draft and a
+Python Card with the current tools), `start` (starting from a demo or
+template) and `helpers` (delegation, also the built-in `$helpers` Skill). The system prompt
+lists them in one line each; a helper's instruction says that its final reply
+is all its parent reads.
 
 The first opening on a machine asks “Do you trust this project?” once. The host
 remembers the canonical path and the project folder’s device and inode, shared
@@ -161,7 +204,7 @@ by Mac and Web. Replacing the folder at that path asks again; ordinary saves,
 including atomic replacement of `tsugumi.json`, keep the answer. The project’s
 General settings can change it. Projects created here and copies of
 bundled demos are trusted automatically. An untrusted project still opens for
-reading; its Skills cannot override built-ins or apply automatically, while a
+reading; its Skills cannot override built-ins, while a
 Skill explicitly selected by `$name` remains available with normal Read access.
 Trust concerns Skill instructions; it grants no Card read, write or run access.
 

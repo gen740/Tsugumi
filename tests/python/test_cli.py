@@ -637,6 +637,45 @@ def test_the_command_in_the_mac_app_starts_the_apps_own_host(tmp_path, channel, 
     assert r.returncode == 1 and "update or remove the app" in r.stderr
 
 
+@needs_cli
+@pytest.mark.skipif(sys.platform != "darwin", reason="the Mac app's launch agent")
+def test_the_command_in_the_mac_app_starts_the_apps_launch_agent(tmp_path):
+    """With the app's own state folder, launchd starts the app's hostd from
+    its launch agent (TsugumiHostAgent in Info.plist): the command spawns no
+    hostd, so it is the parent of none. A label launchd does not know (the app
+    never registered it, or it is off under Login Items) says where to allow it.
+    An isolated state folder (TSUGUMI_HOST_STATE) is a host the command starts."""
+    contents = tmp_path.resolve() / "Some Name.app/Contents"
+    for sub in ("Helpers", "MacOS", "Resources/web"):
+        (contents / sub).mkdir(parents=True)
+    (contents / "Resources/web/index.html").write_text("")
+    label = f"app.tsugumi.test-{os.getpid()}.hostd"
+    (contents / "Info.plist").write_text(textwrap.dedent(f"""\
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+          <key>CFBundleName</key><string>Tsugumi Test</string>
+          <key>CFBundleIdentifier</key><string>app.tsugumi.test</string>
+          <key>TsugumiChannel</key><string>dev</string>
+          <key>TsugumiHostAgent</key><string>{label}</string>
+        </dict></plist>
+        """))
+    command = contents / "Helpers/tsugumi"
+    shutil.copy2(CLI, command)
+    executable(contents / "MacOS/tsugumi-hostd", f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path / "args"}"\n')
+    env = isolated_environment(tmp_path)
+    for key in ("TSUGUMI_HOST_STATE", "TSUGUMI_SUPPORT_DIR", "TSUGUMI_HOSTD", "TSUGUMI_WEB_ROOT"):
+        env.pop(key, None)
+    r = subprocess.run([str(command), "web", "--no-browser"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0 and label in r.stderr and "Login Items" in r.stderr
+    assert not (tmp_path / "args").exists()
+    env["TSUGUMI_HOST_STATE"] = str(tmp_path / "isolated")
+    r = subprocess.run([str(command), "web", "--no-browser"], capture_output=True, text=True, env=env)
+    assert r.returncode != 0 and "did not start" in r.stderr
+    args = (tmp_path / "args").read_text().splitlines()
+    assert args[args.index("--state-dir") + 1] == str(tmp_path / "isolated")
+
+
 @needs_server
 def test_a_copy_of_a_read_only_demo_can_be_edited(tmp_path):
     from contextlib import closing
@@ -765,7 +804,12 @@ def test_the_usual_port_taken_means_another_port(tmp_path):
             stop_resident_services(tmp_path)
 
 @needs_cli
-def test_lock_update_pins_a_local_archive_through_the_agent_tool(tmp_path):
+def test_lock_update_pins_immutable_tarballs_and_refuses_moving_ones(tmp_path):
+    """A tarball locks through its server's immutable link (the lockable HTTP
+    tarball protocol); a tarball URL Nix reports no revision or immutable URL
+    for is refused for its name while the other names lock."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from harness.daemon import Daemon
     from harness.definition_evaluation import EMPTY_OUTPUTS
     from test_claude_code_plugin import UserAgent
@@ -778,10 +822,31 @@ def test_lock_update_pins_a_local_archive_through_the_agent_tool(tmp_path):
     archive = tmp_path / "library.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(contents, arcname="library")
-    url = "tarball+" + archive.resolve().as_uri()
+    body = archive.read_bytes()
+
+    class Archives(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path not in ("/channel.tar.gz", "/pinned/channel.tar.gz", "/moving.tar.gz"):
+                self.send_error(404)
+                return
+            self.send_response(200)
+            if self.path == "/channel.tar.gz":
+                self.send_header("Link", f'<{base}/pinned/channel.tar.gz>; rel="immutable"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Archives)
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    channel = f"{base}/channel.tar.gz"
+    moving = f"{base}/moving.tar.gz"
     write_project(project, {
         "name": "locked fixture",
-        "nixPath": [{"name": "lib", "url": url}],
+        "nixPath": [{"name": "channel", "url": channel}, {"name": "moving", "url": moving}],
         "canvas": {"cards": [{"id": "work"}], "connections": []},
     })
     definition = project / "definitions/work"
@@ -792,17 +857,12 @@ def test_lock_update_pins_a_local_archive_through_the_agent_tool(tmp_path):
     env = isolated_environment(tmp_path, TSUGUMI_NIX_DIR=str(NIX.resolve()))
 
     def update(*args):
-        return subprocess.run([str(CLI.resolve()), "lock", "update", *args, "--project", str(project)],
-                              env=env, capture_output=True, text=True, timeout=30)
-
-    def approved_update(*args):
         for _ in range(4):
-            updated = update(*args)
-            if updated.returncode == 0:
-                return
-            assert updated.stdout, updated.stderr
+            updated = subprocess.run([str(CLI.resolve()), "lock", "update", *args, "--project", str(project)],
+                                     env=env, capture_output=True, text=True, timeout=30)
+            if updated.returncode == 0 or '"decision_required"' not in updated.stdout:
+                return updated
             request = json.loads(updated.stdout)
-            assert request["code"] == "decision_required", updated.stdout + updated.stderr
             user = UserAgent(tmp_path)
             try:
                 user.call("DecisionResolveRequest", request_id=request["request_id"], allow=True)
@@ -810,22 +870,36 @@ def test_lock_update_pins_a_local_archive_through_the_agent_tool(tmp_path):
                 user.close()
         pytest.fail(updated.stdout + updated.stderr)
 
+    lock = project / "tsugumi.lock"
+    refusal = f"Nix reports no revision or immutable URL for {moving}"
     try:
-        approved_update("lib")
-        lock = project / "tsugumi.lock"
+        updated = update()
+        assert updated.returncode != 0
+        output = updated.stdout + updated.stderr
+        assert refusal in output, output
+        assert 'nixPath "moving"' in output or 'nixPath \\"moving\\"' in output, output
         entry, = json.loads(lock.read_text())["entries"]
-        assert entry["name"] == "lib"
-        assert entry["url"] == url
+        assert entry["name"] == "channel"
+        assert entry["url"] == channel
+        assert entry["immutableUrl"] == f"{base}/pinned/channel.tar.gz"
         assert entry["narHash"].startswith("sha256-")
         assert "rev" not in entry
-        instant = lock.stat().st_mtime_ns
-        approved_update()
-        assert lock.stat().st_mtime_ns == instant
+        updated = update("moving")
+        assert updated.returncode != 0
+        assert refusal in updated.stdout + updated.stderr, updated.stdout + updated.stderr
+        assert json.loads(lock.read_text())["entries"] == [entry]
     finally:
         stop_resident_services(tmp_path)
 
-    with Daemon(project) as daemon:
-        result = daemon.connect().call("EvaluateNixRequest", card=path("work"),
-                                       expression="import <lib>")
-        assert result.failure is None, result.failure and text(result.failure.diagnostic)
-        assert json.loads(text(result.json)) == "from the fixture archive"
+    # Only the locked name stays declared; evaluation resolves its pin.
+    edit = json.loads((project / "tsugumi.json").read_text())
+    edit["nixPath"] = [{"name": "channel", "url": channel}]
+    (project / "tsugumi.json").write_text(json.dumps(edit, indent=2) + "\n")
+    try:
+        with Daemon(project) as daemon:
+            result = daemon.connect().call("EvaluateNixRequest", card=path("work"),
+                                           expression="import <channel>")
+            assert result.failure is None, result.failure and text(result.failure.diagnostic)
+            assert json.loads(text(result.json)) == "from the fixture archive"
+    finally:
+        server.shutdown()

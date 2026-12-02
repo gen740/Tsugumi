@@ -187,7 +187,7 @@ def test_build_roots_across_reopen_store_cleanup_and_copies(tmp_path):
         rid, st = run_and_wait(p.client(), "start")
         assert st.state == RunState.succeeded, log(p.client(), rid, "one", 3)
         roots = p.exec(f"ls /nix/var/nix/gcroots/tsugumi/projects/{p.id}")
-        assert "--" in roots and "tsugumi-card.json" in roots, roots
+        assert "--" in roots and "tsugumi-card-plan.json" in roots, roots
         # The folder of roots is vmd's: no project can create one for another.
         assert p.exec("stat -c %a /nix/var/nix/gcroots/tsugumi/projects").strip().splitlines()[-1] == "755"
         assert "denied" in p.exec("mkdir /nix/var/nix/gcroots/tsugumi/projects/someone-else 2>&1")
@@ -202,14 +202,17 @@ def test_build_roots_across_reopen_store_cleanup_and_copies(tmp_path):
         rid, st = run_and_wait(p.client(), "start")
         assert build_outcome(p.client(), rid, "one")[Phase.build] == 3
         # A copy (another id) roots what it uses itself; the original's data
-        # goes and the cleanup runs: the copy still builds nothing.
+        # goes and the cleanup runs: the copy still builds nothing. Like the
+        # app's duplicate, the copy leaves out .tsugumi (the project identity)
+        # and .git.
         p.stop()
         import shutil
-        shutil.copytree(root, tmp_path / "P2", symlinks=True)
+        shutil.copytree(root, tmp_path / "P2", symlinks=True,
+                        ignore=shutil.ignore_patterns(".tsugumi", ".git"))
         copy = VMEnv(tmp_path / "P2").start()
         rid, st = run_and_wait(copy.client(), "start")
         assert build_outcome(copy.client(), rid, "one")[Phase.build] == 3
-        assert "tsugumi-card.json" in copy.exec(f"ls /nix/var/nix/gcroots/tsugumi/projects/{copy.id}")
+        assert "tsugumi-card-plan.json" in copy.exec(f"ls /nix/var/nix/gcroots/tsugumi/projects/{copy.id}")
         copy.stop()
         SharedVM.get().command(f"delete {root}")
         assert SharedVM.get().command("vm gc")[-1].startswith("ok ")
@@ -315,7 +318,8 @@ def test_host_launches_guest_core_with_its_trace_grant(tmp_path, rpc_trace):
         env = VMEnv(root, vm=vm).start()
         with env.client() as core:
             if not rpc_trace:
-                capability = (env.control / "execution-broker-capability").read_text()
+                # Beside the shared control folder, on the Mac only.
+                capability = (env.control.parent / "execution-broker-capability").read_text()
                 for mode in (None, Mode.Capture):
                     request = CoreTraceRequestT()
                     request.capability = capability
@@ -340,3 +344,27 @@ def test_host_launches_guest_core_with_its_trace_grant(tmp_path, rpc_trace):
                 assert any(e.messageType == b"ProjectActivityRequest" for e in delta.entries)
     finally:
         vm.quit()
+
+
+def test_project_shell_runs_as_the_projects_shell_user_with_nix(tmp_path):
+    """The Agent's commands run as a second user of the project: they use Nix
+    through the daemon, and by the VM's permissions cannot open the core's
+    RPC socket folder, run history, run scratch or broker capability."""
+    root = tmp_path / "shell"
+    write_project(root)
+    env = VMEnv(root).start()
+    try:
+        core_uid = env.exec("id -u").strip().splitlines()[-1]
+        script = ("id -u; test \"$NIX_REMOTE\" = daemon && echo daemon; "
+                  "for p in /run/tsugumi/rpc /run/tsugumi/history /scratch; do ls \"$p\" >/dev/null 2>&1 || echo \"closed $p\"; done; "
+                  "test -r /run/tsugumi/broker-capability || echo 'closed capability'; "
+                  "nix --extra-experimental-features nix-command store info >/dev/null && echo nix")
+        with env.client() as core:
+            result = core.call("ProjectShellRequest", opId=new_id(), command=script)
+        lines = bytes(result.stdoutBytes).decode().splitlines()
+        assert result.exitCode == 0, bytes(result.stderrBytes)
+        assert lines[0] != core_uid
+        assert lines[1:] == ["daemon", "closed /run/tsugumi/rpc", "closed /run/tsugumi/history", "closed /scratch",
+                             "closed capability", "nix"]
+    finally:
+        env.stop()

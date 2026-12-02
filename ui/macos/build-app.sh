@@ -28,10 +28,14 @@ esac
 if [ "$channel" = release ]; then
   bundle_id=app.tsugumi.Tsugumi
   name=Tsugumi
+  support_folder=Tsugumi
 else
   bundle_id=app.tsugumi.Tsugumi.dev
   name="Tsugumi Dev"
+  support_folder=Tsugumi-dev
 fi
+# The launch agent that runs the app's hostd (tools/host-agent-plist.sh).
+host_agent="$bundle_id.hostd"
 dist="$repo/dist"
 # The version (VERSION, see RELEASING.md) and a build number that only grows.
 version="$(cat "$repo/VERSION")"
@@ -94,6 +98,11 @@ cp "$vm_bin/tsugumi-vmhost" "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-
 # It reaches this app's host (cli/src/launch.cc). Not in MacOS: there it would
 # be the app's own Tsugumi on a case-insensitive volume.
 cp "$repo/build-host/cli/tsugumi" "$app/Contents/Helpers/tsugumi"
+# launchd, not the app, starts hostd: the app is one of its clients and must
+# not be the responsible process of hostd and the VM (VMStoreHealth.md).
+mkdir -p "$app/Contents/Library/LaunchAgents"
+"$repo/ui/macos/tools/host-agent-plist.sh" "$bundle_id" "$support_folder" "$name" \
+  > "$app/Contents/Library/LaunchAgents/$host_agent.plist"
 cp "$repo/build-host/generated/bfbs/"{agent,host}.bfbs "$app/Contents/Resources/"
 
 # Nothing may look for files where this machine built them (that only works here).
@@ -152,6 +161,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>$name</string>
   <key>CFBundleIdentifier</key><string>$bundle_id</string>
   <key>TsugumiChannel</key><string>$channel</string>
+  <key>TsugumiHostAgent</key><string>$host_agent</string>
   <key>CFBundleExecutable</key><string>Tsugumi</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

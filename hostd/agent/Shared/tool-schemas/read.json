@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Relative file, /attached/path, run:[<id>[/<card>[#<n>]][.log|.build]], artifact:<id>[/<member>], demo:[<path>], or result:<call_id>."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "1-based start line."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Max lines."
+    }
+  },
+  "required": ["path"],
+  "additionalProperties": false
+}

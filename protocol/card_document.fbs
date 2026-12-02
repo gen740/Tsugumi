@@ -72,6 +72,8 @@ table Grants {
   gui:bool = null;
   /// Optional.
   hostPaths:[HostFolder];
+  /// Optional. Names of devices the project declares.
+  devices:[string];
 }
 
 /// What a checkpoint tells the person when a run reaches it.

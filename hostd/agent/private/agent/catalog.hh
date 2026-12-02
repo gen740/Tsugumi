@@ -43,6 +43,8 @@ class Catalog {
                   ModelRole role) const -> std::string;
   auto ResolveCall(const ToolCall& call, ModelRole role) const -> ToolCall;
   auto Allows(std::string_view name, ModelRole role) const -> bool;
+  // Whether a model in this role is offered the tool by name.
+  auto Offered(std::string_view name, ModelRole role) const -> bool;
   auto Request(std::string_view name, std::string_view arguments,
                uint64_t id) const -> std::string;
   auto Reply(std::string_view bytes) const -> std::string;

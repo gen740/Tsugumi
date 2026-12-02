@@ -31,6 +31,7 @@
 #include "tsugumi/protocol/trace_codec.hh"
 #include "tsugumi/runtime_support/cache_usage.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/devices.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json_object.hh"
@@ -405,6 +406,106 @@ auto Service::host_path_binds(const Node& node) const
                    hint);
     result.push_back(
         {source.string(), "/host/" + grant.name, grant.write, grant.name});
+  }
+  return result;
+}
+
+auto Service::device_binds(const Node& node) const
+    -> std::vector<WorkerSpawn::Device> {
+  const auto& grants = node.settings.grants.devices;
+  if (grants.empty()) return {};
+  if (packed_builds_)
+    throw Failed(FailureKind::unsupported,
+                 "Device grants are unavailable in a packed app");
+  if (!opts_.gcroots_dir.empty())
+    throw Failed(FailureKind::unsupported,
+                 "Device grants are unavailable in the shared Linux VM");
+  std::map<std::string, Tsugumi::State::HostDeviceBindingT, std::less<>>
+      bindings;
+  if (!opts_.control_dir.empty())
+    if (const auto bytes =
+            fs::read_file(opts_.control_dir / "host-device-bindings.bin"))
+      if (auto file = flat::decode<Tsugumi::State::HostDeviceBindings>(*bytes))
+        for (auto& binding : file->bindings)
+          bindings.emplace(binding->key, std::move(*binding));
+  const auto kind_name = [](DeviceKind kind) {
+    return kind == DeviceKind::usb ? "USB" : "serial";
+  };
+  std::vector<WorkerSpawn::Device> result;
+  for (const auto& grant : grants) {
+    const auto hint = std::vector<std::pair<std::string, std::string>>{
+        {"device_name", grant.name},
+        {"device_scope", node.project_dir},
+        {"card", path_key(node.path)}};
+    const auto entry = bindings.find(node.project_dir + grant.name);
+    if (entry == bindings.end())
+      throw Failed(FailureKind::not_found,
+                   "Device '" + grant.name + "' is unbound on this host", hint);
+    const auto bound = entry->second.kind == Tsugumi::Document::DeviceKind::usb
+                           ? DeviceKind::usb
+                           : DeviceKind::serial;
+    if (bound != grant.kind)
+      throw Failed(FailureKind::not_found,
+                   "Device '" + grant.name + "' is bound to a " +
+                       kind_name(bound) + " device; the project declares " +
+                       kind_name(grant.kind),
+                   hint);
+    const auto& device = entry->second.device;
+    WorkerSpawn::Device bind;
+    bind.name = grant.name;
+    if (grant.kind == DeviceKind::serial) {
+      std::error_code ec;
+      const auto node_path = stdfs::path(device).is_absolute()
+                                 ? stdfs::canonical(device, ec)
+                                 : stdfs::path();
+      struct stat info{};
+      if (node_path.empty() || ec || ::stat(node_path.c_str(), &info) != 0)
+        throw Failed(FailureKind::not_found,
+                     "Device '" + grant.name + "' (" + device +
+                         ") is not present",
+                     hint);
+      if (!S_ISCHR(info.st_mode))
+        throw Failed(FailureKind::not_found,
+                     "Device '" + grant.name + "' (" + device +
+                         ") is not a character device",
+                     hint);
+      bind.source = node_path.string();
+      bind.target = "/dev/tsugumi/" + grant.name;
+    } else {
+#ifdef __APPLE__
+      throw Failed(FailureKind::unsupported,
+                   "USB device grants are unavailable on native macOS", hint);
+#else
+      const auto selector = devices::parse_usb_selector(device);
+      if (!selector)
+        throw Failed(FailureKind::not_found,
+                     "Device '" + grant.name + "' is bound to '" + device +
+                         "', which is not a USB device id",
+                     hint);
+      const auto matches = devices::usb_matches(*selector);
+      if (matches.empty())
+        throw Failed(FailureKind::not_found,
+                     "Device '" + grant.name + "': no connected USB device "
+                     "matches " + device,
+                     hint);
+      if (matches.size() > 1)
+        throw Failed(FailureKind::value_conflict,
+                     "Device '" + grant.name + "': " +
+                         std::to_string(matches.size()) +
+                         " connected USB devices match " + device,
+                     hint);
+      const auto& usb = matches.front();
+      bind.source = bind.target = usb.node();
+      bind.sysfs = usb.syspath.string();
+      bind.sysfs_link = "/sys/bus/usb/devices/" + usb.name;
+#endif
+    }
+    if (::access(bind.source.c_str(), R_OK | W_OK) != 0)
+      throw Failed(FailureKind::permission_denied,
+                   "Device '" + grant.name + "' (" + bind.source +
+                       ") is not readable and writable by this user",
+                   hint);
+    result.push_back(std::move(bind));
   }
   return result;
 }
@@ -1055,7 +1156,7 @@ flatbuffers::Offset<R::ProjectSnapshot> Service::snapshot(
 #endif
     const auto sandbox = R::CreateSandboxCapabilities(
         b, filesystem, isolation, isolation, isolation, network, target.gui,
-        host_paths);
+        host_paths, !remote && target.devices_unavailable.empty());
     services.push_back(R::CreateExecutionService(
         b, b.CreateString(target.id), b.CreateString(target.native_system),
         b.CreateVectorOfStrings(target.systems),
@@ -2372,7 +2473,8 @@ void Service::nix_path_lock_source(RequestIn& req) {
   FBB b;
   const auto source = R::CreateNixPathLockedSource(
       b, locked.rev.empty() ? 0 : b.CreateString(locked.rev),
-      b.CreateString(locked.nar_hash));
+      b.CreateString(locked.nar_hash),
+      locked.immutable_url.empty() ? 0 : b.CreateString(locked.immutable_url));
   reply(req, wire::reply(b, req.request_id,
                          R::ReplyPayload::NixPathLockedSource, source.Union()));
 }

@@ -161,7 +161,7 @@ public actor CoreHostClient {
     for handler in hostObservers.values { handler(event) }
   }
 
-  private var stateDirectory: URL {
+  private nonisolated var stateDirectory: URL {
     if let path = ProcessInfo.processInfo.environment["TSUGUMI_HOST_STATE"] { return URL(fileURLWithPath: path) }
     if let supportOverride { return supportOverride.appendingPathComponent("host-core") }
     let folder = Bundle.main.object(forInfoDictionaryKey: "TsugumiChannel") as? String == "release" ? "Tsugumi" : "Tsugumi-dev"
@@ -210,20 +210,27 @@ public actor CoreHostClient {
     HostProcessLifetime.shared.end()
   }
 
-  /// An update: the host ends under every client before the app is replaced.
+  /// The app's launch agent that runs this client's host, or nil for a host
+  /// of another state folder, which this client spawns itself (HostAgent).
+  public nonisolated var hostAgent: HostAgent? { HostAgent.of(bundle: .main, state: stateDirectory) }
+
+  /// An update: the host ends under every client before the app is replaced,
+  /// and the app's launch agent is unregistered; the new app registers its own.
   public func stopResident() async {
     HostProcessLifetime.shared.end()
     let state = stateDirectory
-    guard let value = Self.liveHost(state) else { return }
-    let pid = Int32(value.pid)
-    await withCheckedContinuation { continuation in
-      let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
-      exit.setEventHandler { exit.cancel() }
-      exit.setCancelHandler { continuation.resume() }
-      exit.activate()
-      if kill(pid, 0) == 0 { HostProcessLifetime.shared.requestStop(pid) }
-      else { exit.cancel() }
+    if let value = Self.liveHost(state) {
+      let pid = Int32(value.pid)
+      await withCheckedContinuation { continuation in
+        let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global())
+        exit.setEventHandler { exit.cancel() }
+        exit.setCancelHandler { continuation.resume() }
+        exit.activate()
+        if kill(pid, 0) == 0 { HostProcessLifetime.shared.requestStop(pid) }
+        else { exit.cancel() }
+      }
     }
+    hostAgent?.withdraw()
   }
 
   /// host.ready in the state folder, only while the process that wrote it
@@ -289,6 +296,46 @@ public actor CoreHostClient {
     let state = stateDirectory
     if let existing = Self.liveHost(state) { return existing }
     if existingOnly { throw Self.hostUnreachable }
+    if let agent = hostAgent { return try await Self.startAgent(agent, state: state) }
+    return try await spawn(state)
+  }
+
+  /// The app's own host: launchd runs it from the app's launch agent. A host
+  /// that starts or stops (any client's) holds host.starting; once it is free,
+  /// the folder has a ready host, a holder without readiness, or nobody, and
+  /// only then is the agent started. Its process either publishes host.ready
+  /// or ends (another host won the folder, or it failed: host.log says why).
+  static func startAgent(_ agent: HostAgent, state: URL) async throws -> Tsugumi_Host_HostReadyT {
+    try agent.prepare()
+    var attempts = 0
+    while true {
+      guard !HostProcessLifetime.shared.isEnding else { throw CancellationError() }
+      switch HostStartingLock.quiet(state) {
+      case nil:
+        try await Task.sleep(for: .milliseconds(100))
+        continue
+      case .ready(let ready)?: return ready
+      case .locked(let locked)?: throw CoreHostFailure.hostStateLocked(locked)
+      case .empty?: break
+      }
+      guard attempts < 3 else {
+        throw CoreHostFailure(code: .unavailable, message: "The host service exited during startup; see \(state.appendingPathComponent("host.log").path)")
+      }
+      attempts += 1
+      let pid = try agent.start()
+      HostProcessLifetime.shared.launched(pid)
+      defer { HostProcessLifetime.shared.becameReady(pid) }
+      while kill(pid, 0) == 0 || errno == EPERM {
+        if let ready = liveHost(state) { return ready }
+        guard !HostProcessLifetime.shared.isEnding else { throw CancellationError() }
+        try await Task.sleep(for: .milliseconds(100))
+      }
+    }
+  }
+
+  /// A host of another state folder (TSUGUMI_HOST_STATE, TSUGUMI_SUPPORT_DIR,
+  /// `swift run`, tests): this client starts it with `--ensure`.
+  private func spawn(_ state: URL) async throws -> Tsugumi_Host_HostReadyT {
     let socketRoot = ProcessInfo.processInfo.environment["TSUGUMI_SOCKET_DIR"] ?? "/private/tmp"
     let directory = URL(fileURLWithPath: socketRoot, isDirectory: true).appendingPathComponent("tsugumi-host-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

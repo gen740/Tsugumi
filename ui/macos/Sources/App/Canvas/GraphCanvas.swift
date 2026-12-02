@@ -1678,27 +1678,29 @@ struct BoundaryBarView: View {
   var body: some View {
     ZStack(alignment: .topLeading) {
       RoundedRectangle(cornerRadius: 8 * zoom).fill(Color.accentColor.opacity(0.08))
-      RoundedRectangle(cornerRadius: 8 * zoom).strokeBorder(Color.accentColor.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+      RoundedRectangle(cornerRadius: 8 * zoom).strokeBorder(Color.accentColor.opacity(0.5), style: StrokeStyle(lineWidth: zoom, dash: [4 * zoom, 3 * zoom]))
       Label(title, systemImage: input ? "arrow.down.to.line" : "arrow.down.to.line.compact")
-        .font(.system(size: max(6, 9.5 * zoom), weight: .semibold)).foregroundStyle(Color.accentColor)
+        .font(.system(size: 9.5 * zoom, weight: .semibold)).foregroundStyle(Color.accentColor)
         .padding(.leading, 8 * zoom).padding(.top, 3 * zoom)
       ForEach(Array(ports.enumerated()), id: \.offset) { _, p in
         let x = (p.point.x - rect.minX) * zoom
         VStack(spacing: 0) {
-          Text(p.name).font(.system(size: max(6, 10 * zoom), weight: .medium)).lineLimit(1)
-          if let t = p.type { Text(t).font(.system(size: max(5, 8 * zoom), design: .monospaced)).foregroundStyle(.secondary).lineLimit(1) }
+          Text(p.name).font(.system(size: 10 * zoom, weight: .medium)).lineLimit(1)
+          if let t = p.type { Text(t).font(.system(size: 8 * zoom, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1) }
         }
+        // Too small to read, the names are left out (they stay on hover).
+        .opacity(10 * zoom >= CardGeometry.minText ? 1 : 0)
         .frame(width: 104 * zoom)
         .position(x: x, y: rect.height * zoom / 2 + 5 * zoom)
         .help(p.inner.map { String(localized: "内部の接続先: \(cardTitle($0.0)).\($0.1)") }
               ?? String(localized: "内部の接続先が未設定です"))
         Group {
           if input { Circle().fill(Color.accentColor) } else {
-            RoundedRectangle(cornerRadius: 1.5).fill(Color(nsColor: .controlBackgroundColor))
-              .overlay(RoundedRectangle(cornerRadius: 1.5).strokeBorder(Color.secondary, lineWidth: 1.4))
+            RoundedRectangle(cornerRadius: 1.5 * zoom).fill(Color(nsColor: .controlBackgroundColor))
+              .overlay(RoundedRectangle(cornerRadius: 1.5 * zoom).strokeBorder(Color.secondary, lineWidth: 1.4 * zoom))
           }
         }
-        .frame(width: max(6, 8 * zoom), height: max(6, 8 * zoom))
+        .frame(width: 8 * zoom, height: 8 * zoom)
         .position(x: x, y: input ? rect.height * zoom : 0)
       }
     }

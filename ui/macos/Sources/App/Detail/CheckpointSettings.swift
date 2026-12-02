@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import TsugumiRPC
 
@@ -32,6 +33,7 @@ struct CheckpointSettings: View {
     let session = model.session
     let warnings = checkpointWarnings(session.diagnostics.filter { $0.card?.joined(separator: "/") == model.cardKey })
     Section {
+      CheckpointNotificationStatus()
       TextField("タイトル", text: field("title"), prompt: Text(session.displayName(model.cardKey)))
       TextField("本文", text: field("body"), prompt: Text("例: loss ${input.loss}"), axis: .vertical)
         .lineLimit(2...6)
@@ -54,6 +56,57 @@ struct CheckpointSettings: View {
     } footer: {
       Text("${input} で届いた値の全体を、${input.loss} や ${input.metrics.loss} でそのフィールドを書けます。保存すると、入力にないフィールドを知らせます。")
     }
+  }
+}
+
+/// Says when the system shows no banner for a checkpoint (notifications off
+/// for the app, or refused), with the way to System Settings; nothing while
+/// banners can be shown.
+struct CheckpointNotificationStatus: View {
+  @Environment(\.openURL) private var openURL
+  private var notifier: CheckpointNotifier { .shared }
+
+  var body: some View {
+    Group {
+      switch notifier.permission {
+      case .unknown, .allowed:
+        EmptyView()
+      case .notAsked:
+        line(String(localized: "通知はまだ許可されていません。最初のチェックポイントで macOS が確認します。"),
+             symbol: "bell.badge") {
+          Button("今すぐ許可を求める") { Task { await notifier.askPermission() } }
+        }
+      case .noBanner:
+        line(String(localized: "通知のスタイルが「なし」のため、バナーは出ません。音だけで知らせます。"),
+             symbol: "bell.slash") { settingsButton }
+      case .off:
+        line(String(localized: "このアプリの通知はオフです。チェックポイントはバナーを出さず、音だけで知らせます。"),
+             symbol: "bell.slash") { settingsButton }
+      case .failed(let reason):
+        line(String(localized: "macOS が通知を受け付けませんでした（\(reason)）。音だけで知らせます。"),
+             symbol: "exclamationmark.triangle") { settingsButton }
+      }
+    }
+    .task { await notifier.refreshPermission() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      Task { await notifier.refreshPermission() }
+    }
+  }
+
+  private var settingsButton: some View {
+    Button("システム設定の「通知」を開く") {
+      if let url = CheckpointNotifier.settingsURL { openURL(url) }
+    }
+  }
+
+  private func line(_ text: String, symbol: String, @ViewBuilder action: () -> some View) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Label(text, systemImage: symbol)
+        .foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
+      action()
+    }
+    .accessibilityIdentifier("checkpoint.notifications")
   }
 }
 

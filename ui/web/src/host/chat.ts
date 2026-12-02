@@ -274,7 +274,7 @@ async function guideState() {
 
 // ---- Skills ----------------------------------------------------------------------
 
-interface Skill { name: string; description: string; path: string; source: string; source_folder: string; attachment_folder?: string; status: SkillStatus; always?: boolean; scoped?: boolean; scope?: string[] }
+interface Skill { name: string; description: string; path: string; source: string; source_folder: string; attachment_folder?: string; status: SkillStatus; scoped?: boolean; scope?: string[] }
 interface SkillListing { skills: Skill[]; folders: { path: string; status: SkillStatus }[] }
 
 /** The UI's own one-line description of a built-in Skill (hostd's is in English). */
@@ -342,7 +342,7 @@ class ChatHost {
   }
 
   async attachSkillFolders(names: string[], conversationId: string) {
-    const skills = (await skillsFor(this.project, conversationId)).filter((s) => s.always || names.includes(s.name))
+    const skills = (await skillsFor(this.project, conversationId)).filter((s) => names.includes(s.name))
     const folders = new Set(skills.map((s) => s.attachment_folder).filter((s): s is string => !!s))
     if (folders.size) await this.attachFolders([...folders])
   }
@@ -367,7 +367,8 @@ async function turnAgent(b: any) {
 function conversationAction(action: string) {
   return async (b: any) => {
     const { id } = await turnAgent(b)
-    return core.user.call('ConversationActionRequest', { conversation_id: id, action })
+    const focus = action === 'Compact' && typeof b.focus === 'string' ? b.focus : ''
+    return core.user.call('ConversationActionRequest', { conversation_id: id, action, ...(focus ? { focus } : {}) })
   }
 }
 

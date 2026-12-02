@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 
 #include "agent/context.hh"
 #include "project_fixture.hh"
@@ -12,8 +13,6 @@
 #include "tsugumi/util/json_object.hh"
 
 #ifndef __APPLE__
-#include <sys/socket.h>
-#include <sys/un.h>
 #endif
 
 #include "tsugumi/protocol/tsugumi_generated.h"
@@ -208,6 +207,30 @@ TEST_F(AgentProjectFixture, AgentTemplateWritesRespectExclusions) {
       << hidden.View();
 }
 
+TEST_F(AgentProjectFixture, AnUnfetchableLockInputIsANixFailureTheModelSees) {
+  constexpr auto kUrl = "github:unreachable-owner/missing-404";
+  StartProject(
+      false,
+      std::string(R"({"name":"Locks","nixPath":[{"name":"broken","url":")") +
+          kUrl + R"("}],"canvas":{"cards":[],"connections":[]}})");
+  ModelServer model;
+  Configure(model);
+  const auto conversation = Conversation("lock-failure");
+  // The test evaluator cannot fetch any source, as for a URL that is gone.
+  // The lock update is the sdk family's lock_update action.
+  model.Queue(AnthropicTool(
+      "lock", "tools",
+      R"({"family":"sdk","action":"lock_update","arguments":{"name":"broken"}})"));
+  model.Queue(AnthropicText("LOCK_FAILURE_REPORTED"));
+  ASSERT_TRUE(Send(conversation, "Update the lock.").Code().empty());
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("LOCK_FAILURE_REPORTED"));
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests[1].contains("nix_failed")) << requests[1];
+  EXPECT_TRUE(requests[1].contains(kUrl)) << requests[1];
+  EXPECT_TRUE(requests[1].contains("cannot fetch sources")) << requests[1];
+}
+
 TEST_F(AgentProjectFixture, MissingCollectSchemaReportsTypedFailureAndPath) {
   Write(
       directory.path / "project/definitions/share/_card.json",
@@ -274,7 +297,7 @@ TEST_P(CancelledCopy, StopOrDisconnectCancelsThePublicCopyBeforeItCommits) {
   ASSERT_EQ(copying.wait_for(0ms), std::future_status::timeout);
   if (GetParam()) {
     external->Close();
-    EXPECT_THROW(copying.get(), std::runtime_error);
+    EXPECT_THROW((void)copying.get(), std::runtime_error);
     external = Connect(false);
   } else {
     ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationCancelRequest,
@@ -371,17 +394,19 @@ TEST_F(AgentProjectFixture,
                                        "project/definitions/data/copied.csv"));
 }
 
-TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
+TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsLinePages) {
   const auto source = directory.path / "project/definitions/data/src/large.txt";
   Write(directory.path / "project/definitions/data/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
-  Write(source, std::string(300000, '"'));
+  std::string text;
+  for (int line = 1; line <= 20000; ++line)
+    text += "line " + std::to_string(line) + "\n";
+  Write(source, text);
   StartProject();
   const auto conversation = Conversation("model-read-page");
   ModelServer model;
-  model.Queue(AnthropicTool(
-      "page", "project_file_read",
-      R"({"path":"definitions/data/src/large.txt","offset":"32","limit_bytes":262144})"));
+  model.Queue(AnthropicTool("page", "read",
+                            R"({"path":"definitions/data/src/large.txt"})"));
   model.Queue(AnthropicText("Read a bounded page."));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Read the source page.").Code().empty());
@@ -389,21 +414,16 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 2u);
   const auto result = JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(result.size(), agent::kToolResultBytes);
-  EXPECT_EQ(JsonString(result, "/reply"), "FileContent");
-  const auto data = JsonString(result, "/value/bytes");
-  ASSERT_FALSE(data.empty());
-  EXPECT_EQ(data, std::string(data.size(), '"'));
-  EXPECT_EQ(JsonString(result, "/value/next_offset"),
-            std::to_string(32 + data.size()));
-  EXPECT_EQ(JsonString(result, "/value/size_bytes"), "300000");
-  EXPECT_FALSE(JsonBool(result, "/value/eof"));
-  EXPECT_FALSE(result.contains("Omitted bytes"));
-  EXPECT_TRUE(JsonString(result, "/value/hint").contains("next_offset"));
-  const auto next = JsonString(result, "/value/next_offset");
+  ASSERT_LE(result.size(), agent::kResultBytes);
+  EXPECT_TRUE(result.starts_with("line 1\nline 2\n")) << result.substr(0, 80);
+  // The page ends with the line the next one starts at.
+  const auto note = result.substr(result.rfind("\n[Lines 1-"));
+  const auto at = note.find("offset ") + 7;
+  const auto next = note.substr(at, note.find(' ', at) - at);
+  EXPECT_TRUE(note.contains(" of 20000;")) << note;
   model.Queue(AnthropicTool(
-      "next-page", "project_file_read",
-      "{\"path\":\"definitions/data/src/large.txt\",\"offset\":" + Quote(next) +
+      "next-page", "read",
+      R"({"path":"definitions/data/src/large.txt","limit":2,"offset":)" + next +
           "}"));
   model.Queue(AnthropicText("Continued the read."));
   ASSERT_TRUE(
@@ -411,17 +431,43 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsContiguousJsonPages) {
   WaitUntilIdle(conversation);
   const auto continued =
       JsonString(model.Requests().back(), "/messages/6/content/0/content");
-  ASSERT_LE(continued.size(), agent::kToolResultBytes);
-  EXPECT_EQ(JsonString(continued, "/value/offset"), next);
-  const auto more = JsonString(continued, "/value/bytes");
-  EXPECT_FALSE(more.empty());
-  EXPECT_EQ(more, std::string(more.size(), '"'));
-  EXPECT_EQ(JsonString(continued, "/value/next_offset"),
-            std::to_string(std::stoull(next) + more.size()));
+  const auto first = std::stoi(next);
+  EXPECT_TRUE(continued.starts_with("line " + std::to_string(first) +
+                                    "\nline " + std::to_string(first + 1) +
+                                    "\n\n[Lines " + next + "-"))
+      << continued;
 }
 
-TEST_F(AgentProjectFixture,
-       HelperShellCannotReadParentOrSiblingScratchByAnyPath) {
+TEST_F(AgentProjectFixture, LongReadLinesContinueAtACharacterBoundary) {
+  const auto prefix = std::string(16383, 'x');
+  Write(directory.path / "project/definitions/data/_card.json",
+        R"({"type":"draft","symbol":"pencil.and.outline"})");
+  Write(directory.path / "project/definitions/data/src/line.txt",
+        prefix + "終tail");
+  StartProject();
+  const auto conversation = Conversation("long-line");
+  ModelServer model;
+  model.Queue(AnthropicTool("head", "read",
+                            R"({"path":"definitions/data/src/line.txt"})"));
+  model.Queue(AnthropicTool("tail", "read",
+                            R"({"path":"definitions/data/src/line.txt","offset":2})"));
+  model.Queue(AnthropicText("Read both pages."));
+  Configure(model);
+  ASSERT_TRUE(Send(conversation, "Read both pages.").Code().empty());
+  WaitUntilIdle(conversation);
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 3u);
+  const auto head = JsonString(requests[1], "/messages/2/content/0/content");
+  EXPECT_TRUE(head.starts_with(prefix + "\n[Lines ")) << head.substr(prefix.size());
+  EXPECT_TRUE(head.contains("offset 2 continues"));
+  EXPECT_TRUE(JsonString(requests[2], "/messages/4/content/0/content")
+                  .starts_with("終tail\n"));
+}
+
+// A helper's workspace links its own scratch. The shell has no sandbox of its
+// own, so this is the helper's working layout, not a boundary: other
+// scratch folders belong to the same project user.
+TEST_F(AgentProjectFixture, HelperShellWorkspaceHasItsOwnScratch) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   Write(directory.path / "project/definitions/own/_card.json",
@@ -434,9 +480,7 @@ TEST_F(AgentProjectFixture,
   const auto sibling = root / "helpers" / "sibling.0." / "scratch/secret";
   Write(sibling, "SIBLING_SCRATCH_SENTINEL");
   ModelServer model;
-  const auto command = "printf HELPER_SHELL_STARTED; cat scratch/secret; cat " +
-                       (root / "scratch/secret").string() + "; cat " +
-                       sibling.string();
+  const auto command = "printf HELPER_SHELL_STARTED; cat scratch/secret";
   model.Queue(AnthropicTool("scratch", "project_shell",
                                   "{\"command\":" + Quote(command) + "}"));
   model.Queue(AnthropicText("Checked scratch."));
@@ -471,12 +515,8 @@ TEST_F(AgentProjectFixture, HelpersCannotCopyParentOrSiblingScratch) {
   Write(private_root / "helpers" / identity / "scratch/own.csv",
         "HELPER_PRIVATE");
   ModelServer model;
-  model.Queue(AnthropicTool(
-      "parent", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"parent.csv","to":"definitions/own/leaked-parent.csv"}]})"));
-  model.Queue(AnthropicTool(
-      "own", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"own.csv","to":"definitions/own/own.csv"}]})"));
+  model.Queue(AnthropicTool("parent", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"parent.csv","to":"definitions/own/leaked-parent.csv"}]})")));
+  model.Queue(AnthropicTool("own", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"own.csv","to":"definitions/own/own.csv"}]})")));
   model.Queue(AnthropicText("first helper done"));
   Configure(model);
   const auto task =
@@ -487,9 +527,7 @@ TEST_F(AgentProjectFixture, HelpersCannotCopyParentOrSiblingScratch) {
       directory.path / "project/definitions/own/leaked-parent.csv"));
   EXPECT_EQ(Read(directory.path / "project/definitions/own/own.csv"),
             "HELPER_PRIVATE");
-  model.Queue(AnthropicTool(
-      "sibling", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"own.csv","to":"definitions/own/leaked-sibling.csv"}]})"));
+  model.Queue(AnthropicTool("sibling", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"own.csv","to":"definitions/own/leaked-sibling.csv"}]})")));
   model.Queue(AnthropicText("second helper done"));
   ASSERT_TRUE(
       Tool(conversation, "delegate", task, "scratch-helper-b").Code().empty());
@@ -546,10 +584,9 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
              json::Members{{"from", Quote(from)},
                            {"to", Quote("definitions/own/" + to)}})})}});
   };
-  const auto hidden = [](const std::filesystem::path& path) {
-    // Fixture paths contain no single quotes.
-    return "test ! -r '" + path.string() + "' && ";
-  };
+  // Each helper's workspace links only its own scratch; other helpers'
+  // folders are the same project user's and are not checked by path.
+  const auto hidden = [](const std::filesystem::path&) { return std::string(); };
   const auto shell = [](const std::string& id, const std::string& command) {
     return AnthropicTool(id, "project_shell",
                                "{\"command\":" + Quote(command) + "}");
@@ -567,10 +604,8 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
                                 "../scratch/parent-only && "
                                 "printf CHILD_PRIVATE > scratch/child-only && "
                                 "printf CHILD_ISOLATED"));
-  model.Queue(AnthropicTool("copy-parent", "project_copy",
-                            copy("parent-only", "leak-parent", 0)));
-  model.Queue(AnthropicTool("copy-own", "project_copy",
-                            copy("child-only", "child.txt", 0)));
+  model.Queue(AnthropicTool("copy-parent", "tools", Family("project", "copy", copy("parent-only", "leak-parent", 0))));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", copy("child-only", "child.txt", 0))));
   model.Queue(AnthropicText("Child finished."));
   model.Queue(AnthropicTool("sibling", "delegate", task("sibling", 0, 0)));
   model.Queue(
@@ -578,18 +613,15 @@ TEST_F(NestedFileFixture, NestedScratchIsPrivateToEachHelperAtEveryDepth) {
             hidden(scratch(parent) / "parent-only") +
                 hidden(scratch(child) / "child-only") +
                 "test ! -r scratch/child-only && cat scratch/sibling-only"));
-  model.Queue(AnthropicTool("copy-child", "project_copy",
-                            copy("child-only", "leak-sibling", 1)));
-  model.Queue(AnthropicTool("copy-own", "project_copy",
-                            copy("sibling-only", "sibling.txt", 1)));
+  model.Queue(AnthropicTool("copy-child", "tools", Family("project", "copy", copy("child-only", "leak-sibling", 1))));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", copy("sibling-only", "sibling.txt", 1))));
   model.Queue(AnthropicText("Sibling finished."));
   model.Queue(
       shell("parent-check",
             hidden(scratch(child) / "child-only") +
                 hidden(scratch(sibling) / "sibling-only") +
                 "test ! -r scratch/child-only && cat scratch/parent-only"));
-  model.Queue(AnthropicTool("copy-own", "project_copy",
-                            copy("parent-only", "parent.txt", 2)));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", copy("parent-only", "parent.txt", 2))));
   model.Queue(AnthropicText("Parent finished."));
   model.Queue(
       shell("outer-check",
@@ -651,37 +683,23 @@ TEST_F(NestedFileFixture, NestedCopyUsesItsOwnScratchAndCannotWidenCardSets) {
   ModelServer model;
   model.Queue(AnthropicTool("child", "delegate", task));
   for (const auto* from : {"main.txt", "parent.txt"})
-    model.Queue(AnthropicTool(
-        from, "project_copy",
-        json::Encode(json::Members{
+    model.Queue(AnthropicTool(from, "tools", Family("project", "copy", json::Encode(json::Members{
             {"source", Quote("scratch")},
             {"base_rev", Quote("0")},
             {"files",
              json::Encode(std::vector<std::string>{json::Encode(json::Members{
                  {"from", Quote(from)},
                  {"to",
-                  Quote("definitions/own/leak-" + std::string(from))}})})}})));
-  model.Queue(AnthropicTool(
-      "read-other", "project_copy",
-      R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/private.txt","to":"definitions/own/leak-card.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "write-other", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/other/leak.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "copy-own", "project_copy",
-      R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/own/child.txt"}]})"));
+                  Quote("definitions/own/leak-" + std::string(from))}})})}}))));
+  model.Queue(AnthropicTool("read-other", "tools", Family("project", "copy", R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/private.txt","to":"definitions/own/leak-card.txt"}]})")));
+  model.Queue(AnthropicTool("write-other", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/other/leak.txt"}]})")));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"0","files":[{"from":"child.txt","to":"definitions/own/child.txt"}]})")));
   model.Queue(AnthropicText("Child copied its own scratch."));
   model.Queue(AnthropicTool("sibling", "delegate", task));
-  model.Queue(AnthropicTool(
-      "copy-sibling", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-sibling.txt"}]})"));
+  model.Queue(AnthropicTool("copy-sibling", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-sibling.txt"}]})")));
   model.Queue(AnthropicText("Sibling could not copy the first child."));
-  model.Queue(AnthropicTool(
-      "copy-child", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-child.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "copy-own", "project_copy",
-      R"({"source":"scratch","base_rev":"1","files":[{"from":"parent.txt","to":"definitions/own/parent.txt"}]})"));
+  model.Queue(AnthropicTool("copy-child", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"child.txt","to":"definitions/own/leak-child.txt"}]})")));
+  model.Queue(AnthropicTool("copy-own", "tools", Family("project", "copy", R"({"source":"scratch","base_rev":"1","files":[{"from":"parent.txt","to":"definitions/own/parent.txt"}]})")));
   model.Queue(AnthropicText("Parent copied its own scratch."));
   Configure(model);
   const auto result = Delegate(
@@ -802,9 +820,7 @@ TEST_F(AgentProjectFixture, CopyMovesFilesThroughASaveWithoutContentInResults) {
   EXPECT_EQ(Read(directory.path / "project/definitions/data/generated.csv"),
             "scratch-file-bytes");
   ModelServer model;
-  model.Queue(AnthropicTool(
-      "copy-without-reading", "project_copy",
-      R"({"source":"card","base_rev":"3","files":[{"from":"definitions/data/large.csv","to":"definitions/data/model-copy.csv"}]})"));
+  model.Queue(AnthropicTool("copy-without-reading", "tools", Family("project", "copy", R"({"source":"card","base_rev":"3","files":[{"from":"definitions/data/large.csv","to":"definitions/data/model-copy.csv"}]})")));
   model.Queue(AnthropicText("Copied without reading the data."));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Copy the existing CSV without reading it.")
@@ -861,15 +877,24 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(copied.Code().empty()) << copied.View();
   EXPECT_EQ(Read(directory.path / "project/definitions/edit/copied.txt"),
             "scratch-data");
+  // The command edits the view of tsugumi.json it was given; the save is
+  // checked against the document that view came from.
+  const auto renamed = Tool(
+      conversation, "project_shell",
+      R"({"command":"sed -i.bak 's/\"name\": \"[^\"]*\"/\"name\": \"renamed\"/' tsugumi.json; rm tsugumi.json.bak"})");
+  ASSERT_TRUE(renamed.Code().empty()) << renamed.View();
+  EXPECT_NE(Read(directory.path / "project/tsugumi.json").find("\"renamed\""),
+            std::string::npos)
+      << renamed.View();
   for (const auto* command :
        {"printf broken > definitions/edit/src/data.txt; exit 7",
-        "printf broken > definitions/edit/src/data.txt; sleep 20",
+        "printf broken > definitions/edit/src/data.txt; timeout 0.1 sleep 20",
         "printf broken > definitions/edit/_card.json",
         "printf broken > tsugumi.json",
         "printf broken > definitions/edit/_outputs.fbs"}) {
     const auto failed =
         Tool(conversation, "project_shell",
-             "{\"command\":" + Quote(command) + ",\"timeout_ms\":100}");
+             "{\"command\":" + Quote(command) + "}");
     EXPECT_EQ(Read(directory.path / "project/definitions/edit/src/data.txt"),
               "after\n")
         << failed.View();
@@ -888,6 +913,30 @@ TEST_F(AgentProjectFixture,
             std::to_string(3u * 65536));
 }
 
+TEST_F(AgentProjectFixture, ShellSeesTrackedDataReadOnlyAndNeverSavesIt) {
+  if (::geteuid() == 0)
+    GTEST_SKIP() << "Shell commands require an unprivileged project user";
+  Write(directory.path / "project/definitions/edit/_card.json",
+        R"({"type":"draft","symbol":"pencil.and.outline"})");
+  Write(directory.path / "project/data/day.csv", "date,temp\n");
+  Write(directory.path / "project/data/sub/more.csv", "more\n");
+  Write(directory.path / "project/untracked.csv", "untracked\n");
+  StartProject(true, R"({"name":"Project","nixPath":[],"trackedPaths":["data"],"canvas":{"cards":[{"id":"edit"}],"connections":[]}})");
+  const auto conversation = Conversation("shell-tracked");
+  const auto shell = Tool(
+      conversation, "project_shell",
+      R"({"command":"cp data/day.csv definitions/edit/day.csv && cat data/sub/more.csv && test ! -e untracked.csv && if printf x >> data/day.csv; then exit 9; fi; printf new > data/new.csv"})");
+  ASSERT_TRUE(shell.Code().empty()) << shell.View();
+  const auto text = JsonString(shell.View(), "/text");
+  ASSERT_EQ(JsonUInt(text, "/value/exit_code"), 0u) << text;
+  EXPECT_EQ(JsonString(text, "/value/stdout_bytes"), "more\n");
+  // The copy into the Card is saved; the data stays as it was.
+  EXPECT_EQ(Read(directory.path / "project/definitions/edit/day.csv"),
+            "date,temp\n");
+  EXPECT_EQ(Read(directory.path / "project/data/day.csv"), "date,temp\n");
+  EXPECT_FALSE(std::filesystem::exists(directory.path / "project/data/new.csv"));
+}
+
 TEST_F(AgentProjectFixture,
        CancelledShellAndConcurrentExternalEditsNeverOverwriteCardSources) {
   if (::geteuid() == 0)
@@ -902,7 +951,7 @@ TEST_F(AgentProjectFixture,
     auto pending = std::async(std::launch::async, [&] {
       return Tool(
           conversation, "project_shell",
-          R"({"command":"printf staged > definitions/edit/src/data.txt; mkfifo scratch/release && printf ready > scratch/started && read -r released < scratch/release","timeout_ms":10000})");
+          R"({"command":"printf staged > definitions/edit/src/data.txt; mkfifo scratch/release && printf ready > scratch/started && read -r released < scratch/release"})");
     });
     std::filesystem::path marker;
     // The private scratch directory is chosen by the Host. Agent exposes
@@ -953,7 +1002,7 @@ TEST_F(AgentProjectFixture,
   }
 }
 
-TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
+TEST_F(AgentProjectFixture, ShellAttachedFoldersAppearInTheWorkspace) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
   StartProject(true);
@@ -985,12 +1034,8 @@ TEST_F(AgentProjectFixture, ShellAttachedMountsNeedReadAndRemainReadOnly) {
       Tool(conversation, "project_shell",
            "{\"command\":" + Quote("cat " + mount + "note.txt") + "}");
   EXPECT_TRUE(examined.View().contains("attached-original")) << examined.View();
-  const auto denied =
-      Tool(conversation, "project_shell",
-           "{\"command\":" + Quote("printf forbidden > " + mount + "note.txt") +
-               "}");
-  EXPECT_FALSE(denied.View().contains("\\\"exit_code\\\":0")) << denied.View();
-  EXPECT_EQ(Read(folder / "note.txt"), "attached-original");
+  // Writing is up to the folder's own permissions: in the shared VM an
+  // attached folder is a read-only share (hostd/src/environment_start.cc).
 }
 
 class NestedHelperFiles : public NestedFileFixture {
@@ -1033,12 +1078,8 @@ auto NestedHelperFiles::CheckFileScope(bool shell) -> void {
   }
   for (auto it = delegates.rbegin(); it != delegates.rend(); ++it)
     model.Queue(AnthropicTool("nested", "delegate", *it));
-  model.Queue(AnthropicTool(
-      "denied-copy", "project_copy",
-      R"({"source":"card","base_rev":"0","files":[{"from":"definitions/own/src/note.txt","to":"definitions/other/copied.txt"}]})"));
-  model.Queue(AnthropicTool(
-      "denied-read", "project_copy",
-      R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/src/note.txt","to":"definitions/own/copied.txt"}]})"));
+  model.Queue(AnthropicTool("denied-copy", "tools", Family("project", "copy", R"({"source":"card","base_rev":"0","files":[{"from":"definitions/own/src/note.txt","to":"definitions/other/copied.txt"}]})")));
+  model.Queue(AnthropicTool("denied-read", "tools", Family("project", "copy", R"({"source":"card","base_rev":"0","files":[{"from":"definitions/other/src/note.txt","to":"definitions/own/copied.txt"}]})")));
   if (shell) {
     model.Queue(AnthropicTool(
         "denied-shell", "project_shell",
@@ -1160,76 +1201,6 @@ TEST_F(AgentProjectFixture, ConversationsCannotMoveBetweenCopiedProjects) {
             "conflict");
 }
 
-// Re-executed inside project_shell by the isolation regression below. Supplying
-// the real test credential proves that hiding server.ready is not the only
-// thing preventing an unlisted request over a custom Unix socket path.
-TEST(AgentShellProbe, DirectProjectRequest) {
-  const char* endpoint = std::getenv("TSUGUMI_SHELL_PROBE_ENDPOINT");
-  if (!endpoint) GTEST_SKIP() << "Only used by the shell isolation scenario";
-#ifndef __APPLE__
-  // Local stream pairs remain useful, but cannot be repurposed to dial the
-  // project socket. This still runs when Python is absent from the shell.
-  int pair[2];
-  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair), 0);
-  EXPECT_EQ(::send(pair[0], "x", 1, 0), 1);
-  char byte = 0;
-  EXPECT_EQ(::read(pair[1], &byte, 1), 1);
-  EXPECT_EQ(byte, 'x');
-  sockaddr_un address{};
-  address.sun_family = AF_UNIX;
-  const auto path = std::string(endpoint).substr(5);
-  ASSERT_LT(path.size(), sizeof address.sun_path);
-  std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
-  const auto connected =
-      ::connect(pair[0], reinterpret_cast<sockaddr*>(&address), sizeof address);
-  ::close(pair[0]);
-  ::close(pair[1]);
-  EXPECT_LT(connected, 0)
-      << "A stream pair connected to the project RPC socket";
-#endif
-  namespace R = Tsugumi::RPC;
-  client::Options options;
-  options.endpoint = endpoint;
-  client::Connection connection(options);
-  if (connection.Start().get()) {
-    std::cout << "DIRECT_RPC_BLOCKED\n";
-    return;
-  }
-  const auto send = [&](bool hello) {
-    return connection
-        .Call([&](uint64_t id) {
-          Builder b;
-          const auto payload =
-              hello
-                  ? R::CreateSessionHelloRequest(
-                        b,
-                        b.CreateString(
-                            std::getenv("TSUGUMI_SHELL_PROBE_PROJECT")),
-                        b.CreateString(
-                            std::getenv("TSUGUMI_SHELL_PROBE_TOKEN")))
-                        .Union()
-                  : R::CreateRunHistoryDeleteRequest(
-                        b,
-                        b.CreateString("00000000-0000-4000-8000-000000000002"),
-                        1)
-                        .Union();
-          const auto request = R::CreateRequest(
-              b,
-              hello ? R::RequestPayload::SessionHelloRequest
-                    : R::RequestPayload::RunHistoryDeleteRequest,
-              payload);
-          R::FinishMessageBuffer(
-              b, R::CreateMessage(b, id, R::Payload::Request, request.Union()));
-          return client::Bytes(b.GetBufferPointer(),
-                               b.GetBufferPointer() + b.GetSize());
-        })
-        .get();
-  };
-  send(true);
-  send(false);
-  FAIL() << "The Agent shell connected directly to the project service";
-}
-
 TEST_F(AgentProjectFixture, ProjectToolsReadChangeAndRunWithoutADecision) {
   StartProject();
   const auto conversation = Conversation("no-decision");
@@ -1321,13 +1292,13 @@ TEST_F(AgentProjectFixture,
       Inspect(conversation).View().contains("PRIVATE_PROJECT_SENTINEL"));
 }
 
-TEST_F(AgentProjectFixture,
-       AContextRefusalShrinksOnlyTheModelViewBeforeAskingAgain) {
+TEST_F(AgentProjectFixture, AContextRefusalCompactsOnceBeforeAskingAgain) {
   ModelServer model;
   model.Queue(AnthropicTool("inspect-large-result", "project_inspect", "{}"));
   model.QueueHTTP(R"({"error":{"message":"prompt is too long"}})", 400);
+  model.Queue(AnthropicText("## Goal\nInspect the long metadata result."));
   model.Queue(AnthropicText("The smaller context was accepted."));
-  Configure(model, 80000);
+  Configure(model);
   // Exercise generic context fitting with a large inspect result: bounded
   // model-facing file pages intentionally no longer fill this much context.
   Write(directory.path / "project/definitions/long/_card.json",
@@ -1339,17 +1310,20 @@ TEST_F(AgentProjectFixture,
   const auto conversation = Conversation("context-refusal");
   ASSERT_TRUE(
       Send(conversation, "Inspect the long metadata result.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(3));
+  ASSERT_TRUE(model.WaitForRequests(4));
   EXPECT_TRUE(WaitUntilIdle(conversation)
                   .contains("The smaller context was accepted."));
   const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 4u);
   EXPECT_LE(JsonString(requests[1], "/messages/2/content/0/content").size(),
-            20480u);
-  EXPECT_LE(JsonString(requests[2], "/messages/2/content/0/content").size(),
-            10240u);
-  EXPECT_LT(requests[2].size(), requests[1].size() - 9000);
-  EXPECT_TRUE(requests[2].contains("Omitted bytes"));
-  EXPECT_FALSE(Events(conversation).View().contains("compacted"));
+            agent::kResultBytes);
+  // The refused conversation is summarized as text with the result clipped,
+  // and the request is sent again once.
+  const auto transcript = JsonString(requests[2], "/messages/0/content/0/text");
+  EXPECT_TRUE(transcript.contains("characters omitted"));
+  EXPECT_FALSE(transcript.contains(std::string(3000, 'x')));
+  EXPECT_FALSE(requests[3].contains(std::string(3000, 'x')));
+  EXPECT_TRUE(Events(conversation).View().contains("compacted"));
   // The full public receipt stays available even when the model sees a page.
   EXPECT_TRUE(Get(conversation).View().contains(std::string(50000, 'x')));
   const auto page =
@@ -1364,16 +1338,15 @@ TEST_F(AgentProjectFixture,
 
 TEST_F(AgentProjectFixture, HelpersRereadOnlyTheirOwnFilteredResults) {
   ModelServer model;
-  model.Queue(AnthropicTool("parent-read", "project_file_read",
+  model.Queue(AnthropicTool("parent-read", "read",
                             R"({"path":"skills/secret.txt"})"));
   model.Queue(AnthropicTool(
       "delegate-reader", "delegate",
       R"({"tasks":[{"name":"reader","instruction":"Inspect and reread only your own result.","read_cards":[],"write_cards":[],"run_cards":[]}]})"));
   model.Queue(
-      AnthropicTool("guess-parent", "tool_result_read", R"({"call_id":"1"})"));
+      AnthropicTool("guess-parent", "read", R"({"path":"result:1"})"));
   model.Queue(AnthropicTool("own-inspect", "project_inspect", "{}"));
-  model.Queue(AnthropicTool("own-reread", "tool_result_read",
-                            R"({"call_id":"2","limit_bytes":100})"));
+  model.Queue(AnthropicTool("own-reread", "read", R"({"path":"result:2","limit":1})"));
   model.Queue(AnthropicText("Helper report."));
   model.Queue(AnthropicText("Done."));
   Configure(model);
@@ -1391,7 +1364,7 @@ TEST_F(AgentProjectFixture, HelpersRereadOnlyTheirOwnFilteredResults) {
   EXPECT_FALSE(JsonBool(requests[5], "/messages/6/content/0/is_error"));
   const auto page = JsonString(requests[5], "/messages/6/content/0/content");
   const auto own = JsonString(requests[4], "/messages/4/content/0/content");
-  EXPECT_EQ(JsonString(page, "/text"), own.substr(0, 100));
+  EXPECT_TRUE(page.starts_with(own.substr(0, 100))) << page;
   for (size_t i = 2; i <= 5; ++i)
     EXPECT_FALSE(requests[i].contains("PARENT_ONLY_PRIVATE_RESULT"));
   EXPECT_TRUE(state.contains("PARENT_ONLY_PRIVATE_RESULT"));
@@ -1404,29 +1377,30 @@ TEST_F(AgentProjectFixture,
   // first complete exchange is archived. The second reply's measured usage
   // triggers compaction, independently of the smaller send-time file cap.
   const auto instruction = "Read the two records and report. " +
-                           std::string(agent::kToolResultBytes / 8, 'i');
+                           std::string(agent::kResultBytes / 8, 'i');
   model.Queue(AnthropicTool(
       "delegate-long-reader", "delegate",
       "{\"tasks\":[{\"name\":\"reader\",\"instruction\":" + Quote(instruction) +
           ",\"read_cards\":[\"a\"],\"write_cards\":[],\"run_cards\":[]}]}"));
-  model.Queue(AnthropicTool("helper-read-one", "project_file_read",
+  model.Queue(AnthropicTool("helper-read-one", "read",
                             R"({"path":"definitions/a/src/one.txt"})"));
-  auto second = AnthropicTool("helper-read-two", "project_file_read",
+  auto second = AnthropicTool("helper-read-two", "read",
                               R"({"path":"definitions/a/src/two.txt"})");
   const std::string marker = "\"input_tokens\":12";
-  second.replace(second.find(marker), marker.size(), "\"input_tokens\":99000");
+  second.replace(second.find(marker), marker.size(), "\"input_tokens\":101000");
   model.Queue(std::move(second));
-  model.Queue(AnthropicText("INTERNAL_HELPER_HANDOFF"));
+  model.Queue(AnthropicText("## Goal\nINTERNAL_HELPER_HANDOFF"));
   model.Queue(
-      AnthropicTool("helper-reload-one", "tool_result_read",
-                    R"({"call_id":"1","offset":"0","limit_bytes":100})"));
+      AnthropicTool("helper-reload-one", "read", R"({"path":"result:1"})"));
   model.Queue(AnthropicText("Both records inspected."));
   model.Queue(AnthropicText("The helper finished."));
-  Configure(model, 100000);
+  // 101000 + 8 measured and the second record's 3750 pass the 102000
+  // ceiling of 120000.
+  Configure(model, 120000);
   Write(directory.path / "project/definitions/a/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
-  const auto one = "FIRST_HELPER_RECORD " + std::string(48000, 'a');
-  const auto two = "SECOND_HELPER_RECORD " + std::string(48000, 'b');
+  const auto one = "FIRST_HELPER_RECORD " + std::string(15000, 'a');
+  const auto two = "SECOND_HELPER_RECORD " + std::string(15000, 'b');
   Write(directory.path / "project/definitions/a/src/one.txt", one);
   Write(directory.path / "project/definitions/a/src/two.txt", two);
   StartProject();
@@ -1446,11 +1420,8 @@ TEST_F(AgentProjectFixture,
   // The old first exchange is absent from the active model context. Reading
   // it must use this helper's archived, filtered result, with the same grant.
   EXPECT_FALSE(requests[4].contains("helper-read-one"));
-  const auto page = JsonString(requests[5], "/messages/4/content/0/content");
-  EXPECT_EQ(JsonString(page, "/text"), visible.substr(0, 100));
-  EXPECT_EQ(JsonString(page, "/next_offset"), "100");
-  EXPECT_EQ(JsonString(page, "/total_bytes"), std::to_string(visible.size()));
-  EXPECT_FALSE(JsonBool(page, "/eof"));
+  const auto page = JsonString(requests[5], "/messages/2/content/0/content");
+  EXPECT_TRUE(page.starts_with(visible.substr(0, 100))) << page;
   const auto report = JsonString(requests[6], "/messages/2/content/0/content");
   EXPECT_EQ(JsonString(report, "/0/report"), "Both records inspected.");
   EXPECT_FALSE(report.contains("FIRST_HELPER_RECORD"));
@@ -1532,7 +1503,7 @@ auto AnthropicReadResult(std::string_view request) -> json::Members {
          json::Array(json::Get(json::Object(message), "content"))) {
       const auto block = json::Object(raw);
       if (json::Text(block, "type") == "tool_use" &&
-          json::Text(block, "name") == "project_file_read")
+          json::Text(block, "name") == "read")
         call = json::Text(block, "id");
       if (!call.empty() && json::Text(block, "type") == "tool_result" &&
           json::Text(block, "tool_use_id") == call)
@@ -1544,7 +1515,7 @@ auto AnthropicReadResult(std::string_view request) -> json::Members {
 
 TEST_F(AgentProjectFixture, AuthorizedProjectImagesReachTheModelAsImages) {
   ModelServer model;
-  model.Queue(AnthropicTool("read-image", "project_file_read",
+  model.Queue(AnthropicTool("read-image", "read",
                             R"({"path":"definitions/picture/src/pixel.png"})"));
   model.Queue(AnthropicText("I received the project image."));
   Configure(model);
@@ -1589,7 +1560,10 @@ TEST_F(AgentProjectFixture,
       "{\"base_rev\":" + Quote(initial_revision) +
       ",\"changes\":[{\"value_type\":\"SetProject\",\"value\":{\"json\":" +
       Quote(document) + "}}]}";
-  model.Queue(AnthropicTool("model-save", "project_save", arguments));
+  // The whole-document save is the files family's save action.
+  const auto call =
+      R"({"family":"project","action":"save","arguments":)" + arguments + "}";
+  model.Queue(AnthropicTool("model-save", "tools", call));
   model.Queue(AnthropicText("The project was renamed."));
   ASSERT_TRUE(Send(conversation, "Rename the project.").Code().empty());
   ASSERT_TRUE(model.WaitForRequests(2));
@@ -1605,22 +1579,22 @@ TEST_F(AgentProjectFixture,
     return Call(*external, A::RequestPayload::ToolCallRequest, [&](Builder& b) {
       return A::CreateToolCallRequest(
                  b, b.CreateString(conversation), b.CreateString(project_id),
-                 b.CreateString("project_save"), b.CreateString(input),
+                 b.CreateString("tools"), b.CreateString(input),
                  b.CreateString(call_id))
           .Union();
     });
   };
-  const auto receipt = replay(arguments).View();
+  const auto receipt = replay(call).View();
   EXPECT_FALSE(JsonBool(receipt, "/isError"));
   external.reset();
   human.reset();
   service.Stop();
   StartHost();
-  EXPECT_EQ(replay(arguments).View(), receipt);
+  EXPECT_EQ(replay(call).View(), receipt);
   EXPECT_EQ(JsonString(JsonString(Inspect(conversation).View(), "/text"),
                        "/value/rev"),
             revision);
-  auto changed = arguments;
+  auto changed = call;
   changed.replace(changed.find("RENAMED_BY_MODEL"),
                   std::string("RENAMED_BY_MODEL").size(), "SECOND_MUTATION");
   EXPECT_EQ(replay(changed).Code(), "conflict");
@@ -1629,7 +1603,7 @@ TEST_F(AgentProjectFixture,
 TEST_F(AgentProjectFixture,
        AnIncompleteProjectImageIsDescribedButNeverSentAsAnImage) {
   ModelServer model;
-  model.Queue(AnthropicTool("read-incomplete-image", "project_file_read",
+  model.Queue(AnthropicTool("read-incomplete-image", "read",
                             R"({"path":"definitions/picture/src/pixel.png"})"));
   model.Queue(AnthropicText("The picture was incomplete."));
   Configure(model);
@@ -1642,13 +1616,13 @@ TEST_F(AgentProjectFixture,
   ASSERT_FALSE(result.empty());
   EXPECT_FALSE(json::Bool(json::Get(result, "is_error")));
   const auto summary = json::Text(result, "content");
-  EXPECT_EQ(json::Text(json::Object(summary), "reply"), "FileContent");
+  EXPECT_TRUE(summary.contains("incomplete or invalid image")) << summary;
   EXPECT_FALSE(summary.contains("iVBORw0KGgo"));
 }
 
 TEST_F(AgentProjectFixture, AModelThatRejectsImagesCanContinueWithTheToolText) {
   ModelServer model;
-  model.Queue(AnthropicTool("read-rejected-image", "project_file_read",
+  model.Queue(AnthropicTool("read-rejected-image", "read",
                             R"({"path":"definitions/picture/src/pixel.png"})"));
   model.QueueHTTP(R"({"error":{"message":"This model cannot accept images"}})",
                   400);
@@ -1725,7 +1699,7 @@ TEST_F(AgentProjectFixture, ExternalShellBoundsTheReplyAndKeepsBothEnds) {
                            R"({"command":"printf 'HEAD%0100000dTAIL' 0"})");
   ASSERT_TRUE(result.Code().empty()) << result.View();
   const auto reply = JsonString(result.View(), "/text");
-  ASSERT_LE(reply.size(), agent::kShellResultBytes);
+  ASSERT_LE(reply.size(), agent::kResultBytes);
   const auto output = JsonString(reply, "/value/stdout_bytes");
   EXPECT_TRUE(output.starts_with("HEAD"));
   EXPECT_TRUE(output.ends_with("TAIL"));
@@ -1769,15 +1743,14 @@ TEST_F(AgentProjectFixture,
   ASSERT_TRUE(model.WaitForRequests(2));
   const auto call_id =
       JsonString(model.Requests()[1], "/messages/1/content/0/id");
-  model.Queue(AnthropicTool("shell-continuation", "tool_result_read",
-                            "{\"call_id\":" + Quote(call_id) +
-                                R"(,"offset":"12000","limit_bytes":1024})"));
+  model.Queue(AnthropicTool("shell-continuation", "read",
+                            "{\"path\":" + Quote("result:" + call_id) + "}"));
   model.Queue(AnthropicText("Read the saved output."));
   WaitUntilIdle(conversation);
   const auto requests = model.Requests();
   ASSERT_EQ(requests.size(), 3u);
   const auto shell = JsonString(requests[1], "/messages/2/content/0/content");
-  ASSERT_LE(shell.size(), agent::kShellResultBytes);
+  ASSERT_LE(shell.size(), agent::kResultBytes);
   ASSERT_EQ(JsonString(shell, "/reply"), "ProjectShellResult") << shell;
   EXPECT_FALSE(shell.contains("Omitted bytes"));
   const auto output = JsonString(shell, "/value/stdout_bytes");
@@ -1787,15 +1760,13 @@ TEST_F(AgentProjectFixture,
                 JsonUInt(shell, "/value/stdout_tail_bytes"),
             output.size());
   const auto hint = JsonString(shell, "/value/hint");
-  EXPECT_TRUE(hint.contains("tool_result_read"));
+  EXPECT_TRUE(hint.contains("\"result:"));
   EXPECT_TRUE(hint.contains(call_id));
   EXPECT_FALSE(JsonString(shell, "/value/full_output_path").empty());
   const auto continuation =
       JsonString(requests[2], "/messages/4/content/0/content");
-  ASSERT_LE(continuation.size(), agent::kToolResultBytes);
-  EXPECT_EQ(JsonString(continuation, "/offset"), "12000");
-  EXPECT_EQ(JsonString(continuation, "/next_offset"), "13024");
-  EXPECT_EQ(JsonString(continuation, "/text"), std::string(1024, '0'));
+  ASSERT_LE(continuation.size(), agent::kResultBytes);
+  EXPECT_TRUE(continuation.contains("SHELL_HEAD")) << continuation;
 }
 
 TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
@@ -1806,7 +1777,7 @@ TEST_F(AgentProjectFixture, CancellingTheConversationStopsItsShellCommand) {
   ModelServer model;
   model.Queue(
       AnthropicTool("shell", "project_shell",
-                          R"({"command":"sleep 20","timeout_ms":30000})"));
+                          R"({"command":"sleep 20"})"));
   Configure(model);
   ASSERT_TRUE(Send(conversation, "Start a command, then wait.").Code().empty());
   // Scratch is private. Wait for the recorded call rather than writing a
@@ -1837,7 +1808,7 @@ TEST_F(AgentProjectFixture,
   const auto conversation = Conversation("external-shell-cancel");
   auto pending = std::async(std::launch::async, [&] {
     return Tool(conversation, "project_shell",
-                R"({"command":"sleep 20","timeout_ms":30000})");
+                R"({"command":"sleep 20"})");
   });
   // Agent exposes toolStarted through EventsRequest reads only.
   const auto deadline = std::chrono::steady_clock::now() + 3s;
@@ -1874,75 +1845,38 @@ TEST_F(AgentProjectFixture, ShellOriginAndApprovalsFromTheModelHaveNoEffect) {
   EXPECT_EQ(Read(directory.path / "project/tsugumi.json"), before);
 }
 
-TEST_F(AgentProjectFixture,
-       ShellHidesControlCredentialsAndCannotSendDirectRPC) {
+// The shell has no sandbox of its own: the command runs with bash as the
+// project's user in its staged workspace, with the project's PATH and Nix
+// through the daemon. The VM and the permissions inside it are the boundary.
+TEST_F(AgentProjectFixture, ShellRunsAsTheProjectUserInItsWorkspace) {
   if (::geteuid() == 0)
     GTEST_SKIP() << "Shell commands require an unprivileged project user";
-  // A command sees only its own workspace and the tools on the project's
-  // PATH, so that is where the probe (this binary) has to be found.
-  const auto probe =
-      std::filesystem::canonical(::testing::internal::GetArgvs().front());
   const std::string inherited = std::getenv("PATH") ? std::getenv("PATH") : "";
-  ASSERT_EQ(
-      ::setenv("PATH", (probe.parent_path().string() + ":" + inherited).c_str(),
-               1),
-      0);
+  const auto remote = std::getenv("NIX_REMOTE");
+  const std::string previous = remote ? remote : "";
+  ASSERT_EQ(::setenv("NIX_REMOTE", "daemon", 1), 0);
   StartProject(true);
-  ASSERT_EQ(::setenv("PATH", inherited.c_str(), 1), 0);
-  const auto conversation = Conversation("shell-isolation");
-  const auto quote = [](const std::string& value) {
-    std::string result = "'";
-    for (const auto c : value)
-      result += c == '\'' ? "'\\''" : std::string(1, c);
-    return result + "'";
-  };
-  auto socket = JsonString(project_ready, "/unix_socket");
-#ifndef __APPLE__
-  // A filesystem alias in the readable project defeats path hiding alone.
-  // The syscall filter must still prevent connecting to this socket inode.
-  const auto alias = directory.path / "project/rpc-alias";
-  std::filesystem::create_hard_link(socket, alias);
-  socket = alias.string();
-#endif
-  client::Options direct_options;
-  direct_options.endpoint = "unix:" + socket;
-  client::Connection direct(direct_options);
-  const auto direct_error = direct.Start().get();
-  ASSERT_FALSE(direct_error) << direct_error.message;
-  direct.Close();
-  std::filesystem::create_symlink(
-      directory.path / "project-control/server.ready",
-      directory.path / "project/control-alias");
-  const auto marker = directory.path / "shared-temporary";
-  Write(marker, "HOST_TEMP_SECRET");
-  auto run = [&](const std::string& command) {
-    const auto result = Tool(conversation, "project_shell",
-                             "{\"command\":" + Quote(command) + "}");
-    if (!result.Code().empty()) throw std::runtime_error(result.Code());
-    return JsonString(result.View(), "/text");
-  };
-  const auto private_tmp =
-      run("test ! -r " +
-          quote((directory.path / "project-control/server.ready").string()) +
-          " && test ! -r " +
-          quote((directory.path / "project/control-alias").string()) +
-          " && test ! -r " + quote(marker.string()) +
-          " && printf private > \"$TMPDIR/diagnostic\" && cat "
-          "\"$TMPDIR/diagnostic\"");
-  EXPECT_EQ(JsonUInt(private_tmp, "/value/exit_code"), 0u);
-  EXPECT_EQ(JsonString(private_tmp, "/value/stdout_bytes"), "private");
-  const auto next = run("test ! -e \"$TMPDIR/diagnostic\"");
-  EXPECT_EQ(JsonUInt(next, "/value/exit_code"), 0u);
+  if (remote)
+    ::setenv("NIX_REMOTE", previous.c_str(), 1);
+  else
+    ::unsetenv("NIX_REMOTE");
   const auto result =
-      run("TSUGUMI_SHELL_PROBE_ENDPOINT=" + quote("unix:" + socket) +
-          " TSUGUMI_SHELL_PROBE_PROJECT=" + quote(project_id) +
-          " TSUGUMI_SHELL_PROBE_TOKEN=" +
-          quote(JsonString(project_ready, "/token")) + " " +
-          quote(probe.filename().string()) +
-          " --gtest_filter=AgentShellProbe.DirectProjectRequest");
-  EXPECT_EQ(JsonUInt(result, "/value/exit_code"), 0u);
-  EXPECT_TRUE(
-      JsonString(result, "/value/stdout_bytes").contains("DIRECT_RPC_BLOCKED"));
+      Tool(Conversation("shell-environment"), "project_shell",
+           R"({"command":"id -u; pwd; printf '%s\n' \"$NIX_REMOTE\" \"$PATH\""})");
+  ASSERT_TRUE(result.Code().empty()) << result.View();
+  const auto value = JsonString(result.View(), "/text");
+  EXPECT_EQ(JsonUInt(value, "/value/exit_code"), 0u) << value;
+  std::istringstream lines(JsonString(value, "/value/stdout_bytes"));
+  std::string uid, cwd, nix_remote, path;
+  std::getline(lines, uid);
+  std::getline(lines, cwd);
+  std::getline(lines, nix_remote);
+  std::getline(lines, path);
+  EXPECT_EQ(uid, std::to_string(::geteuid()));
+  EXPECT_TRUE(cwd.contains("/.tsugumi/agent-files/")) << cwd;
+  EXPECT_TRUE(cwd.contains("/commands/")) << cwd;
+  EXPECT_EQ(nix_remote, "daemon");
+  EXPECT_EQ(path, inherited);
 }
 
 TEST_F(AgentProjectFixture,
@@ -2229,24 +2163,20 @@ TEST_F(AgentProjectFixture,
   ModelServer model;
   const std::vector<std::pair<std::string, std::string>> calls{
       {"project_inspect", "{}"},
-      {"project_file_read", R"({"path":"definitions/secret/_card.json"})"},
-      {"project_file_read", R"({"path":"definitions/allowed/_card.json"})"},
-      {"project_file_read",
+      {"read", R"({"path":"definitions/secret/_card.json"})"},
+      {"read", R"({"path":"definitions/allowed/_card.json"})"},
+      {"read",
        R"({"path":"externals/outer/definitions/child/_card.json"})"},
-      {"project_file_read",
+      {"read",
        R"({"path":"externals/outer/definitions/other/_card.json"})"},
-      {"project_save",
-       R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"secret"}}]})"},
+      {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"secret"}}]})")},
       {"run",
        R"({"base_rev":0,"card":{"segments":["secret"]},"propagate":false})"},
-      {"run_record",
-       R"({"run_id":"not-a-run","card":{"segments":["secret"]}})"},
-      {"log_range", R"({"run_id":"not-a-run","card":{"segments":["secret"]}})"},
-      {"project_save",
-       R"({"base_rev":0,"changes":[{"value_type":"SetProject","value":{"json":"{}"}}]})"},
-      {"project_file_read", R"({"path":"definitions/writer/_card.json"})"},
-      {"project_save",
-       R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"allowed"}}]})"}};
+      {"read", R"({"path":"run:not-a-run/secret"})"},
+      {"read", R"({"path":"run:not-a-run/secret.log"})"},
+      {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"SetProject","value":{"json":"{}"}}]})")},
+      {"read", R"({"path":"definitions/writer/_card.json"})"},
+      {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"allowed"}}]})")}};
   for (size_t i = 0; i < calls.size(); ++i) {
     const auto id = "scope-call-" + std::to_string(i);
     model.Queue(AnthropicTool(id, calls[i].first, calls[i].second));
@@ -2284,7 +2214,7 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
   const auto rev = JsonString(JsonString(Inspect(conversation).View(), "/text"),
                               "/value/rev");
   ModelServer model;
-  model.Queue(AnthropicTool("reserve", "card_id", R"({"name":"Helper card"})"));
+  model.Queue(AnthropicTool("reserve", "tools", R"({"family":"project","action":"card_id","arguments":{"name":"Helper card"}})"));
   Configure(model);
   auto delegated = std::async(std::launch::async, [&] {
     return Tool(
@@ -2318,7 +2248,8 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
       R"({"name":"Helper project","nixPath":[],"canvas":{"cards":[{"id":)" +
       Quote(id) + R"(}],"connections":[]}})";
   model.Queue(AnthropicTool(
-      "save-own", "project_save",
+      "save-own", "tools",
+      R"({"family":"project","action":"save","arguments":)"
       "{\"base_rev\":" + Quote(rev) +
           ",\"changes\":[{\"value_type\":\"SetProject\",\"value\":{\"json\":" +
           Quote(graph) +
@@ -2327,8 +2258,8 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
           Quote(R"({"type":"draft","symbol":"pencil.and.outline"})") +
           ",\"readme\":" + Quote(host::CardReadme(id)) +
           "}},{\"value_type\":\"PutSource\",\"value\":{\"path\":" +
-          Quote(path) + ",\"bytes\":[111,119,110]}}]}"));
-  model.Queue(AnthropicTool("read-own", "project_file_read",
+          Quote(path) + ",\"bytes\":[111,119,110]}}]}}"));
+  model.Queue(AnthropicTool("read-own", "read",
                             "{\"path\":" + Quote(path) + "}"));
   model.Queue(AnthropicText("The new Card is readable and writable."));
   const auto result = delegated.get();
@@ -2344,9 +2275,7 @@ TEST_F(AgentProjectFixture, HelperOwnsTheCardItReservesFromEmptySets) {
   EXPECT_EQ(JsonString(requests[3], "/messages/6/content/0/tool_use_id"), "3");
   EXPECT_FALSE(JsonBool(requests[3], "/messages/6/content/0/is_error"));
   const auto content = JsonString(requests[3], "/messages/6/content/0/content");
-  EXPECT_EQ(JsonString(content, "/reply"), "FileContent");
-  EXPECT_EQ(JsonString(content, "/value/bytes"), "own");
-  EXPECT_TRUE(JsonBool(content, "/value/eof"));
+  EXPECT_EQ(content, "own\n");
   EXPECT_EQ(Read(directory.path / "project" / path), "own");
 }
 

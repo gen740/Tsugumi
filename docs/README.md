@@ -1,6 +1,7 @@
 # Tsugumi user guides
 
-Start with the [README](../README.md) for a walkthrough or use the
+Start with [the problem Tsugumi addresses](Problem.md), follow a demo on screen
+in [Usage](Usage.md#following-an-experiment-on-screen), or use the
 [documentation site](https://gen740.github.io/Tsugumi/) to explore the demos.
 The site also publishes a Markdown catalog at
 [llms.txt](https://gen740.github.io/Tsugumi/llms.txt).
@@ -48,6 +49,7 @@ Language SDK guides and templates live in [tsugumi-kit](https://github.com/gen74
 
 | Document | Contents |
 | --- | --- |
+| [The problem](Problem.md) | The wall and the thread, from three boxes to Cas A |
 | [Philosophy](Philosophy.md) | The purpose, the principles of trials and the meaning of Tsugumi's name |
 | [Background](Background.md) | Why keep the process: handing over to AI, checking results and the laboratory notebook |
 | [Vision](Vision.md) | Teaching, tool building and handing over a Workflow |

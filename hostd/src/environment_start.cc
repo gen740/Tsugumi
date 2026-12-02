@@ -37,6 +37,24 @@ auto Environments::Impl::RefreshRequirements(Entry& entry) -> void {
   if (options.process->Guest())
     entry.requirements = options.process->Requirements(entry.state);
 }
+auto Environments::Impl::RefreshRunningRequirements(Entry& entry) -> bool {
+  using namespace std::chrono_literals;
+  try {
+    RefreshRequirements(entry);
+    return true;
+  } catch (const std::exception&) {
+    // A core that has just died still looks ready until its exit is
+    // reported: in the shared VM the exit reaches this host through the
+    // helper after the core's clients saw their connections close (and come
+    // back to start it again). Wait for that report before giving up.
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (CheckDeath(entry)) return false;
+      std::this_thread::sleep_for(50ms);
+    }
+    throw;
+  }
+}
 auto Environments::Impl::WriteBindings(
     const Entry& entry, const Tsugumi::State::HostPathBindingsT& bindings)
     -> void {
@@ -44,6 +62,24 @@ auto Environments::Impl::WriteBindings(
       std::filesystem::path(entry.state.control_dir) / "host-path-bindings.bin",
       flat::encode<Tsugumi::State::HostPathBindings>(bindings),
       options.process->Guest() ? 0644 : 0600);
+}
+auto Environments::Impl::WriteDeviceBindings(const Entry& entry) -> void {
+  Tsugumi::State::HostDeviceBindingsT bindings;
+  const auto id = fs::read_file(std::filesystem::path(entry.state.project) /
+                                ".tsugumi/project-id");
+  if (options.host_devices && !options.process->Guest() && id &&
+      crypto::is_short_id(*id))
+    for (const auto& binding : options.host_devices(*id).bindings) {
+      auto value = std::make_unique<Tsugumi::State::HostDeviceBindingT>();
+      value->key = binding->scope + binding->name;
+      value->kind = binding->kind;
+      value->device = binding->device;
+      bindings.bindings.push_back(std::move(value));
+    }
+  fs::write_atomic(std::filesystem::path(entry.state.control_dir) /
+                       "host-device-bindings.bin",
+                   flat::encode<Tsugumi::State::HostDeviceBindings>(bindings),
+                   0600);
 }
 auto Environments::Impl::PrepareControl(const Entry& entry) -> void {
   PrivateDirectory(
@@ -155,22 +191,24 @@ auto Environments::Impl::Start(Entry& entry,
   CheckDeath(entry);
   if (ReadReady(entry)) {
     const auto previous = CurrentMounts(entry);
-    RefreshRequirements(entry);
-    const auto next = Plan(entry);
-    // The guest keeps the folders of its start: replacing the shares of a
-    // running project leaves it with files it can no longer reach, so a
-    // different plan starts the project again.
-    if (options.process->Guest() && next.mounts != previous) {
-      if (options.process->Busy(entry.state))
-        throw std::runtime_error(
-            "Stop the active run before changing shared host folders");
-      Stop(entry);
-    } else {
-      WriteBindings(entry, next.host_path_bindings);
-      entry.mounted = next.mounts;
-      Authorize(entry);
-      Notify(entry);
-      return;
+    if (RefreshRunningRequirements(entry)) {
+      const auto next = Plan(entry);
+      // The guest keeps the folders of its start: replacing the shares of a
+      // running project leaves it with files it can no longer reach, so a
+      // different plan starts the project again.
+      if (options.process->Guest() && next.mounts != previous) {
+        if (options.process->Busy(entry.state))
+          throw std::runtime_error(
+              "Stop the active run before changing shared host folders");
+        Stop(entry);
+      } else {
+        WriteBindings(entry, next.host_path_bindings);
+        WriteDeviceBindings(entry);
+        entry.mounted = next.mounts;
+        Authorize(entry);
+        Notify(entry);
+        return;
+      }
     }
   }
   // A previously known process with an unresponsive endpoint still owns the
@@ -255,6 +293,7 @@ auto Environments::Impl::Start(Entry& entry,
     // Recorded before the launch: a launch that fails after the process has
     // started (its reply was lost) leaves a process holding these mounts.
     WriteBindings(entry, launch.host_path_bindings);
+    WriteDeviceBindings(entry);
     entry.mounted = launch.mounts;
     launch.stop = start_stop.get_token();
     if (!launch.stop.stop_requested()) entry.pid = LaunchInSlot(entry, launch);

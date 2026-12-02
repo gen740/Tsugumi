@@ -144,8 +144,15 @@ auto AgentExclude::CheckContent(const std::string& raw) const -> void {
 }
 auto AgentExclude::ProjectText(const std::string& raw,
                                const std::string& prefix) const -> std::string {
-  return j::Encode(FilterProjectGraph(
-      j::Object(raw), [&](const auto& id) { return Card(id, prefix); }));
+  const auto project = j::Object(raw);
+  auto filtered = j::Encode(FilterProjectGraph(
+      project, [&](const auto& id) { return Card(id, prefix); }));
+  // With nothing hidden the document stays as written, so a command or an
+  // edit sees the same bytes as the saved file.
+  if (filtered ==
+      j::Encode(FilterProjectGraph(project, [](const auto&) { return true; })))
+    return raw;
+  return filtered;
 }
 auto AgentExclude::FileText(const std::string& path,
                             const std::string& raw) const -> std::string {

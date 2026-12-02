@@ -10,7 +10,6 @@ const documents = defineCollection({
     title: z.string(),
     markdown: z.string(),
     story: z.boolean(),
-    whole: z.string().optional(),
     previous: z.string().optional(),
     next: z.string().optional(),
   }),
@@ -27,7 +26,6 @@ const documents = defineCollection({
           const data = await parseData({ id, data: {
             source, out, title: story?.title ?? titleOf(source),
             markdown: markdownOut(source, pages), story: Boolean(story),
-            whole: story?.sections ? pages.get(source) : undefined,
             previous: position > 0 ? STORY[position - 1].out : undefined,
             next: position >= 0 ? STORY[position + 1]?.out : undefined,
           } })

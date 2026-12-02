@@ -84,6 +84,7 @@ final class CardEditorModel {
 
   var limitWorkers: [Tsugumi_RPC_ExecutionServiceT] {
     let folders = definition?["grants"]?["hostPaths"]?.array ?? []
+    let devices = definition?["grants"]?["devices"]?.array ?? []
     let gui = definition?["grants"]?["gui"]?.bool == true
     let filesystem = definition?["sandbox"]?["filesystem"]?.bool == true
     return session.executionServices.filter { worker in
@@ -91,6 +92,7 @@ final class CardEditorModel {
             let system = systems.contains(worker.nativeSystem) ? worker.nativeSystem : systems.first,
             worker.systems.contains(system) else { return false }
       if gui && worker.sandbox?.gui != true || !folders.isEmpty && !(filesystem && worker.sandbox?.hostPaths == true) { return false }
+      if !devices.isEmpty && !(filesystem && worker.sandbox?.devices == true) { return false }
       return worker.kind == .local || (filesystem && definition?["sandbox"]?["pid"]?.bool == true && definition?["reuseWorker"]?.bool != true)
     }
   }
@@ -707,6 +709,7 @@ private struct GeneralCategory: View {
           nestedToggle("grants", "network", label: "ネットワークへのアクセスを許可する")
           nestedToggle("grants", "gui", label: "GUI へのアクセスを許可する")
           HostFoldersEditor(model: model)
+          DevicesEditor(model: model)
           TextField("Card シークレット", text: Binding(
             get: { (model.definition?["secrets"]?.array ?? []).compactMap(\.string).joined(separator: "\n") },
             set: { text in
@@ -920,6 +923,50 @@ private struct HostFoldersEditor: View {
     fn(&list)
     var grants = JSONValue.object(model.definition?["grants"]?.object ?? [])
     grants["hostPaths"] = list.isEmpty ? nil : .array(list)
+    model.definition?["grants"] = grants
+  }
+}
+
+private struct DevicesEditor: View {
+  @Bindable var model: CardEditorModel
+
+  var body: some View {
+    let granted = (model.definition?["grants"]?["devices"]?.array ?? []).compactMap(\.string)
+    let scope = model.session.projectPrefix(Array(path(model.cardKey).dropLast())) ?? ""
+    let project = scope.isEmpty ? model.session.project : model.session.external(scope)?.project
+    let names = project?["devices"]?.array?.compactMap { $0["name"]?.string } ?? []
+    let available = names.filter { !granted.contains($0) }
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Text("ホストのデバイスへのアクセスを許可する")
+        Spacer()
+        Menu("デバイスを追加…") {
+          ForEach(available, id: \.self) { name in
+            Button(name) { set(granted + [name]) }
+          }
+        }
+        .disabled(available.isEmpty)
+      }
+      ForEach(granted, id: \.self) { name in
+        HStack(spacing: 6) {
+          VStack(alignment: .leading, spacing: 1) {
+            Text(verbatim: name).font(.callout)
+            Text(verbatim: "TSUGUMI_DEVICE_\(name.uppercased())").font(.caption).foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button { set(granted.filter { $0 != name }) } label: { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
+        }
+      }
+      if available.isEmpty {
+        Text("デバイス名はプロジェクト設定の「ホストデバイス」で宣言できます。")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+  }
+
+  private func set(_ list: [String]) {
+    var grants = JSONValue.object(model.definition?["grants"]?.object ?? [])
+    grants["devices"] = list.isEmpty ? nil : .array(list.map { .string($0) })
     model.definition?["grants"] = grants
   }
 }
