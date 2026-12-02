@@ -154,7 +154,8 @@ def test_a_repository_that_does_not_open_is_left_as_it_is(tmp_path, damage):
     (root / ".gitignore").write_text("own\n")
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     git(root, "add", "-A")
-    git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mine")
+    # The byte-for-byte comparison needs Git to finish touching the fixture.
+    git(root, "-c", "maintenance.auto=false", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "mine")
     if damage in ("objects", "refs"):
         # libgit2 takes such a folder for something other than a repository,
         # as it does one owned by another user. Without objects, initializing
