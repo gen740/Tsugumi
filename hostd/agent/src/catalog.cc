@@ -735,6 +735,10 @@ Catalog::Catalog() {
           tool.spec.name == "artifact_read")
         tool.spec.description +=
             " Pages default to 2048 bytes.";
+      if (tool.spec.name == "run_value_read")
+        tool.spec.description +=
+            " The bytes are the value's FlatBuffer; read "
+            "run:<id>/<card>#<invocation> shows recorded values as JSON.";
       if (tool.spec.name == "log_range")
         tool.spec.description += " Pages default to 2048 bytes.";
       if (tool.spec.name == "run_history" ||
@@ -1011,8 +1015,23 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
   const auto args = json::Object(call.arguments);
   const auto action = json::Text(args, "action");
   if (action.empty()) return call;
-  return {call.id, FamilyTool(json::Text(args, "family"), action, role),
-          json::Get(args, "arguments", "{}")};
+  const auto tool = FamilyTool(json::Text(args, "family"), action, role);
+  auto arguments = json::Get(args, "arguments", "{}");
+  // A Card path written as "outer/inner", as run takes it, where the action
+  // takes the CardPath object.
+  if (const auto* found = Find(tool); found && arguments.starts_with('{')) {
+    auto object = json::Object(arguments);
+    const auto properties = json::Object(
+        json::Get(json::Object(found->spec.input_schema), "properties", "{}"));
+    const auto card = json::Get(object, "card");
+    if (card.starts_with('"') &&
+        json::Text(json::Object(json::Get(properties, "card", "{}")), "type") ==
+            "object") {
+      object["card"] = CardPathObject(json::String(card));
+      arguments = json::Encode(object);
+    }
+  }
+  return {call.id, tool, arguments};
 }
 
 auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const

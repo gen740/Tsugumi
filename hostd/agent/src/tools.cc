@@ -710,6 +710,49 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       result = json::Encode(envelope);
     }
   }
+  // An invocation's record names the artifacts it created, whether or not
+  // its values were recorded: read artifact:<id>/<member> opens them.
+  if (name == "run_record") {
+    auto envelope = json::Object(result);
+    auto value = json::Object(json::Get(envelope, "value", "{}"));
+    const auto summary = json::Object(
+        json::Get(json::Object(json::Get(value, "record", "{}")), "summary", "{}"));
+    const auto invocation = json::Get(summary, "invocation");
+    if (json::Text(envelope, "reply") == "RecordResult" && invocation != "null") {
+      const json::Members query{{"run_id", json::Get(summary, "run_id")},
+                                {"card", json::Get(summary, "card")},
+                                {"invocation", invocation}};
+      const auto page = json::Object(
+          RawProjectCall(project, "artifact_list", json::Encode(query), stop));
+      std::vector<std::string> rows;
+      if (json::Text(page, "reply") == "ArtifactPage")
+        for (const auto& raw : json::Array(json::Get(
+                 json::Object(json::Get(page, "value", "{}")), "artifacts", "[]"))) {
+          const auto artifact = json::Object(raw);
+          try {
+            check_artifact(artifact);
+          } catch (const Failure& error) {
+            if (error.code != FailureCode::not_found) throw;
+            continue;
+          }
+          constexpr size_t kListedMembers = 20;
+          const auto all = json::Array(json::Get(artifact, "members", "[]"));
+          std::vector<std::string> members;
+          for (size_t i = 0; i < all.size() && i < kListedMembers; ++i)
+            members.push_back(json::Get(json::Object(all[i]), "path"));
+          json::Members row{{"id", json::Get(artifact, "artifact_id")},
+                            {"members", json::Encode(members)}};
+          if (all.size() > kListedMembers)
+            row["member_count"] = std::to_string(all.size());
+          rows.push_back(json::Encode(row));
+        }
+      if (!rows.empty()) {
+        value["artifacts"] = json::Encode(rows);
+        envelope["value"] = json::Encode(value);
+        result = json::Encode(envelope);
+      }
+    }
+  }
   return policy.Filter(result, "", recorded);
 }
 
