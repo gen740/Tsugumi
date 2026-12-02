@@ -263,6 +263,7 @@ struct CanvasRunControl: View {
   @State private var activeSince = Date.distantPast
 
   var body: some View {
+    @Bindable var session = session
     let state = session.runStatus?.state ?? .idle
     let label = session.stopRequested ? String(localized: "停止を要求中")
       : (shownActive && !session.runActive ? Tsugumi_Data_RunState.running.label : state.label)
@@ -277,6 +278,11 @@ struct CanvasRunControl: View {
       .accessibilityElement(children: .combine)
       .accessibilityLabel(label)
       .accessibilityValue(elapsed)
+      Divider().frame(height: 14)
+      Toggle("入出力を再利用", isOn: $session.reuseWorkflowOutputs)
+        .toggleStyle(.switch).controlSize(.mini).tint(.teal).fixedSize()
+        .disabled(session.runActive)
+        .help("開始 Card から実行するとき、定義と入力が一致する Card の保存済み出力を使います。")
       // Saved while it runs: the run keeps the revision it started with.
       if session.runActive, let s = session.runStatus, let rev = s.rev, let executed = s.executionRev, executed != session.executionRev {
         Text("実行中の版: rev \(rev)（編集は次の実行に反映）").font(.caption).foregroundStyle(.secondary).fixedSize()

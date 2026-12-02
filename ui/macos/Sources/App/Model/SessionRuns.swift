@@ -195,7 +195,8 @@ extension ProjectSession {
     cardStates[k] = nil
   }
 
-  func run(card: [String], propagate: Bool, reuseRecorded: Bool = false) async throws {
+  func run(card: [String], propagate: Bool, reuseRecorded: Bool? = nil) async throws {
+    let reuse = reuseRecorded ?? (reuseWorkflowOutputs && propagate && card.count == 1 && kind(key(card)) == .trigger)
     _ = await finishDraftEdit()
     guard inlineDraft == nil else {
       throw RPCFailure(kind: .validationFailed, diagnostic: String(localized: "変更を保存できないため実行できません。"))
@@ -207,7 +208,7 @@ extension ProjectSession {
     }
     let op = UUID()
     do {
-      let accepted = try await client.run(baseRev: rev, opId: op, card: card, propagate: propagate, reuseRecorded: reuseRecorded)
+      let accepted = try await client.run(baseRev: rev, opId: op, card: card, propagate: propagate, reuseRecorded: reuse)
       // A fast or empty run may already have reported newer state.
       if currentRunId != accepted.run.runId {
         runStatus = accepted.run

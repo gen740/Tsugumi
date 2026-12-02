@@ -379,6 +379,8 @@
   "この Card が実行されると、ここに段階ごとのログが出ます。実行中は出力をそのまま追います。": "When this Card runs, its log appears here by stage. While it runs, the output is followed as it comes.",
   "Run {0} の出力を再利用": {"text": "Reused output from Run {0}", "mac": ["@"]},
   "出力の再利用元": "Recorded output source",
+  "入出力を再利用": "Reuse Recorded I/O",
+  "開始 Card から実行するとき、定義と入力が一致する Card の保存済み出力を使います。": "When running from the start Card, reuse saved outputs for Cards with matching definitions and inputs.",
   "記録済みの入出力を再利用して実行": "Run Reusing Recorded Inputs and Outputs",
   "この Card のファイルアクセス制限を解除しますか？": "Remove this Card's file access restrictions?",
   "この Card の入力": "This Card's input",
