@@ -600,10 +600,18 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   }
 
   auto reject_missing_inputs(NodeRt& node) -> void {
-    node.last_failure = FailureData::make(
-        FailureKind::input_missing,
-        "start at the workflow trigger to supply the connected inputs",
-        {{"card", path_key(node.node->path)}});
+    std::string diagnostic =
+        "start at the workflow trigger to supply the connected inputs";
+    std::string triggers;
+    for (const auto& candidate : doc_->resolution->nodes) {
+      if (candidate.is_virtual || candidate.kind != CardType::Trigger) continue;
+      if (!triggers.empty()) triggers += ", ";
+      triggers += path_key(candidate.path);
+    }
+    if (!triggers.empty()) diagnostic += " (available: " + triggers + ")";
+    node.last_failure =
+        FailureData::make(FailureKind::input_missing, diagnostic,
+                          {{"card", path_key(node.node->path)}});
     start_failure_ = node.last_failure;
     node.halted = true;
     node.last = CardState::failed;
