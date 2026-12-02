@@ -14,11 +14,13 @@ final class EnvironmentSetupTests: XCTestCase {
     XCTAssertFalse(status.ready)
   }
 
-  func testMissingLaunchAgentOffersHostRecovery() async {
-    let status = await EnvironmentManager.SetupStatus.query { throw HostAgent.MissingJob() }
-    XCTAssertEqual(status, .hostServiceStopped)
-    XCTAssertTrue(status.canRestartHost)
-    XCTAssertFalse(status.ready)
+  func testLaunchAgentStartupFailuresOfferHostRecovery() async {
+    for failure in [HostAgent.StartFailure.missingJob, .exitedBeforeReady] {
+      let status = await EnvironmentManager.SetupStatus.query { throw failure }
+      XCTAssertEqual(status, .hostServiceStopped(failure))
+      XCTAssertTrue(status.canRestartHost)
+      XCTAssertFalse(status.ready)
+    }
   }
 
   func testHostLockStartupFailureShowsTheHolderAndHowToRetry() async {

@@ -304,17 +304,19 @@ public actor CoreHostClient {
   public func recoverHostAgent() async throws {
     if let opening { _ = try? await opening.value }
     guard let agent = hostAgent, Self.liveHost(stateDirectory) == nil else { return }
-    _ = try await Self.startAgent(agent, state: stateDirectory, recoverMissingJob: true)
+    _ = try await Self.startAgent(agent, state: stateDirectory, recoverRegistration: true)
   }
 
   /// The app's own host: launchd runs it from the app's launch agent. A host
   /// that starts or stops (any client's) holds host.starting; once it is free,
   /// the folder has a ready host, a holder without readiness, or nobody, and
   /// only then is the agent started. Its process either publishes host.ready
-  /// or ends (another host won the folder, or it failed: host.log says why).
-  static func startAgent(_ agent: HostAgent, state: URL, recoverMissingJob: Bool = false) async throws -> Tsugumi_Host_HostReadyT {
+  /// or ends before readiness, possibly before hostd itself could run.
+  static func startAgent(_ agent: HostAgent, state: URL, recoverRegistration: Bool = false) async throws -> Tsugumi_Host_HostReadyT {
     try agent.prepare()
     var attempts = 0
+    var mayRenew = recoverRegistration
+    var failure: HostAgent.StartFailure?
     while true {
       guard !HostProcessLifetime.shared.isEnding else { throw CancellationError() }
       switch HostStartingLock.quiet(state) {
@@ -325,11 +327,19 @@ public actor CoreHostClient {
       case .locked(let locked)?: throw CoreHostFailure.hostStateLocked(locked)
       case .empty?: break
       }
-      guard attempts < 3 else {
-        throw CoreHostFailure(code: .unavailable, message: "The host service exited during startup; see \(state.appendingPathComponent("host.log").path)")
+      if let failure {
+        if mayRenew {
+          // The previous job is absent or has exited and no host owns the folder.
+          try agent.renewRegistration()
+          mayRenew = false
+        } else if failure == .missingJob || attempts >= 3 {
+          throw failure
+        }
       }
       attempts += 1
-      let pid = try agent.start(recoverMissingJob: recoverMissingJob)
+      let pid: Int32
+      do { pid = try agent.kickstart(agent.label) }
+      catch HostAgent.StartFailure.missingJob { failure = .missingJob; continue }
       HostProcessLifetime.shared.launched(pid)
       defer { HostProcessLifetime.shared.becameReady(pid) }
       while kill(pid, 0) == 0 || errno == EPERM {
@@ -337,6 +347,7 @@ public actor CoreHostClient {
         guard !HostProcessLifetime.shared.isEnding else { throw CancellationError() }
         try await Task.sleep(for: .milliseconds(100))
       }
+      failure = .exitedBeforeReady
     }
   }
 

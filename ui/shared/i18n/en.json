@@ -39,6 +39,7 @@
   "ホストサービスの起動を許可してください": "Allow the host service to start",
   "ログイン項目を開く": "Open Login Items",
   "ホストサービスを再起動": "Restart Host Service",
+  "ホストサービスが起動中に終了しました": "The host service exited during startup",
   "ホストサービスが停止しています": "The host service is stopped",
   "再起動すると、開いているプロジェクトに再接続します。": "Restarting reconnects your open projects.",
   "{0}（PID {1}）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。": {"text": "{0} (PID {1}) has this project's conversations open. Quit that process, then reload to open them here.", "mac": ["@", "@"]},

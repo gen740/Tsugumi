@@ -105,25 +105,19 @@ import TsugumiTestSupport
     }
   }
 
-  @Test func retryRestoresAnApprovedJobMissingFromLaunchd() throws {
-    let registration = Registration(.enabled)
-    var starts = 0
-    let host = agent(registration) { _ in
-      starts += 1
-      if starts < 3 { throw HostAgent.MissingJob() }
-      return 42
+  @Test func retryRespectsLoginItemsApproval() async {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let registration = Registration(.enabled, afterRegister: .requiresApproval)
+    let host = agent(registration) { _ in throw HostAgent.StartFailure.missingJob }
+    await #expect(throws: CoreHostFailure.self) {
+      try await CoreHostClient.startAgent(host, state: root, recoverRegistration: true)
     }
-    #expect(throws: HostAgent.MissingJob.self) { try host.start() }
-    #expect(registration.unregistered == 0)
-    #expect(try host.start(recoverMissingJob: true) == 42)
+    #expect(host.requiresApproval)
     #expect(registration.unregistered == 1 && registration.registered == 1)
-  }
-
-  @Test func retryRespectsLoginItemsApproval() {
-    let registration = Registration(.requiresApproval)
-    let host = agent(registration) { _ in throw HostAgent.MissingJob() }
-    #expect(throws: CoreHostFailure.self) { try host.start(recoverMissingJob: true) }
-    #expect(registration.unregistered == 0 && registration.registered == 0)
+    await #expect(throws: CoreHostFailure.self) {
+      try await CoreHostClient.startAgent(host, state: root, recoverRegistration: true)
+    }
+    #expect(registration.unregistered == 1 && registration.registered == 1)
   }
 
   @Test func theUpdateUnregistersTheAgent() {
@@ -175,26 +169,48 @@ import TsugumiTestSupport
     #expect(kicks == 0)
   }
 
-  /// A process that ends without readiness (host.log says why) is started a
-  /// few times, then the client gives up with where to look.
-  @Test(.timeLimit(.minutes(1))) func anAgentThatNeverBecomesReadyFails() async throws {
+  private func exitedPID() throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+    try process.run()
+    process.waitUntilExit()
+    return process.processIdentifier
+  }
+
+  @Test(arguments: [HostAgent.StartFailure.missingJob, .exitedBeforeReady])
+  func restartingAStoppedAgentRenewsItsRegistration(failure: HostAgent.StartFailure) async throws {
     defer { try? FileManager.default.removeItem(at: root) }
-    let state = root.appendingPathComponent("host-core")
-    try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
+    let registration = Registration(.enabled)
+    var holder: FixtureHostLock?
+    defer { holder?.release() }
+    let stale = agent(registration) { _ in
+      if registration.registered == 0 {
+        if failure == .missingJob { throw failure }
+        return try exitedPID()
+      }
+      let lock = try FixtureHostLock(state: root)
+      holder = lock
+      try hostReadyBytes(pid: lock.pid, unixSocket: "/nowhere/agent.sock", hostSocket: "/nowhere/host.sock", userToken: "t")
+        .write(to: root.appendingPathComponent("host.ready"))
+      return lock.pid
+    }
+    await #expect(throws: failure) { try await CoreHostClient.startAgent(stale, state: root) }
+    #expect(registration.unregistered == 0)
+    let ready = try await CoreHostClient.startAgent(stale, state: root, recoverRegistration: true)
+    #expect(ready.pid == Int64(try #require(holder).pid))
+    _ = try await CoreHostClient.startAgent(stale, state: root, recoverRegistration: true)
+    #expect(registration.unregistered == 1 && registration.registered == 1)
+  }
+
+  @Test func recoveryRenewsAtMostOnceIfTheAgentKeepsExiting() async throws {
+    defer { try? FileManager.default.removeItem(at: root) }
+    let registration = Registration(.enabled)
     var kicks = 0
-    let failing = agent(Registration(.enabled)) { _ in
-      kicks += 1
-      let process = Process()
-      process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
-      try process.run()
-      process.waitUntilExit()
-      return process.processIdentifier
+    let failing = agent(registration) { _ in kicks += 1; return try exitedPID() }
+    await #expect(throws: HostAgent.StartFailure.exitedBeforeReady) {
+      try await CoreHostClient.startAgent(failing, state: root, recoverRegistration: true)
     }
-    await #expect {
-      _ = try await CoreHostClient.startAgent(failing, state: state)
-    } throws: { error in
-      "\(error)".contains("host.log")
-    }
+    #expect(registration.unregistered == 1 && registration.registered == 1)
     #expect(kicks == 3)
   }
 }
