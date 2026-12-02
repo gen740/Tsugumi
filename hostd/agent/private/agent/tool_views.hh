@@ -2,9 +2,12 @@
 // reply; these views shape it for a model's context.
 #pragma once
 
+#include <expected>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "tsugumi/util/json_object.hh"
 
@@ -23,6 +26,15 @@ auto InspectSummary(const json::Members& snapshot,
 /** A SaveResult as what changed, the diagnostics and the changed Cards'
  *  resolved ports, without the echoed documents. */
 auto SaveSummary(const json::Members& save) -> json::Members;
+
+/** The side and port a read of run:<id>/<card>#<n>/<side>/<port> names. */
+auto RecordValueRead(std::string_view path)
+    -> std::optional<std::pair<std::string, std::string>>;
+
+/** One value of a RecordResult reply, decoded and indented. */
+auto RecordValueText(std::string_view reply, const std::string& side,
+                     const std::string& port)
+    -> std::expected<std::string, std::string>;
 
 /** The model's view of a tool's reply text. arguments are the resolved
  *  call's arguments. */

@@ -45,14 +45,20 @@ auto ReadLines(const std::string& text, const json::Members& args,
       1, json::UInt(json::Get(args, "offset", "1"), 1));
   const auto wanted = json::UInt(json::Get(args, "limit", "0"), 0);
   std::vector<std::string_view> lines;
-  for (size_t at = 0; at <= text.size();) {
+  bool wrapped = false;
+  for (size_t at = 0; at < text.size();) {
     const auto end = text.find('\n', at);
-    if (end == std::string::npos) {
-      if (at < text.size()) lines.push_back(std::string_view(text).substr(at));
-      break;
+    const auto length = end == std::string::npos ? text.size() - at : end - at;
+    auto rest = std::string_view(text).substr(at, length);
+    while (rest.size() > kReadBytes) {
+      auto split = kReadBytes;
+      while ((static_cast<unsigned char>(rest[split]) & 0xc0) == 0x80) --split;
+      lines.push_back(rest.substr(0, split));
+      rest.remove_prefix(split);
+      wrapped = true;
     }
-    lines.push_back(std::string_view(text).substr(at, end - at));
-    at = end + 1;
+    lines.push_back(rest);
+    at += length + 1;
   }
   if (lines.empty()) return std::string(origin);
   if (first > lines.size())
@@ -65,14 +71,17 @@ auto ReadLines(const std::string& text, const json::Members& args,
     if (wanted && line - first == wanted) break;
     const auto& value = lines[line - 1];
     if (!out.empty() && out.size() + value.size() + 1 > kReadBytes) break;
-    out.append(value.substr(0, kReadBytes)).push_back('\n');
+    out.append(value);
+    const auto end = value.data() + value.size();
+    if (end == text.data() + text.size() || *end == '\n') out.push_back('\n');
   }
-  if (line <= lines.size() || !origin.empty())
+  if (line <= lines.size() || wrapped || !origin.empty())
     out += "\n[Lines " + std::to_string(first) + "-" +
            std::to_string(line - 1) + " of " + std::to_string(lines.size()) +
            (line <= lines.size()
                 ? "; offset " + std::to_string(line) + " continues"
                 : std::string()) +
+           (wrapped ? "; long lines count as 16 KiB segments" : "") +
            (origin.empty() ? std::string() : "; " + std::string(origin)) + ".]";
   return out;
 }
@@ -605,6 +614,15 @@ auto ToolDispatch::ForModel(ModelRole role, const ToolCall& requested, ToolResul
   } catch (const std::exception&) {
   }
   const auto args = LenientObject(call.arguments).value_or(json::Members{});
+  if (requested.name == "read" && call.name == "run_record" && !result.is_error) {
+    const auto read = LenientObject(requested.arguments).value_or(json::Members{});
+    if (const auto port = RecordValueRead(json::Text(read, "path"))) {
+      const auto value = RecordValueText(result.text, port->first, port->second);
+      if (!value) return {value.error(), true, {}, std::move(result.resource_ids)};
+      result.text = ReadLines(*value, read, {});
+      return result;
+    }
+  }
   result.text = ModelView(call.name, args, std::move(result.text),
                           call.name == "run_record" && catalog.Allows("run_value_read", role));
   if (requested.name == "read")

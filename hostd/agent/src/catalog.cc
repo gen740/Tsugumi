@@ -971,7 +971,9 @@ auto ReadCall(const json::Members& args) -> std::pair<std::string, json::Members
     } else {
       auto card = run.substr(slash + 1);
       if (const auto at = card.find('#'); at != std::string::npos) {
-        query["invocation"] = json::Quote(card.substr(at + 1));
+        // #<n>/<side>/<port> reads one value of the record (ToolDispatch).
+        const auto number = card.substr(at + 1);
+        query["invocation"] = json::Quote(number.substr(0, number.find('/')));
         card.resize(at);
       } else if (stream.empty()) {
         query["follow_latest"] = "true";

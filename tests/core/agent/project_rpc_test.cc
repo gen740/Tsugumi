@@ -438,6 +438,32 @@ TEST_F(AgentProjectFixture, LargeReadsReachTheModelAsLinePages) {
       << continued;
 }
 
+TEST_F(AgentProjectFixture, LongReadLinesContinueAtACharacterBoundary) {
+  const auto prefix = std::string(16383, 'x');
+  Write(directory.path / "project/definitions/data/_card.json",
+        R"({"type":"draft","symbol":"pencil.and.outline"})");
+  Write(directory.path / "project/definitions/data/src/line.txt",
+        prefix + "終tail");
+  StartProject();
+  const auto conversation = Conversation("long-line");
+  ModelServer model;
+  model.Queue(AnthropicTool("head", "read",
+                            R"({"path":"definitions/data/src/line.txt"})"));
+  model.Queue(AnthropicTool("tail", "read",
+                            R"({"path":"definitions/data/src/line.txt","offset":2})"));
+  model.Queue(AnthropicText("Read both pages."));
+  Configure(model);
+  ASSERT_TRUE(Send(conversation, "Read both pages.").Code().empty());
+  WaitUntilIdle(conversation);
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 3u);
+  const auto head = JsonString(requests[1], "/messages/2/content/0/content");
+  EXPECT_TRUE(head.starts_with(prefix + "\n[Lines ")) << head.substr(prefix.size());
+  EXPECT_TRUE(head.contains("offset 2 continues"));
+  EXPECT_TRUE(JsonString(requests[2], "/messages/4/content/0/content")
+                  .starts_with("終tail\n"));
+}
+
 // A helper's workspace links its own scratch. The shell has no sandbox of its
 // own, so this is the helper's working layout, not a boundary: other
 // scratch folders belong to the same project user.

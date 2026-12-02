@@ -73,6 +73,41 @@ TEST(ToolViews, NonInlineValueNamesItsCallableReadForTheRole) {
             json::Object(R"({"run_id":"r","card":{"segments":["c"]},"invocation":"2","side":"output","port":"p"})"));
 }
 
+TEST(ToolViews, ALargeValueShowsItsBeginningAndTheReadForAllOfIt) {
+  const std::string region(10000, 'x');
+  const auto record = json::Encode(json::Members{
+      {"reply", json::Quote("RecordResult")},
+      {"value", json::Encode(json::Members{
+                    {"record", json::Encode(json::Members{
+                                   {"summary", R"({"run_id":"7","card":{"segments":["outer","agg"]},"invocation":"3"})"},
+                                   {"outputs", "[" + RecordedValue(R"({"region":")" + region + R"(","total":5})") + "]"},
+                                   {"inputs", "[]"}})}})}});
+  const auto text = ModelView("run_record", {}, record);
+  EXPECT_LT(text.size(), 6000u) << text.size();
+  const auto port = json::Object(json::Array(json::Get(
+      json::Object(json::Get(json::Object(json::Get(json::Object(text), "value")), "record")),
+      "outputs"))[0]);
+  EXPECT_FALSE(port.contains("value"));
+  EXPECT_EQ(json::Text(port, "value_head").size(), 4096u);
+  EXPECT_TRUE(json::Text(port, "value_head").contains("xxxxxxxx")) << json::Text(port, "value_head").substr(0, 80);
+  const auto note = json::Text(port, "value_note");
+  EXPECT_TRUE(note.starts_with("The first 4096 of 100")) << note;
+  EXPECT_TRUE(note.contains(R"({"path":"run:7/outer/agg#3/output/summary"})")) << note;
+
+  // That read gives the whole value, indented, from the unshaped record.
+  const auto read = RecordValueRead("run:7/outer/agg#3/output/summary");
+  ASSERT_TRUE(read);
+  EXPECT_EQ(read->first, "output");
+  EXPECT_EQ(read->second, "summary");
+  const auto whole = RecordValueText(record, "output", "summary");
+  ASSERT_TRUE(whole) << whole.error();
+  EXPECT_TRUE(whole->contains("\n  \"region\": \"" + region + "\",\n")) << *whole;
+  EXPECT_EQ(RecordValueText(record, "input", "summary").error(),
+            "The record holds no value for input summary");
+  EXPECT_FALSE(RecordValueRead("run:7/outer/agg#3"));
+  EXPECT_FALSE(RecordValueRead("run:7/agg.log"));
+}
+
 TEST(ToolViews, AValueThatDoesNotMatchItsSchemaSaysSo) {
   auto value = json::Object(RecordedValue(R"({"region":"West"})"));
   value["inline_bytes"] = Base64("not a flatbuffer");

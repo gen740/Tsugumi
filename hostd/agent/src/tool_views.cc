@@ -25,8 +25,12 @@ auto CardName(const std::string& card) -> std::string {
   return out;
 }
 
+// A decoded value longer than this shows its beginning in a run record; read
+// takes the whole value by lines (RecordValueRead).
+constexpr size_t kValueBytes = 4096;
+
 auto DecodeValue(const std::string& schema, const std::string& root,
-                 const std::string& bytes)
+                 const std::string& bytes, int indent = -1)
     -> std::expected<std::string, std::string> {
   const auto* schema_data = reinterpret_cast<const uint8_t*>(schema.data());
   flatbuffers::Verifier verifier(schema_data, schema.size());
@@ -41,7 +45,7 @@ auto DecodeValue(const std::string& schema, const std::string& root,
   flatbuffers::Parser parser;
   parser.opts.strict_json = true;
   parser.opts.output_default_scalars_in_json = true;
-  parser.opts.indent_step = -1;
+  parser.opts.indent_step = indent;
   if (!parser.Deserialize(schema_data, schema.size()) ||
       !parser.SetRootType(root.c_str()))
     return std::unexpected(parser.error_.empty() ? "cannot load the schema"
@@ -339,6 +343,42 @@ auto SaveSummary(const json::Members& save) -> json::Members {
   return out;
 }
 
+auto RecordValueRead(std::string_view path)
+    -> std::optional<std::pair<std::string, std::string>> {
+  if (!path.starts_with("run:")) return std::nullopt;
+  const auto hash = path.find('#');
+  if (hash == std::string_view::npos) return std::nullopt;
+  const auto slash = path.find('/', hash);
+  if (slash == std::string_view::npos) return std::nullopt;
+  const auto rest = path.substr(slash + 1);
+  const auto split = rest.find('/');
+  if (split == std::string_view::npos) return std::pair{std::string(rest), std::string()};
+  return std::pair{std::string(rest.substr(0, split)), std::string(rest.substr(split + 1))};
+}
+
+auto RecordValueText(std::string_view reply, const std::string& side,
+                     const std::string& port)
+    -> std::expected<std::string, std::string> {
+  if (side != "input" && side != "output")
+    return std::unexpected("The side is input or output, not " + side);
+  const auto record = json::Object(json::Get(
+      json::Object(json::Get(json::Object(reply), "value", "{}")), "record", "{}"));
+  for (const auto& raw : json::Array(json::Get(record, side + "s", "[]"))) {
+    auto value = json::Object(raw);
+    if (json::Text(value, "name") != port) continue;
+    if (json::Get(value, "inline_bytes") == "null")
+      break;
+    try {
+      return DecodeValue(host::DecodeSourceBytes(value.at("schema_bfbs")),
+                         json::Text(value, "root_type"),
+                         host::DecodeSourceBytes(value.at("inline_bytes")), 2);
+    } catch (const std::exception& error) {
+      return std::unexpected(std::string(error.what()));
+    }
+  }
+  return std::unexpected("The record holds no value for " + side + " " + port);
+}
+
 auto ModelView(std::string_view tool, const json::Members& arguments,
                std::string text, bool can_read_values) -> std::string {
   // A tool's text is the core's reply, or prose from the host or a failure.
@@ -357,21 +397,48 @@ auto ModelView(std::string_view tool, const json::Members& arguments,
     value = SaveSummary(value);
   if (const auto save = json::Get(value, "save"); save != "null")
     value["save"] = json::Encode(SaveSummary(json::Object(save)));
-  if (reply == "RecordResult" && can_read_values && value.contains("record")) {
+  if (reply == "RecordResult" && value.contains("record")) {
     auto record = json::Object(value.at("record"));
     const auto summary = json::Object(json::Get(record, "summary", "{}"));
+    const auto run_id = json::Get(summary, "run_id", json::Get(arguments, "run_id"));
+    const auto card = json::Get(summary, "card", json::Get(arguments, "card"));
+    const auto invocation =
+        json::Get(summary, "invocation", json::Get(value, "selected_invocation"));
     for (const auto* field : {"inputs", "outputs"}) {
       if (!record.contains(field)) continue;
+      const std::string side = std::string_view(field) == "inputs" ? "input" : "output";
       auto ports = json::Array(record.at(field));
       for (auto& raw : ports) {
         auto port = json::Object(raw);
-        if (json::Get(port, "inline_bytes") != "null" ||
-            json::Get(port, "content_hash") == "null") continue;
-        json::Members query{{"run_id", json::Get(summary, "run_id", json::Get(arguments, "run_id"))},
-                            {"card", json::Get(summary, "card", json::Get(arguments, "card"))},
-                            {"side", json::Quote(std::string_view(field) == "inputs" ? "input" : "output")},
+        if (json::Get(port, "inline_bytes") != "null") {
+          // A large value: its beginning, and the read that pages all of it.
+          port = json::Object(ReadableValue(std::move(port)));
+          const auto decoded = json::Get(port, "value");
+          if (decoded.size() <= kValueBytes || invocation == "null") {
+            raw = json::Encode(port);
+            continue;
+          }
+          auto head = kValueBytes;
+          while (head && (static_cast<unsigned char>(decoded[head]) & 0xc0) == 0x80)
+            --head;
+          const auto path = "run:" + json::String(run_id, run_id) + "/" + CardName(card) +
+                            "#" + json::String(invocation, invocation) + "/" + side + "/" +
+                            json::Text(port, "name");
+          port.erase("value");
+          port["value_head"] = json::Quote(decoded.substr(0, head));
+          port["value_note"] = json::Quote(
+              "The first " + std::to_string(head) + " of " + std::to_string(decoded.size()) +
+              " bytes of the decoded value; read " +
+              json::Encode(json::Members{{"path", json::Quote(path)}}) +
+              " gives all of it by lines.");
+          raw = json::Encode(port);
+          continue;
+        }
+        if (!can_read_values || json::Get(port, "content_hash") == "null") continue;
+        json::Members query{{"run_id", run_id},
+                            {"card", card},
+                            {"side", json::Quote(side)},
                             {"port", port.at("name")}};
-        const auto invocation = json::Get(summary, "invocation", json::Get(value, "selected_invocation"));
         if (invocation == "null") {
           port["value_note"] = json::Quote("The runs family's invocations action lists the invocation numbers.");
         } else {
