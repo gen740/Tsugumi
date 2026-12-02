@@ -14,7 +14,6 @@ namespace f = std::filesystem;
 namespace {
 
 auto Words(const std::string& name) -> std::vector<std::string> {
-  if (name == "nix_path_lock_update") return {"lock", "update"};
   std::vector<std::string> out;
   std::stringstream s(name);
   for (std::string word; std::getline(s, word, '_');) out.push_back(word);
@@ -77,10 +76,10 @@ auto Help(const ToolInfo& tool) -> void {
   std::cout << "  --json <object>   all arguments as one JSON object\n";
   if (!tool.name.starts_with("agent_"))
     std::cout << "  --project <folder> the project (default: the folder with tsugumi.json at or above this one)\n";
-  if (tool.name == "evaluate_nix")
+  if (tool.name == "sdk_evaluate_nix")
     std::cout << R"(
 Example:
-  tsugumi evaluate nix --card '{"segments":["plot"]}' --expression '(import ./. { inherit params inputs; }).api' --build
+  tsugumi sdk evaluate nix --card '{"segments":["plot"]}' --expression '(import ./. { inherit params inputs; }).api' --build
 )";
 }
 
@@ -213,15 +212,12 @@ auto PrintTools(const f::path& executable) -> void {
 auto RunTool(const f::path& executable, std::vector<std::string> args) -> std::optional<int> {
   AgentTools tools(LaunchFromEnvironment(
       executable, args.empty() ? "tsugumi" : "tsugumi " + args.front()));
-  // History is a direct Agent tool. Both CLI spellings use its schema and cursor.
-  if (args.size() >= 2 && args[0] == "runs" && args[1] == "list") {
-    args[0] = "run";
-    args[1] = "history";
-  }
   const auto catalog = tools.Catalog();
   const auto families = Families(catalog);
-  if (!args.empty() && std::ranges::contains(families, args[0])) {
-    // A family action (`tsugumi runs status ...`): its schema comes from the
+  // A listed tool may begin with a family's name (`tsugumi project inspect`
+  // beside the project family's `tsugumi project validate`).
+  if (!args.empty() && std::ranges::contains(families, args[0]) && !Find(catalog, args).first) {
+    // A family action (`tsugumi runs history ...`): its schema comes from the
     // project's `tools` listing, and the call goes through `tools`.
     const auto& family = args[0];
     tools.Show(ProjectFolder(ProjectOption(args)), false, false);
@@ -229,7 +225,6 @@ auto RunTool(const f::path& executable, std::vector<std::string> args) -> std::o
     const auto [action, used] = Find(actions, args);
     if (!action) {
       std::cout << "tsugumi " << family << " <action> [options]\n\nActions:\n";
-      if (family == "runs") std::cout << "  runs list - list a page of run history\n";
       for (const auto& a : actions)
         std::cout << "  " << Spoken(a.name) << " - " << a.description.substr(0, a.description.find('\n')) << '\n';
       return args.size() == 1 || args[1] == "--help" || args[1] == "-h" ? 0 : 64;

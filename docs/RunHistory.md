@@ -8,9 +8,10 @@ A **Partial run** (**部分実行**) consumes saved inputs when running one Card
 
 The RPC exposes `RunStatus.partial_run` and `RunStatus.uses_partial_result` in status replies, `RunSummary.status` in run lists, and run events. These flags are stored with the run in the primary history, independently of whether input/output bytes or artifacts are kept.
 
-From the CLI, `tsugumi runs list --project <folder>` returns one page, newest
+From the CLI, `tsugumi runs history --project <folder>` returns one page, newest
 first. Pass the returned `next_cursor` as `--cursor` for the next page.
-The Agent uses `run_history` with the same cursor. Both default to eight runs.
+The Agent uses the runs family's `history` action with the same cursor. Both
+default to eight runs.
 Use `run_status` for a run's failure diagnostic and `run_record` for an
 invocation's details.
 

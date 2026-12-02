@@ -38,6 +38,8 @@ auto Link::Open() const -> bool {
 }
 
 auto Link::Close() -> void {
+  // Outside the lock: the hook's stop callbacks may send on this link.
+  if (closing && Open()) closing();
   {
     std::lock_guard lock(mutex_);
     if (!open_) return;

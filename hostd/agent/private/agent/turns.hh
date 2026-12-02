@@ -122,6 +122,8 @@ struct Turns {
   struct Job {
     std::string project;
     std::shared_ptr<std::jthread> worker;
+    // Stops the worker when the Agent shuts down.
+    std::shared_ptr<std::stop_callback<std::function<void()>>> on_shutdown;
   };
   std::map<std::string, Job> jobs;
   std::set<std::string> running;

@@ -60,7 +60,7 @@ The same tools are subcommands of the `tsugumi` command, generated from the cata
 
 ```bash
 tsugumi --help                      # the tools and families
-tsugumi run plan --help             # one tool's options, from its schema
+tsugumi runs plan --help            # one tool's options, from its schema
 tsugumi project inspect             # the project at or above this folder (or --project <folder>)
 tsugumi run status --run-id <id>    # a run's status
 tsugumi runs cancel --run-id <id>   # a family action (through the `tools` tool)
@@ -78,8 +78,8 @@ family can clear the project cache and delete run history, and `versions`
 can check out a saved version. In the shared VM, `project_shell` can edit
 sources of writable Cards and use private scratch. Attached folders are
 read-only. A successful command saves its source changes together. Use
-`project_edit` for Card metadata and schemas. The `canvas` family's
-`delete_cards` (`tsugumi canvas delete cards --base-rev <rev> --cards
+`edit` for Card metadata and schemas. The `project` family's
+`delete_cards` (`tsugumi project delete cards --base-rev <rev> --cards
 outer/step`, one `--cards` per Card) deletes Cards as the canvas does: their wires, layout and a
 Card in Card's project go in the same save, which versions keep. Widening a Card's permissions
 still requires the person's approval, including on external reload.

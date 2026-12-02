@@ -628,8 +628,11 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                 const auto* previous = conversations->State(id).Turn(turn);
                 const bool explicitly_cancelled =
                     previous && previous->state == "cancelled";
-                final_state = stopping && !explicitly_cancelled ? "interrupted"
-                                                                : "cancelled";
+                // The shutdown is requested before hostd's waiting calls
+                // fail; stopping is set only after.
+                final_state = shutdown.stop_requested() && !explicitly_cancelled
+                                  ? "interrupted"
+                                  : "cancelled";
               }
               ConversationStore::Batch tx(*conversations, id);
               if (approval_digest && final_state == "finished")
@@ -665,7 +668,14 @@ auto Turns::Start(bool human, const std::string& id, const std::string& turn,
                 // unavailable.
               }
             }
-          })};
+          }),
+      nullptr};
+  jobs[id].on_shutdown =
+      std::make_shared<std::stop_callback<std::function<void()>>>(
+          shutdown.get_token(),
+          [source = jobs[id].worker->get_stop_source()]() mutable {
+            source.request_stop();
+          });
 }
 
 auto Turns::SummaryReply(uint64_t id, std::string_view raw) -> std::string {

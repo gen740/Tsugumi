@@ -321,9 +321,11 @@ auto main(int argc, char** argv) -> int {
     if (command == "host-device") return HostDevices(executable, args);
     if (command == "web") return Open(executable, {args.begin() + 1, args.end()});
     if (command == "call") return RunCall(executable, {args.begin() + 1, args.end()});
-    if (command == "lock" && args.size() > 2 && args[1] == "update" &&
-        !args[2].starts_with("-"))
-      args.insert(args.begin() + 2, "--name");
+    // `tsugumi lock update [name]` is the sdk family's lock_update action.
+    if (command == "lock" && args.size() > 1 && args[1] == "update") {
+      args.insert(args.begin(), "sdk");
+      if (args.size() > 3 && !args[3].starts_with("-")) args.insert(args.begin() + 3, "--name");
+    }
     if (const auto status = RunTool(executable, args)) return *status;
     Usage();
     return 64;

@@ -43,7 +43,7 @@ The Agent's `evaluate_nix` tool evaluates a short expression on the local system
 Evaluation returns bounded JSON. A derivation evaluates to its output path. With `build: true`, the expression must yield a derivation. The tool builds it in the Nix sandbox and returns regular files as relative paths and bytes, capped at 2,000 entries and 8 MiB of paths and file bytes. A failed build returns the end of its log, up to 256 KiB. **Build SDK** evaluates `(import ./. { inherit params inputs; }).api` with `build: true` and opens `share/tsugumi/api/` read-only.
 
 ```sh
-tsugumi evaluate nix --project /path/to/project --card '{"segments":["convert"]}' \
+tsugumi sdk evaluate nix --project /path/to/project --card '{"segments":["convert"]}' \
   --expression '(import ./. { inherit params inputs; }).api' --build
 ```
 
