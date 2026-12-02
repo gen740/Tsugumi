@@ -140,9 +140,9 @@ TEST_F(DesktopChatFixture,
 
 TEST_F(DesktopChatFixture, TooSmallWindowEndsWithContextFullUnsent) {
   ModelServer model;
-  // The real system prompt and tool catalog alone pass the 1360 ceiling, and
-  // even the summary transcript leaves no room in 1600.
-  ConfigureDesktop(model, 1600);
+  // The real system prompt and tool catalog alone pass the 510 ceiling, and
+  // even the summary transcript leaves no room in 600.
+  ConfigureDesktop(model, 600);
   const auto conversation = DesktopConversation("desktop-small-budget");
   ASSERT_TRUE(
       DesktopSend(conversation, "hello", "small-budget").Code().empty());
