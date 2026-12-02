@@ -62,7 +62,8 @@ def run(input: Input) -> Output:
 - Generated classes are `<namespace>.<Name>.<Name>T` for each table. An input from a trigger carries no fields.
 - params.nix is a flat literal attrset (`{ title = "Means"; }`); the code reads `params.title`.
 - `print` goes to the run's log: `read run:<id>/<card>.log`.
-- A Code Card has no `/bin/sh`; its PATH holds only programs declared to its SDK builder.
+- A Code Card has no `/bin/sh`; its PATH holds only the programs its run builder lists in `tools`, beside `packages`
+  (`tools = [ pkgs.gnuplot ];`).
 
 ## Files as output
 
