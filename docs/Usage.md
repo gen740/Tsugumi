@@ -26,7 +26,7 @@ From the chat on the right you can ask the Agent to implement or change things.
 
 Open a Card's settings to see its source code, its input and output ports, and the definition of its environment (`default.nix`).
 `spectrum` draws with Matplotlib and sends the figure to its view.
-Rewrite the band edges or the bin width of the spectrum and rerun only that Card with the saved inputs, and checking continues from the very place you were curious about.
+Change the band edges or the bin width and explore the new spectrum using recorded upstream outputs.
 
 <a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="assets/casa-source.svg" alt="Opening the settings of the spectrum Card and following its matplotlib source down to where it shows the figure" width="100%"></a>
 
@@ -76,7 +76,7 @@ A project made before the run settings became required does not open: the page s
 | Place a Card | Right-click the Canvas and choose "Add Card" |
 | Connect | Drag from an output port or a Draft’s outgoing edge; drop on an input port or anywhere on a Draft |
 | See or fix what is inside a Card | `s`, or "Settings" in the context menu (source, ports, Nix definition, run history) |
-| Run only this Card | "Run Only This Card (Last Inputs)" in the context menu |
+| Explore using recorded outputs | **Run Reusing Recorded Inputs and Outputs** in the trigger’s context menu |
 | Run from this Card downstream | "Run from Here Downstream" in the context menu |
 | Leave implementation to the Agent | "Generate Cards", at the top right when there are Drafts |
 | Go inside a child Workflow | Double-click |
@@ -102,9 +102,9 @@ Select several Cards and choose **Group Selection** to keep them together on the
 
 ## Run from a Card
 
-Run the Workflow once to save its inputs. For example, open a copy of **Visualization → report**, run it, and change the aggregate Card's `offset`. Choose **Run from Here Downstream** on that Card to update the figures and report without running unrelated steps. Choose **Run Only This Card (Last Inputs)** to test just one figure using its saved input. A Card that needs an input without a saved value reports it as missing.
+Enable **Record input and output values** on the Cards whose outputs you want to reuse. Their archive symbol appears on the Canvas. Run the Workflow, change a Card, then choose **Run Reusing Recorded Inputs and Outputs** on the trigger. The scheduler checks each step as its inputs arrive. An unchanged downstream step can reuse its result even if its producer ran again and delivered the same input. Sources made available through upstream Nix exports are part of the downstream definition.
 
-A run from a Card, or one that uses saved inputs, is a partial run: it is for checking and exploring. It updates the figures and the report, but it never gets the completed-trial mark, and [Version History](Versions.md#the-version-tree) counts it apart from whole runs. Saved inputs are each Card's latest inputs, which a partial run may have replaced, so after changing upstream conditions, and before you rely on a result, run the whole Workflow from its trigger: only a whole trial settles a result.
+Use the normal **Run Workflow** to confirm the result. [Version History](Versions.md#the-version-tree) counts exploratory runs separately.
 
 You can keep editing while a run is in progress. The run keeps the revision it started with, and the run control shows **Running rev N (edits apply to the next run)** once a later revision is saved. Files of a Card the run has yet to evaluate stay as they are until it ends: a save that changes them is refused with that reason.
 

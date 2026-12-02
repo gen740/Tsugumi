@@ -30,6 +30,7 @@ export interface CardRunState {
   executionState?: D.RemoteExecutionState | null
   /** The execution service ("local" or a remote worker), and what a remote
    *  job waits for or does now on the worker. */
+  reusedRun?: string
   executionService?: string
   executionActivity?: D.ExecutionActivity
   executionActivityDetail?: string

@@ -52,7 +52,7 @@ export function stageParts(s: Stage): Stage[] {
 export type StageStatus = 'pending' | 'running' | 'done' | 'cached' | 'reused' | 'failed' | 'cancelled' | 'notRun' | 'skipped' | 'blocked'
 export const STAGE_STATUS_LABEL: Record<StageStatus, string> = {
   pending: L('未開始'), running: L('進行中'), done: L('完了'), cached: L('キャッシュを利用（処理なし）'),
-  reused: L('この Run で準備済みのものを再利用'), failed: L('失敗'), cancelled: L('停止'), notRun: L('実行されませんでした'),
+  reused: L('再利用'), failed: L('失敗'), cancelled: L('停止'), notRun: L('実行されませんでした'),
   skipped: L('スキップ'), blocked: L('ブロック'),
 }
 
@@ -168,6 +168,7 @@ export interface CardNodeData {
   /** The canvas grid's spacing while the grid is on: the ports follow it. */
   portGrid?: number
   /** Comments on the Card not resolved yet. */
+  recordsIO?: boolean
   openComments?: number
   /** Whether a running invocation is working (CPU time, last output), on hover. */
   liveness?: string

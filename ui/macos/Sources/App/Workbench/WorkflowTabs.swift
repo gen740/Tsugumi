@@ -566,7 +566,7 @@ enum RunActions {
   // RunRequest always names a Card; finding the root trigger is a UI convenience,
   // so each UI does it itself rather than hostd.
   /// The whole document runs from its root trigger, whichever scope is shown.
-  static func runAll(_ s: ProjectSession) {
+  static func runAll(_ s: ProjectSession, reuseRecorded: Bool = false) {
     let trigger = s.cards(in: []).first { c in
       c["id"]?.string.map { s.kind(key([$0])) } == .trigger
     }
@@ -576,7 +576,7 @@ enum RunActions {
     }
     Task {
       if s.dirty { await s.save() }
-      do { try await s.run(card: [id], propagate: true) } catch { s.notice = .error(error.localizedDescription) }
+      do { try await s.run(card: [id], propagate: true, reuseRecorded: reuseRecorded) } catch { s.notice = .error(error.localizedDescription) }
     }
   }
 

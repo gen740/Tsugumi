@@ -149,6 +149,7 @@ class Service : public RequestSink {
                     const WorkerViewRequest& request) -> WorkerViewReply;
   auto display(WorkerDisplayData display, WorkerProc::DisplayCredit credit)
       -> void;
+  auto recorded_artifact_available(const ArtifactKey& id) -> bool;
   auto resolve_artifact(const ArtifactKey& id) -> std::filesystem::path;
   auto artifact_destination(const InvocationSummaryData& invocation)
       -> std::filesystem::path;

@@ -92,7 +92,7 @@ def test_description_edit_preserves_every_past_record_and_saved_input(tmp_path, 
     assert bytes(c.call("ProjectFileReadRequest", path="definitions/src/notes.txt").bytes) == b"kept"
     assert c.call("RunRecordRequest", runId=run_id, card=path("src")).record
     assert c.call("RunInvocationsRequest", runId=run_id, card=path("src")).records
-    run2, st2 = run_and_wait(c, "out", propagate=False)
+    run2, st2 = run_and_wait(c, "src", reuse_recorded=True)
     assert st2.state == RunState.succeeded
     assert recorded_input_json(c, tmp_path / "decode", run2, "out")["text"] == "hi"
 

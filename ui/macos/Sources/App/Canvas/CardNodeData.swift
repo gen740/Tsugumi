@@ -102,6 +102,7 @@ struct CardNodeData: Equatable {
   /// The canvas grid's spacing while the grid is on: the ports follow it.
   var portGrid: CGFloat?
   /// Comments on the Card not resolved yet.
+  var recordsIO = false
   var openComments = 0
   /// Whether a running invocation is working (CPU time, last output), on hover.
   var liveness: String?

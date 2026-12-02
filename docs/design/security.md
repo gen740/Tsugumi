@@ -287,7 +287,7 @@ Each HTTP session belongs to one approved grant. Every request, including termin
 | Data | Where | Deleting and managing |
 | --- | --- | --- |
 | The project's documents and sources | The project folder | Manage in Finder or the like (Tsugumi never deletes the folder itself) |
-| Primary run history and kept artifacts | `.tsugumi/runs.sqlite`, `.tsugumi/runs/`, `.tsugumi/artifacts/`; saved inputs and types in `.tsugumi/last-inputs/` and `.tsugumi/schemas/` | Delete finished runs or their logs, recorded values, artifacts or view pictures under Run History. Artifacts created without KEEP expire when their run ends. |
+| Primary run history and kept artifacts | `.tsugumi/runs.sqlite`, `.tsugumi/runs/`, `.tsugumi/artifacts/`; recorded value types in `.tsugumi/schemas/` | Delete finished runs or their logs, recorded values, artifacts or view pictures under Run History. Artifacts created without KEEP expire when their run ends. |
 | Nix store, build roots | `~/Library/Application Support/Tsugumi/vm/store.img` | "Delete" under Build Cache and "Clean shared store" |
 | Control folders (token, origins, attached folders) | `~/Library/Application Support/Tsugumi/environments/<id>/control/` | "Reset all environments" |
 | API keys | hostd's owner-only `host-core/host.sqlite` (every platform) | Settings > API registers or deletes a key |

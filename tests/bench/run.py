@@ -280,13 +280,14 @@ def execute_bundle(root, scenario, timeout, remote, runs, metadata):
             metadata["project_id"] = text(opened.snapshot.projectId)
             remote.authorize(metadata["project_id"], project, daemon.control)
         if scenario == "file-input-1gib":
-            setup = run_once(client, "source", timeout, cards=[("source",), ("work",)])
+            setup = run_once(client, "source", timeout, cards=[("source",)], propagate=False)
             fixture_metrics(client, setup)
             metadata["setup"].append(setup)
         count = 50 if scenario == "value-resident-50" else 1
         for _ in range(count):
-            measured = run_once(client, "work", timeout, cards=[("work",)],
-                                propagate=scenario != "file-input-1gib")
+            reuse_source = scenario == "file-input-1gib"
+            measured = run_once(client, "source" if reuse_source else "work", timeout,
+                                cards=[("work",)], reuse_recorded=reuse_source)
             fixture_metrics(client, measured)
             expected = 100 if scenario == "run-list-100" else 1
             if len(measured["invocations"]) != expected:

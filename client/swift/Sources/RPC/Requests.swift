@@ -72,12 +72,13 @@ public extension RPCClient {
     return out
   }
 
-  func run(baseRev: UInt64, opId: UUID, card: [String], propagate: Bool) async throws -> Tsugumi_RPC_RunAcceptedT {
+  func run(baseRev: UInt64, opId: UUID, card: [String], propagate: Bool, reuseRecorded: Bool = false) async throws -> Tsugumi_RPC_RunAcceptedT {
     let r = Tsugumi_RPC_RunRequestT()
     r.baseRev = baseRev
     r.opId = opId.uuidString.lowercased()
     r.origin = "ui"
     r.card = cardPath(card)
+    r.reuseRecorded = reuseRecorded
     r.propagate = propagate
     return try await call(.runrequest, r)
   }

@@ -135,12 +135,12 @@ def collect(client, run_id, cards=None):
     return rows
 
 
-def run_once(client, start, timeout, *, cards=None, propagate=True):
+def run_once(client, start, timeout, *, cards=None, propagate=True, reuse_recorded=False):
     revision = client.call("ProjectInspectRequest").rev
     client.ensure_subscription()
     begin = time.perf_counter_ns()
     accepted = client.call("RunRequest", baseRev=revision, opId=new_id(), origin="bench",
-                           card=path(*start.split("/")), propagate=propagate)
+                           card=path(*start.split("/")), propagate=propagate, reuseRecorded=reuse_recorded)
     run_id = text(accepted.run.runId)
     status = wait_run(client, run_id, timeout=timeout)
     wall_ms = (time.perf_counter_ns() - begin) / 1e6

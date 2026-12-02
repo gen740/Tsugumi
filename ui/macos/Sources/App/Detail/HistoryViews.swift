@@ -267,6 +267,9 @@ struct CardExecutionView: View {
         if let index = s.batchIndex, let size = s.batchSize, size > 1 {
           LabeledContent("実行リスト", value: "\(index)/\(size)")
         }
+        if let source = s.reusedRun, !source.isEmpty {
+          LabeledContent("出力の再利用元", value: "Run \(source) · #\(s.reusedInvocation)")
+        }
         if let label = s.implementationLabel, !label.isEmpty {
           LabeledContent("実装名", value: label)
         }

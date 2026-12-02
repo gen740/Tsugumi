@@ -76,7 +76,7 @@ Analysis software can require complex environments. Tsugumi uses Nix to pin each
 
 While you build an analysis, you often want to fix just this Card's processing or change just the conditions of a plot. Running everything from upstream each time makes the back-and-forth slow.
 
-In Tsugumi you can run only the Cards you choose, or from there downstream, with the latest saved inputs. [Run from a Card](../Usage.md#run-from-a-card) explains the operations and the need to run the whole Workflow after changing upstream conditions: a partial run is for checking and exploring, and only a whole run settles a result.
+An exploratory run can use matching recorded outputs and execute the steps that changed. [Run from a Card](../Usage.md#run-from-a-card) explains the controls. Only a whole run settles a result.
 
 ## Unpublished data
 
@@ -108,7 +108,7 @@ A resident worker is part of the run it serves and ends with it; the next run st
 
 To fix and try a step in the middle you need what was input just before. Saving only a path is useless once the original temporary file is gone, and mixing inputs from separate invocations gives different conditions from last time.
 
-Tsugumi saves the latest invocation's inputs separately from optional recorded values. A partial run checks their types and artifact availability before passing them to the Card. [Run history](../RunHistory.md) describes the provenance marks and [scheduler rules](Workflow.md#execution-semantics-scheduler) explain how saved inputs enter the run.
+Tsugumi keeps inputs and outputs together when recording is enabled. An exploratory run reuses a successful step after matching its definition and inputs, and records the producing invocation. [Run history](../RunHistory.md) describes the matching conditions.
 
 **Researchers can try a change where they were curious without gathering inputs by hand.**
 

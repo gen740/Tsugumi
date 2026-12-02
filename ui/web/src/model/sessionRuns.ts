@@ -122,7 +122,7 @@ export abstract class SessionRuns extends SessionViews {
       this.cardStates.set(k, {
         state: inv.state, invocation: n, phase: inv.stages.at(-1)?.phase ?? D.Phase.unspecified, failure: failureText(inv.failure), notStarted: notStartedText(inv.failure),
         executionState: inv.executionState,
-        executionService: sOpt(inv.executionService), executionActivity: inv.executionActivity,
+        reusedRun: sOpt(inv.reusedRun), executionService: sOpt(inv.executionService), executionActivity: inv.executionActivity,
         executionActivityDetail: sOpt(inv.executionActivityDetail), executionLastActivity: inv.executionLastActivity,
         cpuMs: inv.cpuMs !== null ? Number(inv.cpuMs) : undefined, lastOutputAt: inv.lastOutputAt !== null ? Number(inv.lastOutputAt) : undefined,
         transfer: (inv.state === D.CardState.running || inv.state === D.CardState.preparing) && inv.transferDirection !== D.TransferDirection.none && inv.transferDone < inv.transferTotal
@@ -246,7 +246,7 @@ export abstract class SessionRuns extends SessionViews {
 
   hostPathPrompt?: { scope: string; name: string }
 
-  async run(card: string[], propagate: boolean) {
+  async run(card: string[], propagate: boolean, reuseRecorded = false) {
     await this.finishDraftEdit()
     if (this.inlineDraft) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: L('変更を保存できないため実行できません。') })
     const client = this.client
@@ -254,7 +254,7 @@ export abstract class SessionRuns extends SessionViews {
     if (this.dirty) await this.save()
     if (this.dirty) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: this.saveError ?? L('変更を保存できないため実行できません。') })
     try {
-      const accepted = await client.run(this.rev, uuid(), card, propagate)
+      const accepted = await client.run(this.rev, uuid(), card, propagate, 'ui', reuseRecorded)
       // A fast or empty run may already have reported newer state.
       if (this.currentRunId !== sOpt(accepted.run?.runId)) {
         this.runStatus = accepted.run ?? undefined

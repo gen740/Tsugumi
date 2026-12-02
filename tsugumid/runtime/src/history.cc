@@ -20,8 +20,10 @@
 #include "history_log.hh"
 #include "history_terminal.hh"
 #include "history_zstd.hh"
+#include "nix_eval.hh"
 #include "tsugumi/document/checkpoint.hh"
 #include "tsugumi/document/graph.hh"
+#include "tsugumi/document/schema_id.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
@@ -327,6 +329,8 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
       d.has_implementation_label = true;
     }
   }
+  d.reused_run = s.reused_run;
+  d.reused_invocation = s.reused_invocation;
   if (s.cpu_ms) d.cpu_ms = *s.cpu_ms;
   for (const auto& artifact : s.artifact_outputs) {
     auto output = std::make_unique<S::InvocationArtifactOutputT>();
@@ -408,6 +412,8 @@ auto detail_into(RunCards& cards, int64_t run, int64_t card,
            d.implementation_index <= def.implementation_labels.size())
     s.implementation_label =
         def.implementation_labels[d.implementation_index - 1];
+  s.reused_run = d.reused_run;
+  s.reused_invocation = d.reused_invocation;
   if (d.cpu_ms) s.cpu_ms = *d.cpu_ms;
   s.artifact_outputs.clear();
   for (const auto& artifact : d.artifact_outputs) {
@@ -857,8 +863,10 @@ CREATE TABLE IF NOT EXISTS remote_jobs(
 CREATE TABLE IF NOT EXISTS remote_releases(
   job_id BLOB PRIMARY KEY, service TEXT NOT NULL,
   instance TEXT NOT NULL, fingerprint BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS last_inputs(
-  card TEXT PRIMARY KEY, run_id TEXT NOT NULL, invocation INTEGER NOT NULL, file BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS recorded_batches(
+  run INTEGER NOT NULL, card INTEGER NOT NULL, activation INTEGER NOT NULL,
+  signature BLOB NOT NULL, first_invocation INTEGER NOT NULL, count INTEGER NOT NULL,
+  execution_list INTEGER NOT NULL, PRIMARY KEY(run,card,activation)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pending_history_deletions(
   op_id TEXT PRIMARY KEY, digest BLOB NOT NULL, ids TEXT NOT NULL,
   artifact_bytes INTEGER NOT NULL, database_bytes INTEGER NOT NULL);
@@ -1308,51 +1316,10 @@ void History::complete_invocation(sql::Db& db,
 }
 
 namespace {
-// Saved inputs and large receipts are generations named by a UUID.
-auto last_input_path(std::string_view uuid) -> std::string {
-  return "last-inputs/" + history_files::uuid_text(uuid);
-}
 auto receipt_path(std::string_view uuid) -> std::string {
   return "receipts/" + history_files::uuid_text(uuid);
 }
 }  // namespace
-
-auto History::put_last_input(sql::Db& db, const CardPath& card,
-                             const std::string& run_id, uint64_t activation,
-                             const std::vector<SavedInputGroup>& groups)
-    -> void {
-  S::SavedInputsT list;
-  for (const auto& group : groups) {
-    auto entry = std::make_unique<S::SavedInputGroupT>();
-    entry->port = group.port;
-    entry->execution_list = group.execution_list;
-    entry->partial_result = group.partial_result;
-    for (const auto& v : group.values) {
-      auto j = std::make_unique<S::SavedInputT>();
-      j->schema = v.type ? put_schema(db, *v.type) : "";
-      j->root_type = v.type ? v.type->root_type : "";
-      j->data.assign(v.bytes.begin(), v.bytes.end());
-      j->schema_id = v.schema;
-      entry->values.push_back(std::move(j));
-    }
-    list.groups.push_back(std::move(entry));
-  }
-  const auto generation = crypto::uuid4();
-  const auto path = "last-inputs/" + generation;
-  const auto bytes = flat::encode<S::SavedInputs>(list);
-  history_files::create(db, path, bytes);
-  auto old = db.prepare("SELECT file FROM last_inputs WHERE card=?");
-  if (old.bind(1, path_key(card)).step())
-    history_files::retire(db, last_input_path(old.blob(0)));
-  db.prepare(
-        "INSERT OR REPLACE INTO last_inputs(card, run_id, invocation, "
-        "file) VALUES(?,?,?,?)")
-      .bind(1, path_key(card))
-      .bind(2, run_id)
-      .bind(3, activation)
-      .bind_blob(4, history_files::uuid_bytes(generation))
-      .run();
-}
 
 namespace {
 constexpr std::string_view kTreeHashPrefix = "tree:";
@@ -1846,7 +1813,8 @@ namespace {
 using ArtifactValuePaths = std::set<std::pair<ArtifactKey, std::string>>;
 
 auto value_artifact_paths(const reflection::Schema& schema,
-                          const reflection::Object& root, const uint8_t* data)
+                          const reflection::Object& root, const uint8_t* data,
+                          std::map<size_t, ArtifactKey>* offsets = nullptr)
     -> ArtifactValuePaths {
   if (!schema.objects()->LookupByKey("tsugumi.ArtifactId")) return {};
   ArtifactValuePaths paths;
@@ -1858,6 +1826,10 @@ auto value_artifact_paths(const reflection::Schema& schema,
     const auto* table = reinterpret_cast<const flatbuffers::Table*>(address);
     if (object.is_struct() && object.bytesize() == 16 &&
         object.name()->string_view() == "tsugumi.ArtifactId") {
+      if (offsets)
+        offsets->emplace(
+            address - data,
+            ArtifactKey(reinterpret_cast<const char*>(address), 16));
       paths.emplace(ArtifactKey(reinterpret_cast<const char*>(address), 16),
                     path);
       return;
@@ -1937,6 +1909,103 @@ auto recorded_artifact_paths(const std::string& bfbs, const std::string& bytes)
 }
 
 }  // namespace
+
+// Hash UUID slots by sealed tree content, keeping all other bytes literal.
+auto History::value_fingerprint(sql::Db& db, const Value& value)
+    -> std::string {
+  const std::string_view bytes = value.bytes;
+  crypto::Sha256 hash;
+  hash.update(value.schema);
+  std::map<size_t, ArtifactKey> offsets;
+  if (value.type &&
+      value.type->schema()->objects()->LookupByKey("tsugumi.ArtifactId")) {
+    const auto* data = reinterpret_cast<const uint8_t*>(bytes.data());
+    if (!flatbuffers::Verify(*value.type->schema(), *value.type->root(), data,
+                             bytes.size()))
+      return {};
+    value_artifact_paths(*value.type->schema(), *value.type->root(), data,
+                         &offsets);
+  }
+  size_t start = 0;
+  for (const auto& [offset, id] : offsets) {
+    const auto a = artifact(db, id);
+    if (!a) return {};
+    hash.update(std::to_string(offset) + ":");
+    hash.update(bytes.substr(start, offset - start));
+    hash.update(a->tree_hash);
+    start = offset + id.size();
+  }
+  hash.update(bytes.substr(start));
+  return hash.finish_hex();
+}
+
+auto History::index_recording(sql::Db& db, const RunBatchData& batch,
+                              const std::string& signature) -> void {
+  const auto run = keys::run(db, batch.run_id);
+  db.prepare("INSERT INTO recorded_batches VALUES(?,?,?,?,?,?,?)")
+      .bind(1, run)
+      .bind(2, keys::card(db, run, path_key(batch.card)))
+      .bind(3, batch.activation)
+      .bind_blob(4, digest_bytes(signature))
+      .bind(5, batch.first_invocation)
+      .bind(6, static_cast<uint64_t>(batch.invocation_count))
+      .bind(7, batch.execution_list)
+      .run();
+}
+
+auto History::recording(sql::Db& db, const RunBatchData& batch,
+                        const std::string& signature)
+    -> std::optional<Recording> {
+  // Only the latest run that reached this activation is a candidate. A
+  // newer failed step or one whose values were deleted masks an older hit.
+  auto row = db.prepare(
+      "SELECT r.run_id,b.first_invocation,b.count,b.execution_list,b.signature "
+      "FROM run_cards c JOIN runs r ON r.seq=c.run LEFT JOIN recorded_batches b "
+      "ON b.run=c.run AND b.card=c.card AND b.activation=?3 "
+      "WHERE c.path=?1 AND c.run<" RUN_KEY(2) " AND (EXISTS(SELECT 1 FROM invocations i "
+      "WHERE i.run=c.run AND i.card=c.card AND i.activation=?3) OR EXISTS(SELECT 1 FROM "
+      "run_batches a WHERE a.run=c.run AND a.card=c.card AND a.activation=?3)) "
+      "ORDER BY c.run DESC LIMIT 1");
+  row.bind(1, path_key(batch.card))
+      .bind(2, batch.run_id)
+      .bind(3, batch.activation);
+  if (!row.step() || row.is_null(4) || row.blob(4) != digest_bytes(signature))
+    return {};
+  Recording result{row.text(0), row.i64(3) != 0, {}};
+  const auto count = row.u64(2);
+  if (!count || count > kMaxExecutionBatchSize) return {};
+  for (uint64_t i = 0; i < count; ++i) {
+    const auto n = row.u64(1) + i;
+    auto member = invocation(db, result.run, batch.card, n);
+    if (!member || !member->record_io ||
+        member->summary.state != CardState::succeeded)
+      return {};
+    for (int side : {0, 1}) {
+      for (const auto& stored :
+           stored_values(db, result.run, batch.card, n, side)) {
+        auto bytes = history_files::read_registered(db, stored.path);
+        if (crypto::sha256_hex(bytes) != stored.hash) return {};
+        if (side == 0) {
+          member->inputs.emplace_back().name = stored.port;
+          continue;
+        }
+        auto type = std::make_shared<types::Type>();
+        type->bfbs =
+            history_files::read_registered(db, schema_path(stored.schema));
+        if (crypto::sha256_hex(type->bfbs) != stored.schema) return {};
+        type->hash = stored.schema;
+        type->root_type = stored.root_type;
+        if (!type->root()) return {};
+        member->outputs.push_back(
+            {stored.port, type, std::move(bytes), schema_id(*type)});
+      }
+    }
+    if (member->outputs.size() != member->summary.outputs_sent.size())
+      return {};
+    result.members.push_back(std::move(*member));
+  }
+  return result;
+}
 
 auto History::output_artifact_ids(const types::Type& type,
                                   std::string_view bytes)
@@ -2049,24 +2118,6 @@ std::optional<History::ValuePage> History::value_page(
   return p;
 }
 
-auto History::put_last_port_input(sql::Db& db, const CardPath& card,
-                                  const std::string& run_id,
-                                  uint64_t activation,
-                                  const SavedInputGroup& group) -> void {
-  // Stored beside the per-Card rows under "<card>#<port>" ('#' never appears in
-  // ids).
-  CardPath k = card;
-  k.back() += "#" + group.port;
-  put_last_input(db, k, run_id, activation, {group});
-}
-
-std::optional<History::LastInput> History::last_port_input(
-    sql::Db& db, const CardPath& card, const std::string& port) {
-  CardPath k = card;
-  k.back() += "#" + port;
-  return last_input(db, k);
-}
-
 namespace {
 std::string live_key(const InvocationSummaryData& s) {
   return s.run_id + "|" + path_key(s.card) + "|" + std::to_string(s.invocation);
@@ -2142,49 +2193,6 @@ void History::update_detail(sql::Db& db, const InvocationSummaryData& s) {
       .bind(4, s.invocation)
       .run();
   cards.save();
-}
-
-std::optional<History::LastInput> History::last_input(sql::Db& db,
-                                                      const CardPath& card) {
-  auto st = db.prepare(
-      "SELECT run_id, invocation, file FROM last_inputs WHERE card=?");
-  st.bind(1, path_key(card));
-  if (!st.step()) return std::nullopt;
-  LastInput li;
-  li.run_id = st.text(0);
-  li.invocation = st.u64(1);
-  const auto list = flat::decode<S::SavedInputs>(
-      history_files::read_registered(db, last_input_path(st.blob(2))));
-  if (!list) return std::nullopt;
-  std::map<std::pair<std::string, std::string>, types::TypeRef> loaded_types;
-  for (const auto& entry : list->groups) {
-    SavedInputGroup group{
-        entry->port, entry->execution_list, {}, entry->partial_result};
-    for (const auto& value : entry->values) {
-      Value v;
-      v.name = group.port;
-      v.schema = value->schema_id;
-      v.bytes.assign(value->data.begin(), value->data.end());
-      if (value->schema.empty()) {
-        group.values.push_back(std::move(v));
-        continue;
-      }
-      auto [type, inserted] = loaded_types.try_emplace(
-          std::make_pair(value->schema, value->root_type));
-      if (inserted) {
-        auto decoded = std::make_shared<types::Type>();
-        decoded->bfbs =
-            history_files::read_registered(db, schema_path(value->schema));
-        decoded->hash = value->schema;
-        decoded->root_type = value->root_type;
-        type->second = std::move(decoded);
-      }
-      v.type = type->second;
-      group.values.push_back(std::move(v));
-    }
-    li.groups.push_back(std::move(group));
-  }
-  return li;
 }
 
 namespace {
@@ -2473,6 +2481,9 @@ auto History::delete_category(sql::Db& db, const std::string& run_id,
           .run();
       break;
     case R::RunRecordCategory::Values:
+      db.prepare("DELETE FROM recorded_batches WHERE run=" RUN_KEY(1))
+          .bind(1, run_id)
+          .run();
       db.prepare("DELETE FROM ivalues WHERE run=" RUN_KEY(1))
           .bind(1, run_id)
           .run();
@@ -2639,12 +2650,10 @@ auto History::delete_runs(sql::Db& db, std::optional<int64_t> ended_before,
     }
     if (file_bytes) *file_bytes = total;
   }
-  // Saved inputs intentionally outlive deleted runs; schema objects may still
-  // be needed by them.
   for (const auto* table :
-       {"run_cards", "run_batches", "invocations", "ivalues", "log_ends",
-        "checkpoints", "run_commits", "artifacts", "log_frames", "log_tails",
-        "log_truncations", "view_pictures"})
+       {"recorded_batches", "run_cards", "run_batches", "invocations",
+        "ivalues", "log_ends", "checkpoints", "run_commits", "artifacts",
+        "log_frames", "log_tails", "log_truncations", "view_pictures"})
     db.exec(std::string("DELETE FROM ") + table +
             " WHERE run IN (SELECT seq FROM temp.deleting_runs)");
   for (const auto* table :

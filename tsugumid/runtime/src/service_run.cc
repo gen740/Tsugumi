@@ -189,6 +189,7 @@ void Service::run(RequestIn& req) {
     p.op_id = op_id;
     p.digest = digest;
     p.card = wire::card_arg(r->card());
+    p.reuse_recorded = r->reuse_recorded();
     p.propagate = r->propagate().value_or(true);
     auto doc = store_->current();
     if (*r->base_rev() != doc->rev) {
@@ -1003,6 +1004,15 @@ auto remove_artifact_tree(const stdfs::path& tree, bool measure = true)
   return size;
 }
 }  // namespace
+
+auto Service::recorded_artifact_available(const ArtifactKey& id) -> bool {
+  const auto a =
+      history_->read([&](sql::Db& db) { return History::artifact(db, id); });
+  if (!a) return false;
+  const auto path = artifact_location(store_->state_dir(), *a);
+  return stdfs::is_directory(stdfs::symlink_status(path)) &&
+         inspect_artifact(id, path)->tree_hash == a->tree_hash;
+}
 
 auto Service::resolve_artifact(const ArtifactKey& id) -> stdfs::path {
   return history_->read([&](sql::Db& db) -> stdfs::path {

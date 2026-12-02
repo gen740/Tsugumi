@@ -1,20 +1,18 @@
-"""A child Workflow can reuse saved arrivals across partial runs."""
+"""Recorded I/O is the sole source for exploratory step reuse."""
 
 import sqlite3
 
 import pytest
 
-from harness.fixtures import SCRIPTED_WORKER_SANDBOX, mock_plan
-from harness.scenario import Project
-from test_run_lists import scripted_implementations
-from projects import card, card_in_card, conn, run_and_wait, write
-from test_rpc_scheduler import NUMBER, record
+from harness.scenario import Project, run as start
+from projects import card, card_in_card, conn, run_and_wait, wait_run, write
+from Tsugumi.RPC.RunRecordCategory import RunRecordCategory
+from test_rpc_scheduler import record
 from tsugumi_client import RpcFailure, new_id, path, text
-from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 
 
-def test_saved_inputs_use_per_port_records_only_for_merge(core_factory, project):
+def test_nested_recordings_survive_restart(core_factory, project):
     write(
         project,
         defs={
@@ -39,9 +37,8 @@ def test_saved_inputs_use_per_port_records_only_for_merge(core_factory, project)
     run, status = run_and_wait(client, "start")
     assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
     with sqlite3.connect(project / ".tsugumi" / "runs.sqlite") as db:
-        saved = db.execute("SELECT card FROM last_inputs WHERE run_id=? ORDER BY card",
-                           (run,)).fetchall()
-    assert saved == [("child/merge",), ("child/merge#a",), ("child/merge#b",), ("collect",)]
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='last_inputs'").fetchall()
+    assert not (project / ".tsugumi" / "last-inputs").exists()
 
     def inputs(run_id, card_path):
         rows = client.call("RunInvocationsRequest", runId=run_id,
@@ -63,61 +60,113 @@ def test_saved_inputs_use_per_port_records_only_for_merge(core_factory, project)
 
     daemon.restart()
     client = daemon.connect()
-    for target, card_path, expected in (("collect", "collect", collected),
-                                        ("child", "child/merge", merged)):
-        replay, status = run_and_wait(client, target, propagate=False)
-        assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
+    replay = start(client, "start", reuseRecorded=True)
+    assert wait_run(client, replay).state == RunState.succeeded
+    for card_path, expected in (("collect", collected), ("child/merge", merged)):
         assert inputs(replay, card_path) == expected
+        assert text(record(client, replay, card_path).summary.reusedRun) == run
 
+def test_failed_workflow_reuses_only_matching_recorded_steps(core_factory, project, tmp_path):
+    from harness.fixtures import add_worker
 
-def test_subgraph_replays_saved_merge_arrival(core_factory, project, tmp_path):
-    fixture = Project(project)
-    packages = scripted_implementations(tmp_path / "packages", [
-        [{"op": "output", "port": "out", "type": "uint64", "value": 7}],
+    client = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    add_worker(graph, "producer", tmp_path / "producer", [
+        {"op": "output", "port": "out", "type": "string", "value": "one"},
     ])
-    fixture.card("source", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX},
-                 outputs=NUMBER, plan=mock_plan(packages))
-    source, files = fixture.cards["source"]
-    write(
-        project,
-        defs={
-            "start": {"type": "trigger"},
-            "source": source,
-            "relay": {"type": "merge", "inputs": [{"name": "in"}], "recordIO": "on"},
-        },
-        cards=[
-            card("start", "start"),
-            card("source", "source"),
-            card_in_card("child", [card("relay", "relay")], [],
-                         {"inputs": {"in": {"card": "relay", "port": "in"}},
-                          "outputs": {"out": {"card": "relay", "port": "out"}}}),
-        ],
-        conns=[conn("source", "out", "child", "in")],
-        files={f"definitions/source/{name}": content for name, content in files.items()},
-    )
-    daemon = core_factory(mocked_builds=True, mocked_worker=True)
-    client = daemon.connect()
-    _, status = run_and_wait(client, "child", propagate=False)
-    assert status.state == RunState.failed and status.failure.kind == FailureKind.input_missing
-    ended = []
-    payloads = []
-    for _ in range(2):
-        run, status = run_and_wait(client, "start")
-        assert status.state == RunState.succeeded, text(status.failure.diagnostic)
-        value, = record(client, run, "child/relay").outputs
-        payloads.append(bytes(value.inlineBytes))
-        ended.append(status.endedAt)
-    assert ended[0] < ended[1]
-    deleted = client.call("RunHistoryDeleteRequest", endedBefore=ended[0] + 1,
-                          opId=new_id())
-    # The first source run and the failed child run that ended before it.
-    assert deleted.deletedRuns == 2
+    add_worker(graph, "consumer", tmp_path / "consumer", [
+        {"op": "failure", "message": "unfinished step"},
+    ], inputs=[{"name": "in"}])
+    graph.connect("producer", "out", "consumer", "in").save(client)
+    first, status = run_and_wait(client, "start")
+    assert status.state == RunState.failed
+    assert record(client, first, "consumer").inputs
 
-    daemon.restart()
-    client = daemon.connect()
-    for _ in range(2):
-        run, status = run_and_wait(client, "child", propagate=False)
+    graph.cards["consumer"][0]["maxRuns"] = 2
+    graph.save(client)
+    again = start(client, "start", reuseRecorded=True)
+    status = wait_run(client, again)
+    assert status.state == RunState.failed and status.partialRun
+    assert text(record(client, again, "producer").summary.reusedRun) == first
+    assert not record(client, again, "consumer").summary.reusedRun
+
+    client.call("RunCategoryDeleteRequest", runId=again, category=RunRecordCategory.Values, opId=new_id())
+    third = start(client, "start", reuseRecorded=True)
+    assert wait_run(client, third).state == RunState.failed
+    assert not record(client, third, "producer").summary.reusedRun
+    normal, status = run_and_wait(client, "start")
+    assert status.state == RunState.failed and not status.partialRun
+    assert not record(client, normal, "producer").summary.reusedRun
+
+
+def test_reuse_matches_arriving_artifacts_by_content_and_checks_retained_outputs(core_factory, project, tmp_path):
+    from harness.fixtures import add_worker
+    from harness.scenario import FILE_OUTPUT
+
+    client = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+
+    def producer(contents):
+        add_worker(graph, "source", tmp_path / "source", [
+            {"op": "file", "port": "doc", "path": "in.txt", "text": contents},
+        ], outputs=FILE_OUTPUT, recordIO="off")
+
+    producer("original")
+    add_worker(graph, "work", tmp_path / "work", [
+        {"op": "file", "port": "doc", "path": "out.txt", "text": "result"},
+    ], inputs=[{"name": "in"}], outputs=FILE_OUTPUT)
+    graph.connect("source", "doc", "work", "in").save(client)
+
+    def execute():
+        run_id = start(client, "start", reuseRecorded=True)
+        status = wait_run(client, run_id)
         assert status.state == RunState.succeeded, text(status.failure.diagnostic)
-        value, = record(client, run, "child/relay").outputs
-        assert text(value.rootType) == "Number"
-        assert bytes(value.inlineBytes) == payloads[-1]
+        assert not record(client, run_id, "source").summary.reusedRun
+        return run_id, record(client, run_id, "work").summary.reusedRun
+
+    first, previous = execute()
+    assert not previous
+    again, previous = execute()
+    assert text(previous) == first
+    ids = [text(client.call("ArtifactListRequest", runId=r, card=path("source")).artifacts[0].artifactId)
+           for r in (first, again)]
+    assert ids[0] != ids[1]
+
+    producer("changed")
+    graph.save(client)
+    changed, previous = execute()
+    assert not previous
+    client.call("RunCategoryDeleteRequest", runId=changed, category=RunRecordCategory.Artifacts, opId=new_id())
+    _, previous = execute()
+    assert not previous
+
+
+def test_changed_definition_executes_and_equal_outputs_still_match_downstream(core_factory, project, tmp_path):
+    from harness.fixtures import add_worker
+
+    client = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    add_worker(graph, "source", tmp_path / "source", [
+        {"op": "output", "port": "out", "type": "string", "value": "same"},
+    ])
+    add_worker(graph, "sink", tmp_path / "sink", [
+        {"op": "echo", "input": "in", "port": "out"},
+    ], inputs=[{"name": "in"}])
+    graph.connect("source", "out", "sink", "in").save(client)
+    first, status = run_and_wait(client, "start")
+    assert status.state == RunState.succeeded
+    graph.cards["source"][0]["maxRuns"] = 2
+    graph.save(client)
+    second, status = run_and_wait(client, "start", reuse_recorded=True)
+    assert status.state == RunState.succeeded
+    assert not record(client, second, "source").summary.reusedRun
+    assert text(record(client, second, "sink").summary.reusedRun) == first
+
+    # A connected Code Card can import the producer's Nix exports. A change
+    # to those sources also changes the downstream evaluation definition.
+    graph.cards["source"][1]["revision.txt"] = "updated source"
+    graph.save(client)
+    third, status = run_and_wait(client, "start", reuse_recorded=True)
+    assert status.state == RunState.succeeded
+    assert not record(client, third, "source").summary.reusedRun
+    assert not record(client, third, "sink").summary.reusedRun

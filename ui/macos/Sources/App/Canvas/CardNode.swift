@@ -141,6 +141,10 @@ extension ProjectSession {
     let invalid = kind == .invalid && errors.isEmpty ? [String(localized: "Card の定義を読めません")] : []
     if summary?.isEmpty ?? true { summary = nil }
     let editing = kind == .draft && inlineDraft?.card == k
+    let prefix = projectPrefix(Array(path(k).dropLast())) ?? ""
+    let owner = prefix.isEmpty ? project : externals[prefix]?.project
+    let setting = def?["recordIO"]?.string
+    let recordsIO = setting == "on" || (setting != "off" && owner?["recordIO"]?.bool == true)
     return CardNodeData(
       title: title, kind: kind,
       symbol: kind.displaySymbol(def?["symbol"]?.string),
@@ -158,9 +162,10 @@ extension ProjectSession {
       permissions: CardPermission.of(def),
       draftEditing: editing,
       portGrid: AppPreferences.shared.showGrid ? AppPreferences.shared.gridSize : nil,
+      recordsIO: recordsIO && ![.draft, .invalid, .subgraph].contains(kind),
       openComments: CardComment.list(in: m).filter { !$0.resolved }.count,
       liveness: state.flatMap { $0.livenessText(now: coreNow()) },
-      activityDetail: state.flatMap(ExecutionActivityText.init)?.text,
+      activityDetail: state?.reusedRun.map { String(localized: "Run \($0) の出力を再利用") } ?? state.flatMap(ExecutionActivityText.init)?.text,
       worker: state?.executionService.flatMap { $0.isEmpty ? nil : $0 == "local" ? String(localized: "プロジェクトの実行環境") : $0 })
   }
 

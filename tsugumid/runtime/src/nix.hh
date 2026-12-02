@@ -115,6 +115,8 @@ class NixRunner {
   explicit NixRunner(Service& svc);
   ~NixRunner();
 
+  auto recording_definition(const Document& doc, const Node& node)
+      -> std::string;
   auto dependencies(const BuildRequest& req) -> CardDependencies;
   auto build(const BuildRequest& req) -> CardBuildPlan;
   // Build only the declared view files on the UI's native store.

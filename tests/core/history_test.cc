@@ -412,7 +412,6 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
                                  ".tsugumi/artifacts/1/card/@1/0",
                                  "tree:" + std::string(64, 'd')});
       original.complete_invocation(db, record);
-      History::put_last_input(db, {"card"}, "1", 1, {{"value", false, {value}}});
     });
   }
   History restored(database);
@@ -425,10 +424,6 @@ TEST(RunHistory, ArtifactRowsAndSavedInputSchemaSurviveDatabaseRestart) {
       EXPECT_EQ(values[0].hash, crypto::sha256_hex(bytes));
       EXPECT_TRUE(values[0].artifacts.empty());
     }
-    const auto saved = History::last_input(db, {"card"});
-    ASSERT_TRUE(saved);
-    EXPECT_EQ(saved->groups.at(0).values.at(0).schema, "schema-id");
-    EXPECT_EQ(saved->groups.at(0).values.at(0).bytes, value.bytes);
     const auto artifact = History::artifact(db, id);
     ASSERT_TRUE(artifact);
     EXPECT_EQ(artifact->tree_hash, "tree:" + std::string(64, 'd'));
@@ -537,32 +532,6 @@ TEST(RunHistory, RoundTripPreservesEveryRunFieldIncludingCommit) {
         }
       });
     }
-  }
-}
-
-TEST(RunHistory, SavedInputProvenanceSurvivesBothSnapshotPathsAndReplacement) {
-  const auto directory = std::filesystem::temp_directory_path() /
-                         ("tsugumi-history-" + crypto::uuid4());
-  std::filesystem::create_directories(directory);
-  struct Cleanup {
-    std::filesystem::path path;
-    ~Cleanup() { std::filesystem::remove_all(path); }
-  } cleanup{directory};
-  History history(directory / "history.sqlite");
-  for (const bool partial : {true, false}) {
-    SavedInputGroup group{"in", true, {}, partial};
-    history.write_sync([&](sql::Db& db) {
-      History::put_last_input(db, {"card"}, "run", 1, {group});
-      History::put_last_port_input(db, {"card"}, "run", 1, group);
-    });
-    history.read([&](sql::Db& db) {
-      const auto all = History::last_input(db, {"card"});
-      const auto port = History::last_port_input(db, {"card"}, "in");
-      ASSERT_TRUE(all);
-      ASSERT_TRUE(port);
-      EXPECT_EQ(all->groups.at(0).partial_result, partial);
-      EXPECT_EQ(port->groups.at(0).partial_result, partial);
-    });
   }
 }
 

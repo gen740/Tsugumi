@@ -4,7 +4,7 @@ Run records and evidence links identify a Card by its definition folder ID, incl
 
 Open a run to see what its Cards received, produced and kept. A run can contain more than one invocation of a Card. The run record describes the execution, and the [version history](Versions.md) holds the saved project code and settings. Every run starts from a version (a project becomes a git repository when it opens), so a run's parameters, ports and secret names are read from its version; the run record does not copy them.
 
-A **Partial run** (**部分実行**) consumes saved inputs when running one Card or from a Card downstream. It exists only for debugging, because AI-written code rarely works at once. Its result is not a result of the Workflow. Results computed from these values carry the mark downstream; a run consuming them downstream, or a later run consuming those saved values, also shows **Uses a partial run's result** (**部分実行の結果を使用**). Both marks can apply. Running the whole Workflow replaces the saved values and clears their provenance. Recording settings apply to partial runs, and the kept values and artifacts retain the producing run's marks. The marks appear with runs, history and kept results. Inputs always come from the last saved inputs; there is no choice of an earlier run.
+An exploratory run (**部分実行**) can reuse recorded Card outputs. Enable **Record input and output values** for a Card or its project, then choose **Run Reusing Recorded Inputs and Outputs** from the trigger’s context menu. Each activation compares its current definition and arriving inputs with the latest recorded activation at that position. A match forwards its outputs without evaluating or executing the Card. A failed Card executes again. Cards using a resident worker execute normally so later invocations see the correct process state. Successful steps from a workflow that failed later are eligible. Missing recordings or unavailable output artifacts cause ordinary execution. Invocation Info identifies the original run and invocation. Use a normal whole run to settle a result.
 
 The RPC exposes `RunStatus.partial_run` and `RunStatus.uses_partial_result` in status replies, `RunSummary.status` in run lists, and run events. These flags are stored with the run in the primary history, independently of whether input/output bytes or artifacts are kept.
 
@@ -19,8 +19,7 @@ invocation's details.
 
 Follow progress on the Cards. The run journal can be empty after a successful run.
 It records why a run or invocation failed or was cancelled, warnings such as a
-failed cache push, evaluation diagnostics for empty batches, and which saved
-inputs a partial run used.
+failed cache push and evaluation diagnostics for empty batches.
 
 The root project's `runWorkerLimit` sets the total number of worker invocations a run may start (a new project writes 4096). If a batch needs more invocations than remain, its history shows an `execution_limit` failure before any member starts. Earlier invocations keep their results.
 

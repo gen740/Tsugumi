@@ -85,7 +85,7 @@ normally, including a real 100-implementation run list.
 | `file-1gib` | One File output, exactly 1,073,741,824 bytes, written in 1 MiB blocks |
 | `file-sparse-1gib` | One File output of the same logical size, created with truncate; source allocation is recorded |
 | `directory-10000` | One Directory output containing 10,000 files of 128 bytes each |
-| `file-input-1gib` | Read and SHA-256 a complete 1 GiB File input; one upstream producer/setup run supplies saved inputs, then the measured request explicitly reruns only the consumer |
+| `file-input-1gib` | Read and SHA-256 a complete 1 GiB File input; a setup run records the producer output, then the measured request reuses that output and executes the consumer |
 | `run-list-100` | One definition whose Nix `run` is a list of 100 short Python implementations, invoked in one Run request with fresh worker state |
 
 The input scenario's producer, initial consumer and saved-input setup are recorded

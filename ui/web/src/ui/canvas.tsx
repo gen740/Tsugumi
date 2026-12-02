@@ -22,7 +22,7 @@ import { formatDuration } from '../model/format'
 import { Workspace, WorkflowTab } from '../model/workspace'
 import { arr, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
 import {
-  DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openCard, openWorkflowWindow, runCard, showLog,
+  DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openCard, openWorkflowWindow, runAll, runCard, showLog,
 } from './actions'
 import { BoundaryBarView, CardNodeView, drive, gridStyle, idleText, runText, StageDot, WireLayer } from './cardNode'
 import { BatchInvocations } from './batchInvocations'
@@ -841,7 +841,7 @@ export function cardMenu(workspace: Workspace, session: ProjectSession, tab: Wor
     },
     'divider',
     { label: L('ここから下流を実行'), disabled: cannotRun, action: () => runCard(session, k, true) },
-    { label: L('この Card だけ実行（最後の入力）'), disabled: cannotRun, action: () => runCard(session, k, false) },
+    session.kind(k) === 'trigger' && { label: L('記録済みの入出力を再利用して実行'), disabled: cannotRun, action: () => runAll(session, true) },
     'divider',
     { label: L('複製'), disabled: !editable, action: () => void session.duplicate(targets, tab.scope).then((s) => tab.setSelection(s)) },
     [...targets].some((t) => session.hasPortOrder(t)) && {

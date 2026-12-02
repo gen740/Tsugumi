@@ -112,6 +112,8 @@ struct InvocationSummaryData {
   std::optional<uint32_t> batch_index, batch_size, implementation_index;
   // A run list entry's label; "" for none.
   std::string implementation_label;
+  std::string reused_run;
+  uint64_t reused_invocation = 0;
   // Card secret names handed to the Card's process; never their values.
   // History records only that they were handed; the names come from the
   // definition at the run's commit.
@@ -150,13 +152,6 @@ struct RunBatchData {
   bool complete = false;
   bool failed = false;
   std::vector<RunBatchOutputData> outputs;
-};
-
-struct SavedInputGroup {
-  std::string port;
-  bool execution_list = false;
-  std::vector<Value> values;
-  bool partial_result = false;
 };
 
 struct InputSourceData {
