@@ -303,6 +303,17 @@ import SwiftUI
   }
 }
 
+@MainActor @Test func pausedWritingFrameCannotRestoreTheDraftAfterSaveEnds() throws {
+  let p = AgentPresence(animateWork: { true })
+  let start = Date(timeIntervalSinceReferenceDate: 1000)
+  p.saved(written: [("observed_graphs", reveal: true)], wires: [], now: start)
+  let save = try #require(p.beats.last)
+  let frame = start.addingTimeInterval(save.length / 2)
+  let reveal = try #require(p.writing("observed_graphs", at: start, frameDate: frame)?.reveal)
+  #expect(abs(reveal - 0.5) < 0.0001)
+  #expect(p.writing("observed_graphs", at: save.end, frameDate: frame) == nil)
+}
+
 @MainActor @Test func newerActivityFinishesSavedEffectsForEveryHelper() {
   let t = Date(timeIntervalSinceReferenceDate: 1000)
   let birds = (0..<3).map { _ in AgentPresence(animateWork: { true }) }

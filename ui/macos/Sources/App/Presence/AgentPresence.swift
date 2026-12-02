@@ -328,7 +328,10 @@ final class AgentPresence {
   }
 
   /// All changed Cards and new wires of the latest save share this short cue.
-  func writing(_ k: CardKey, at now: Date) -> (reveal: Double?, settle: Double)? {
+  func writing(_ k: CardKey, at update: Date, frameDate: Date? = nil) -> (reveal: Double?, settle: Double)? {
+    // A paused TimelineView can supply its last frame even after the view
+    // observed the end of the save. Never rewind the effect to that frame.
+    let now = max(update, frameDate ?? update)
     guard animateWork, let s = beats.last, s.start <= now, now < s.end,
           case .save(let cards, _) = s.beat, let card = cards.first(where: { $0.card == k }) else { return nil }
     let u = Self.ease(now.timeIntervalSince(s.start) / Timing.save)
