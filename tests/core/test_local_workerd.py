@@ -149,10 +149,17 @@ def test_resident_worker_counts_cpu_time_from_its_call(core_factory, project, tm
     daemon = core_factory(mocked_builds=True, mocked_worker=True)
     client = daemon.connect()
     gate = Gate(tmp_path, "second")
+    # The first call spins until the test has seen its CPU time: CPU time is
+    # sampled every two seconds, and a loaded machine gives a fixed-length
+    # spin no fixed share of it.
+    release = tmp_path / "release-first"
     counter_project(client, project, tmp_path / "home.json", extra=[
-        {"op": "spin", "seconds": 4, "call": 1}, {**gate.action(), "call": 2}])
+        {"op": "spin", "release": str(release), "call": 1}, {**gate.action(), "call": 2}])
     run_id = run(client, "seed", propagate=True)
-    busy = active_row(client, run_id, lambda r: r.invocation == 1 and (r.cpuMs or 0) >= 1000)
+    try:
+        busy = active_row(client, run_id, lambda r: r.invocation == 1 and (r.cpuMs or 0) >= 1000)
+    finally:
+        release.touch()
     assert busy.cpuMs >= 1000
     gate.wait(timeout=TIMEOUT)
     try:
