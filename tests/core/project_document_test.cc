@@ -338,7 +338,9 @@ TEST_F(ProjectStructure, EnforcesDefinitionAndExternalOwnershipAtEveryLevel) {
   Put("externals/child/definitions/leaf/README.md", test::readme("Leaf"));
   std::filesystem::create_directories(root /
                                       "externals/child/definitions/extra");
-  Invalid(load, "externals/child/definitions/extra/ has no canvas Card");
+  Invalid(load,
+          "externals/child/definitions/extra/ has no canvas Card: add "
+          "{\"id\":\"extra\"} to canvas.cards in externals/child/tsugumi.json");
   std::filesystem::remove(root / "externals/child/definitions/extra");
   std::filesystem::create_directories(root /
                                       "externals/child/externals/orphan");

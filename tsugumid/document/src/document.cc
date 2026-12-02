@@ -746,7 +746,9 @@ auto check_scope(const Document& doc, const D::Project& project,
     for (const auto& [id, _] : doc.definitions) definition_folders.insert(id);
   for (const auto& id : definition_folders) {
     check_name(id, definitions + " folder name");
-    if (!cards.contains(id)) invalid(definitions + id + "/ has no canvas Card");
+    if (!cards.contains(id))
+      invalid(definitions + id + "/ has no canvas Card: add {\"id\":\"" + id +
+              "\"} to canvas.cards in " + prefix + "tsugumi.json");
   }
   for (const auto* c : *graph.connections()) {
     for (const auto* ep : {c->from(), c->to()}) {

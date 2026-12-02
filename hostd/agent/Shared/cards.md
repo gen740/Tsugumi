@@ -14,6 +14,9 @@ outgoing end a field of `Outputs` in _outputs.fbs. A trigger's output port is `o
 
 ## A Python Code Card
 
+A new Card is its folder definitions/<id>/ and `{"id": "<id>"}` in canvas.cards of tsugumi.json, written in the same
+command.
+
 definitions/means/_card.json (omitted fields take their defaults):
 
 ```json
