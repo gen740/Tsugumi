@@ -121,7 +121,8 @@
         }
       },
       "required": [
-        "card"
+        "card",
+        "base_rev"
       ],
       "type": "object"
     }

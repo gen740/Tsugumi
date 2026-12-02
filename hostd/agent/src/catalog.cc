@@ -752,9 +752,12 @@ Catalog::Catalog() {
         auto schema = json::Object(tool.spec.input_schema);
         auto properties = json::Object(json::Get(schema, "properties"));
         properties["wait_seconds"] = SharedToolSchema("wait_seconds");
-        if (tool.spec.name == "run")
+        if (tool.spec.name == "run") {
           properties["card"] =
               R"({"type":"string","description":"Card path (outer/inner)."})";
+          // Tools::Run starts only from the revision the caller names.
+          schema["required"] = R"(["card","base_rev"])";
+        }
         schema["properties"] = json::Encode(properties);
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =

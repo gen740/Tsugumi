@@ -61,6 +61,16 @@ namespace R = Tsugumi::RPC;
 using host::Failure;
 using host::FailureCode;
 namespace {
+// A CardPath object as read's "outer/inner".
+auto CardText(const std::string& card) -> std::string {
+  std::string out;
+  if (!card.starts_with('{')) return out;
+  for (const auto& segment :
+       json::Array(json::Get(json::Object(card), "segments", "[]")))
+    out += (out.empty() ? "" : "/") + json::String(segment);
+  return out;
+}
+
 auto LayoutToolFailure(FailureCode kind, const std::string& message)
     -> std::string {
   return json::Encode(json::Members{
@@ -716,6 +726,21 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       result = json::Encode(envelope);
     }
   }
+  if (name == "run_value_read") {
+    auto envelope = json::Object(result);
+    auto value = json::Object(json::Get(envelope, "value", "{}"));
+    if (json::Text(envelope, "reply") == "Failure" &&
+        json::Text(value, "kind") == "recording_disabled") {
+      value["diagnostic"] = json::Quote(
+          json::Text(value, "diagnostic") +
+          " (recordIO is off for this invocation); read run:" +
+          json::Text(args, "run_id") + "/" + CardText(json::Get(args, "card")) +
+          "#" + json::String(json::Get(args, "invocation"), "1") +
+          " lists the artifacts it created");
+      envelope["value"] = json::Encode(value);
+      result = json::Encode(envelope);
+    }
+  }
   // An invocation's record names the artifacts it created, whether or not
   // its values were recorded: read artifact:<id>/<member> opens them.
   if (name == "run_record") {
@@ -1300,6 +1325,17 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   }
   const auto* spec = catalog.Find(call.name);
   if (!spec) throw Failure(FailureCode::not_found, "Unknown tool");
+  {
+    // Every missing argument the tool's schema requires, in one answer.
+    std::string missing;
+    for (const auto& field : json::Array(json::Get(
+             json::Object(spec->spec.input_schema), "required", "[]")))
+      if (!args.contains(json::String(field)))
+        missing += (missing.empty() ? "" : ", ") + json::String(field);
+    if (!missing.empty())
+      throw Failure(FailureCode::invalid_request,
+                    "Missing required fields: " + missing);
+  }
   if (project.empty())
     throw Failure(FailureCode::invalid_request,
                   "Select a project before using project tools");
