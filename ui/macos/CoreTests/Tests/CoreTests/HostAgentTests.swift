@@ -105,6 +105,27 @@ import TsugumiTestSupport
     }
   }
 
+  @Test func retryRestoresAnApprovedJobMissingFromLaunchd() throws {
+    let registration = Registration(.enabled)
+    var starts = 0
+    let host = agent(registration) { _ in
+      starts += 1
+      if starts < 3 { throw HostAgent.MissingJob() }
+      return 42
+    }
+    #expect(throws: HostAgent.MissingJob.self) { try host.start() }
+    #expect(registration.unregistered == 0)
+    #expect(try host.start(recoverMissingJob: true) == 42)
+    #expect(registration.unregistered == 1 && registration.registered == 1)
+  }
+
+  @Test func retryRespectsLoginItemsApproval() {
+    let registration = Registration(.requiresApproval)
+    let host = agent(registration) { _ in throw HostAgent.MissingJob() }
+    #expect(throws: CoreHostFailure.self) { try host.start(recoverMissingJob: true) }
+    #expect(registration.unregistered == 0 && registration.registered == 0)
+  }
+
   @Test func theUpdateUnregistersTheAgent() {
     let registration = Registration(.enabled)
     agent(registration).withdraw()

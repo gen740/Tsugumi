@@ -51,6 +51,7 @@ import TsugumiAgentClient
 ///   guideshow <json>                (the bird does what a guide_show with these arguments asks)
 ///   guideclose                      (its bubble is closed; it flies home)
 ///   guidesetup [close]              (Home shows the first start's key sheet, which scripts otherwise never see)
+///   retryhost                      (the setup screen’s Restart Host Service action)
 ///   stopenv                         (stops the project's environment: without it, it keeps its place in the shared VM)
 ///   (points from the window's top-left; sent to the window like a real
 ///   mouse event, so AppKit and SwiftUI handle them as they would a click)
@@ -535,6 +536,7 @@ final class UIScript {
         // tool takes the picture of a window behind others just the same.
         say("capture \(w[1]) \(target?.windowNumber ?? -1)")
         try? await Task.sleep(for: .milliseconds(1800))
+      case "retryhost": await AppModel.shared.refreshSetup(recoverHost: true)
       case "stopenv":
         // A script's last step: the project's environment is left running otherwise (and the shared VM holds 16).
         session?.stopEnvironment()

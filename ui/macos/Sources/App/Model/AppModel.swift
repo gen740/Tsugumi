@@ -62,12 +62,12 @@ final class AppModel {
 
   /// Ends in a definite state: the check's answer or, after `setupWait`, a
   /// failure saying there is no answer yet (a later answer still replaces it).
-  func refreshSetup() async {
+  func refreshSetup(recoverHost: Bool = false) async {
     guard !checkingSetup else { return }
     checkingSetup = true
     defer { checkingSetup = false }
     let environments = environments
-    let check = checkSetup ?? { await environments.setupStatus() }
+    let check = checkSetup ?? { await environments.setupStatus(recoverHost: recoverHost) }
     let wait = setupWait
     let noAnswer = Task { [weak self] in
       try? await Task.sleep(for: wait)
@@ -77,6 +77,10 @@ final class AppModel {
     let status = await check()
     noAnswer.cancel()
     setup = status
+    if recoverHost && status.ready {
+      for session in sessions.values where !session.connected { session.start() }
+      await refreshHome()
+    }
   }
 
   /// First-start preparation of the shared VM happens when the first

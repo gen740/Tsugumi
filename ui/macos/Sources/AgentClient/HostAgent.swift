@@ -86,10 +86,25 @@ public struct HostAgent: @unchecked Sendable {
   }
 
   /// Starts the agent's process, or finds the one that runs; its PID.
-  func start() throws -> Int32 { try kickstart(label) }
+  func start(recoverMissingJob: Bool = false) throws -> Int32 {
+    do { return try kickstart(label) }
+    catch is MissingJob where recoverMissingJob {
+      // An approved login item can still have no job in the GUI domain.
+      // Restore this registration only when launchd says the job is absent.
+      guard registration.status == .enabled else { try prepare(); return try kickstart(label) }
+      try registration.unregister()
+      try prepare()
+      return try kickstart(label)
+    }
+  }
+
+  public struct MissingJob: LocalizedError, CustomStringConvertible {
+    public var description: String { String(localized: "ホストサービスが停止しています") }
+    public var errorDescription: String? { description }
+  }
 
   public var approvalNeeded: CoreHostFailure {
-    CoreHostFailure(code: .unavailable, message: String(format: String(localized: "%@ のホストサービスがログイン項目で許可されていません。システム設定の「一般」>「ログイン項目と機能拡張」で %@ をオンにしてから再試行してください。"), application, application))
+    CoreHostFailure(code: .unavailable, message: String(format: String(localized: "システム設定の「一般」→「ログイン項目と機能拡張」で、%@ のバックグラウンド実行を許可してください。\nこの画面に戻り、「ホストサービスを再起動」を押してください。"), application))
   }
 
   public static func openLoginItems() { SMAppService.openSystemSettingsLoginItems() }
@@ -106,6 +121,8 @@ public struct HostAgent: @unchecked Sendable {
     let out = output.fileHandleForReading.readDataToEndOfFile()
     let err = errors.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
+    // launchctl's service-not-found status in the selected domain.
+    if process.terminationStatus == 113 { throw MissingJob() }
     guard process.terminationStatus == 0,
           let pid = Int32(String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else {
       let reason = String(decoding: err, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

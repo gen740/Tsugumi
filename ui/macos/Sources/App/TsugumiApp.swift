@@ -267,15 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   /// host can start until it is on again.
   @MainActor static func registerHostAgent() {
     guard let agent = AppModel.shared.environments.hostAgent else { return }
-    do { try agent.prepare() } catch {
-      guard agent.requiresApproval else { NSLog("Tsugumi host agent: \(error)"); return }
-      let alert = NSAlert()
-      alert.messageText = String(localized: "ホストサービスが許可されていません")
-      alert.informativeText = agent.approvalNeeded.description
-      alert.addButton(withTitle: String(localized: "システム設定を開く"))
-      alert.addButton(withTitle: String(localized: "閉じる"))
-      if alert.runModal() == .alertFirstButtonReturn { HostAgent.openLoginItems() }
-    }
+    do { try agent.prepare() } catch { NSLog("Tsugumi host agent: \(error)") }
   }
 
   func applicationWillTerminate(_ notification: Notification) {

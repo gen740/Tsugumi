@@ -195,13 +195,28 @@ struct EnvironmentSetupView: View {
   @Environment(AppModel.self) private var model
 
   var body: some View {
+    ScrollView {
+      setupContent
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  private var setupContent: some View {
     VStack(alignment: .leading, spacing: 18) {
       Label("Tsugumi の実行環境を準備します", systemImage: "shippingbox").font(.largeTitle.bold())
-      Text("Card は Tsugumi の Linux VM（Virtualization.framework、アプリ全体で 1 台）の中で、プロジェクトごとに隔離して実行されます。")
+      Text("Card は Linux 仮想マシンで実行します。仮想マシンは 1 台を共有し、実行環境はプロジェクトごとに分けます。")
         .foregroundStyle(.secondary)
       GroupBox {
         VStack(alignment: .leading, spacing: 12) {
           switch model.setup {
+          case .hostApprovalRequired(let instructions)?:
+            Label("ホストサービスの起動を許可してください", systemImage: "lock")
+              .font(.headline)
+            Text(instructions).font(.callout).lineSpacing(3).textSelection(.enabled)
+            Button("ログイン項目を開く") { HostAgent.openLoginItems() }
+          case .hostServiceStopped?:
+            Label("ホストサービスが停止しています", systemImage: "pause.circle").font(.headline)
+            Text("再起動すると、開いているプロジェクトに再接続します。").font(.callout)
           case .failed(let error)?:
             Label("実行環境の状態を確認できませんでした", systemImage: "exclamationmark.triangle")
               .font(.headline)
@@ -220,18 +235,25 @@ struct EnvironmentSetupView: View {
             ProgressView("実行環境の状態を確認しています…")
           }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
       }
-      Text("初めてプロジェクトを開いたときに、VM イメージの展開と Nix store の保存領域（設定のサイズまで、使った分だけ）を作ります。")
+      Text("初めてプロジェクトを開くと、仮想マシンを準備します。Nix store は設定した上限まで、使った分だけディスク容量を消費します。")
         .font(.callout).foregroundStyle(.secondary)
       HStack {
         Spacer()
-        Button("再確認") { Task { await model.refreshSetup() } }.disabled(model.checkingSetup)
+        if model.setup?.canRestartHost == true {
+          Button("ホストサービスを再起動") { Task { await model.refreshSetup(recoverHost: true) } }
+        } else {
+          Button("再確認") { Task { await model.refreshSetup() } }
+        }
       }
+      .disabled(model.checkingSetup)
     }
+    .lineLimit(nil)
+    .fixedSize(horizontal: false, vertical: true)
     .padding(32)
     .frame(maxWidth: 720)
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
   /// `failed`: the check finished and there is nothing to do here; otherwise a
