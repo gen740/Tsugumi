@@ -118,7 +118,7 @@ def test_rerun_uses_recorded_inputs_without_old_scratch(core_factory, project, t
     assert not runs.exists() or not any(runs.iterdir())
     daemon.restart()
     client = daemon.connect()
-    again = run(client, "work", propagate=False)
+    again = run(client, "source", reuseRecorded=True)
     status = wait_run(client, again)
     assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
     assert read_output(client, again) == expected

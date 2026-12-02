@@ -142,6 +142,7 @@ final class ProjectSession {
   var versionNoteRequests: [String: UUID] = [:]
 
   // Runs
+  var reuseWorkflowOutputs = false
   var stopRunId: String?
   var stopError: String?
   var runStatus: Tsugumi_RPC_RunStatusT? {

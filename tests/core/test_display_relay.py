@@ -558,7 +558,8 @@ int tsugumi_main(const tsugumi_call *call, tsugumi_bytes *result) {
                          and text(note.value.session) == session, timeout=15)
     assert wait_run(ui, run_id).state == RunState.succeeded
     # A later Card can treat a closed session as a clean handoff end.
-    assert wait_run(ui, run(ui, "next")).state == RunState.succeeded
+    graph.card("later", settings, outputs=EMPTY_OUTPUTS, plan=mock_plan([successor])).save(ui)
+    assert wait_run(ui, run(ui, "later")).state == RunState.succeeded
 
 
 def test_card_path_and_broadcast_reach_each_registered_process(project, tmp_path, core_factory):

@@ -257,6 +257,7 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
                     : L('{0} 回目（この実行で 1 回だけ）', String(summary.invocation ?? 0n))} />
                   {summary.batchIndex != null && summary.batchSize != null && summary.batchSize > 1 &&
                     <Value label={L('実行リスト')} value={`${summary.batchIndex}/${summary.batchSize}`} />}
+                  {sOpt(summary.reusedRun) && <Value label={L('出力の再利用元')} value={`Run ${s(summary.reusedRun)} · #${summary.reusedInvocation}`} />}
                   {sOpt(summary.implementationLabel) && <Value label={L('実装名')} value={s(summary.implementationLabel)} />}
                   <Value label={L('開始')} value={formatMillis(summary.startedAt)} />
                   <Value label={L('終了')} value={formatMillis(summary.endedAt)} />

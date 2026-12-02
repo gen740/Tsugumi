@@ -15,11 +15,12 @@ struct CardWriting: ViewModifier {
 
   func body(content: Content) -> some View {
     let _ = presence.revision
-    let active = presence.writing(card, at: Date()) != nil
+    let now = Date()
+    let active = presence.writing(card, at: now) != nil
     // Always the same view tree, so the Card keeps its state; frames run
     // only while something changes.
     SwiftUI.TimelineView(.animation(paused: !active)) { ctx in
-      let w = presence.writing(card, at: ctx.date)
+      let w = presence.writing(card, at: now, frameDate: ctx.date)
       let z = CGFloat(zoom)
       ZStack {
         if let r = w?.reveal {

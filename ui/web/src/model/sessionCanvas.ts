@@ -155,6 +155,10 @@ export abstract class SessionCanvas extends SessionRuns {
     if (kind === 'draft') summary = str(get(m, 'content')) || summary
     if (kind === 'invalid') summary = diags.find((x) => x.error)?.message ?? L('Card の定義を読めません')
     const title = str(get(m, 'title'))
+    const prefix = this.projectPrefix(path(k).slice(0, -1))
+    const owner = prefix ? this.external(prefix)?.project : this.project
+    const setting = str(get(def, 'recordIO'))
+    const recordsIO = setting === 'on' || (setting !== 'off' && get(owner, 'recordIO') === true)
     const editing = kind === 'draft' && this.inlineDraft?.card === k
     const pending = state?.executionState === D.RemoteExecutionState.queued || state?.executionState === D.RemoteExecutionState.disconnected ||
       state?.executionState === D.RemoteExecutionState.cancelling ? remoteExecutionLabel(state.executionState) : undefined
@@ -172,9 +176,10 @@ export abstract class SessionCanvas extends SessionRuns {
       seconds: state?.endedAt !== undefined && state.startedAt !== undefined ? Math.max(0, state.endedAt - state.startedAt) / 1000 : undefined,
       errors: diags.filter((x) => x.error).map((x) => x.message), warnings: diags.filter((x) => !x.error).map((x) => x.message),
       permissions: cardPermissions(def),
+      recordsIO: recordsIO && !['draft', 'invalid', 'subgraph'].includes(kind),
       draftEditing: editing, openComments: cardComments(m).filter((c) => !c.resolved).length,
       liveness: state ? livenessText(state, () => this.coreNow()) : undefined,
-      activityDetail: executionActivityText(state)?.text,
+      activityDetail: state?.reusedRun ? L('Run {0} の出力を再利用', state.reusedRun) : executionActivityText(state)?.text,
       worker: state?.executionService ? (state.executionService === 'local' ? L('プロジェクトの実行環境') : state.executionService) : undefined,
       portGrid: prefs.showGrid ? prefs.gridSize : undefined,
     }

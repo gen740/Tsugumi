@@ -293,8 +293,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     uint64_t seq = 0;
     int64_t arrived_at = now_ms();
     bool partial_result = false;
-    bool saved_input = false;
-    bool saved_partial_result = false;
   };
   struct BatchCancellation {
     explicit BatchCancellation(std::stop_token run)
@@ -317,7 +315,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     bool in_targets = false;
     bool start = false;
     bool start_fired = false;
-    std::optional<History::LastInput> start_input;
+    std::optional<std::string> recording_definition;
     std::map<std::string, std::deque<TokenGroup>>
         queues;  // connected inputs only
     uint64_t invocations = 0;
@@ -329,24 +327,17 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     bool blocked_input = false;
     bool empty_collect_ready = false;
     bool halted = false;  // failed hard (e.g. maxRuns) and no longer scheduled
-    bool saved_inputs =
-        false;  // some of its inputs are saved values, not this run's
+    bool reused_outputs = false;
     CardState last = CardState::not_started;
     std::optional<FailureData> last_failure;
     std::optional<CardBuildPlan> build;
     std::optional<ExecutionTarget> build_target;
-    // Groups of the latest activation, saved at the end of the run.
-    std::optional<std::pair<uint64_t, std::vector<SavedInputGroup>>>
-        last_inputs;
-    // Merge can replay the latest arrival on each port independently.
-    std::map<std::string, std::pair<uint64_t, SavedInputGroup>>
-        last_port_inputs;
   };
   struct Work {
     size_t node = 0;
     uint64_t invocation = 0;
     std::vector<Token> inputs;
-    bool from_saved = false;      // single-Card run on the saved inputs
+    InvocationRecordData* recording = nullptr;
     int64_t ready_at = now_ms();  // all inputs there (or the start fired)
     uint64_t activation = 0;
     std::vector<TokenGroup> groups;
@@ -595,33 +586,10 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         if (e.to == n.idx && !nodes_[e.from].in_targets &&
             n.queues.at(e.to_port).empty())
           outside.insert(e.to_port);
-      if (!outside.empty()) seed_saved(n, outside);
+      if (!outside.empty()) reject_missing_inputs(n);
     }
     for (const auto& j : plan_.joins)
-      seed_saved(nodes_[res.index.at(path_key(j.card))], j.saved_ports);
-    for (auto& node : nodes_) {
-      if (!node.start || node.queues.empty() ||
-          (p_.injected_inputs && node.node->path == p_.card))
-        continue;
-      node.start_input = svc_.history().read([&](sql::Db& db) {
-        return History::last_input(db, node.node->path);
-      });
-    }
-  }
-
-  auto saved_group(const NodeRt& node, const SavedInputGroup& saved,
-                   uint64_t activation) -> TokenGroup {
-    if (!node.node->input(saved.port))
-      throw Failed(FailureKind::input_missing,
-                   "saved input no longer matches " + saved.port);
-    TokenGroup group{saved.port, saved.execution_list, {}, ++token_seq_};
-    group.partial_result = true;
-    group.saved_input = true;
-    group.saved_partial_result = saved.partial_result;
-    for (const auto& value : saved.values)
-      group.members.push_back(
-          {std::make_shared<const Value>(value), saved.port, {}, activation});
-    return group;
+      reject_missing_inputs(nodes_[res.index.at(path_key(j.card))]);
   }
 
   auto injected_group(const Value& input) -> TokenGroup {
@@ -631,68 +599,22 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     return group;
   }
 
-  auto missing_saved_inputs(const Node& node) -> Failed {
-    const auto card = path_key(node.path);
-    const auto& res = *doc_->resolution;
-    std::set<std::string> triggers;
-    // A trigger starts the whole resolved workflow, including unwired sources
-    // and nested projects (the same scope used by plan()).
-    for (const auto& candidate : res.nodes)
-      if (!candidate.is_virtual && candidate.kind == CardType::Trigger)
-        triggers.insert(path_key(candidate.path));
-    const auto next =
-        triggers |
-        std::views::transform([](const auto& t) { return '`' + t + '`'; }) |
-        std::views::join_with(std::string_view(", ")) |
-        std::ranges::to<std::string>();
-    const auto fix =
-        next.empty() ? "run the workflow from its trigger Card once first (it "
-                       "saves every Card's inputs)"
-                     : "run " + next +
-                           " (workflow trigger; choose one) first, then run `" +
-                           card + "` again";
-    return Failed(FailureKind::input_missing,
-                  "no saved inputs for " + card + ": " + fix, {{"card", card}});
-  }
-
-  auto reject_start(NodeRt& node, const FailureData& failure) -> void {
-    start_failure_ = failure;
+  auto reject_missing_inputs(NodeRt& node) -> void {
+    std::string diagnostic =
+        "start at the workflow trigger to supply the connected inputs";
+    std::string triggers;
+    for (const auto& candidate : doc_->resolution->nodes) {
+      if (candidate.is_virtual || candidate.kind != CardType::Trigger) continue;
+      if (!triggers.empty()) triggers += ", ";
+      triggers += path_key(candidate.path);
+    }
+    if (!triggers.empty()) diagnostic += " (available: " + triggers + ")";
+    node.last_failure =
+        FailureData::make(FailureKind::input_missing, diagnostic,
+                          {{"card", path_key(node.node->path)}});
+    start_failure_ = node.last_failure;
     node.halted = true;
     node.last = CardState::failed;
-    node.last_failure = failure;
-  }
-
-  // Queue one complete saved group per external port. A Merge can replay
-  // groups from different activations because it consumes them separately.
-  void seed_saved(NodeRt& node, const std::set<std::string>& outside) {
-    try {
-      const auto last = svc_.history().read([&](sql::Db& db) {
-        return History::last_input(db, node.node->path);
-      });
-      if (!last) throw missing_saved_inputs(*node.node);
-      for (const auto& port : outside) {
-        std::optional<History::LastInput> one;
-        if (node.node->kind == CardType::Merge)
-          one = svc_.history().read([&](sql::Db& db) {
-            return History::last_port_input(db, node.node->path, port);
-          });
-        const auto& prior = one ? *one : *last;
-        const auto group =
-            std::ranges::find(prior.groups, port, &SavedInputGroup::port);
-        if (group == prior.groups.end())
-          throw Failed(FailureKind::input_missing,
-                       "the saved inputs have no " + port);
-        node.queues[port].push_back(
-            saved_group(node, *group, prior.invocation));
-        node.saved_inputs = true;
-        seed_notes_.push_back(path_key(node.node->path) + "." + port +
-                              " uses the saved values from run " +
-                              prior.run_id + ", activation " +
-                              std::to_string(prior.invocation));
-      }
-    } catch (const Failed& failure) {
-      reject_start(node, failure.failure);
-    }
   }
 
   // ---- scheduling
@@ -775,25 +697,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         return w;
       }
       if (!n.queues.empty()) {
-        try {
-          const auto last = std::exchange(n.start_input, std::nullopt);
-          if (!last) throw missing_saved_inputs(*n.node);
-          if (n.node->kind != CardType::Merge)
-            for (const auto& [port, _] : n.queues)
-              if (!std::ranges::contains(last->groups, port,
-                                         &SavedInputGroup::port))
-                throw Failed(FailureKind::input_missing,
-                             "the saved inputs have no value for " + port);
-          for (const auto& group : last->groups)
-            if (n.queues.contains(group.port))
-              w.groups.push_back(saved_group(n, group, last->invocation));
-          if (w.groups.empty()) throw missing_saved_inputs(*n.node);
-          w.from_saved = true;
-          n.saved_inputs = true;
-        } catch (const Failed& failure) {
-          reject_start(n, failure.failure);
-          return std::nullopt;
-        }
+        reject_missing_inputs(n);
+        return std::nullopt;
       }
       return w;
     }
@@ -839,8 +744,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         secret_names.insert(n.node->settings.secrets.begin(),
                             n.node->settings.secrets.end());
     secrets_ = svc_.read_run_secrets(secret_names, work_stop_.get_token());
-    for (const auto& note : seed_notes_)
-      journal("run", "seeded", std::nullopt, std::nullopt, note);
     if (svc_.packed_fast()) {
       schedule_fast();
       finalize();
@@ -1048,7 +951,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   // Queued after what came before it: nothing outside the core acts on a
   // batch record, so a Card in a loop does not wait for it.
   auto publish_batch(const RunBatchData& batch,
-                     const std::vector<Produced>& members = {}) -> void {
+                     const std::vector<Produced>& members = {},
+                     std::string signature = {}) -> void {
     std::vector<InvocationSummaryData> details;
     if (!batch.failed)
       for (const auto& member : members) {
@@ -1059,8 +963,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         details.push_back(std::move(summary));
       }
     svc_.history().submit(
-        [batch, details = std::move(details)](sql::Db& db) {
+        [batch, details = std::move(details),
+         signature = std::move(signature)](sql::Db& db) {
           History::put_batch(db, batch);
+          if (!signature.empty() && batch.complete && !batch.failed &&
+              batch.invocation_count)
+            History::index_recording(db, batch, signature);
           for (const auto& summary : details)
             History::update_detail(db, summary);
         },
@@ -1253,24 +1161,53 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     return inputs;
   }
 
-  auto remember_inputs(NodeRt& rt, const Work& batch) -> void {
-    if ((svc_.packed_builds() && !svc_.packed_debug()) || batch.from_saved ||
-        (rt.node->kind != CardType::Code && batch.groups.empty()))
-      return;
-    std::vector<SavedInputGroup> saved;
-    for (const auto& group : batch.groups) {
-      SavedInputGroup values{
-          group.port, group.execution_list, {}, group.partial_result};
-      for (const auto& member : group.members) {
-        values.values.push_back(*member.value);
-        values.values.back().name = group.port;
+  auto recording_signature(NodeRt& rt, const Work& work) -> std::string {
+    if (!rt.recording_definition)
+      rt.recording_definition =
+          svc_.nix().recording_definition(*doc_, *rt.node);
+    return svc_.history().read([&](sql::Db& db) -> std::string {
+      crypto::Sha256 hash;
+      hash.update(*rt.recording_definition);
+      for (const auto& group : work.groups) {
+        hash.update(json::Quote(group.port));
+        hash.update(group.execution_list ? "list" : "scalar");
+        hash.update(std::to_string(group.members.size()) + ":");
+        for (const auto& member : group.members) {
+          const auto value = History::value_fingerprint(db, *member.value);
+          if (value.empty()) return {};
+          hash.update(value);
+        }
       }
-      if (rt.node->kind == CardType::Merge)
-        rt.last_port_inputs[group.port] =
-            std::make_pair(batch.activation, values);
-      saved.push_back(std::move(values));
+      return hash.finish_hex();
+    });
+  }
+
+  auto recorded_batch(const RunBatchData& batch, const std::string& signature,
+                      uint32_t inputs, const Work& work)
+      -> std::optional<History::Recording> {
+    auto hit = svc_.history().read(
+        [&](sql::Db& db) { return History::recording(db, batch, signature); });
+    if (!hit || inputs == 0 || hit->members.size() % inputs != 0) return {};
+    const auto expected =
+        nodes_[work.node].node->kind == CardType::Collect
+            ? (work.groups.empty() ? 0 : work.groups.front().members.size())
+            : work.groups.size();
+    std::set<ArtifactKey> checked;
+    for (const auto& group : work.groups)
+      for (const auto& token : group.members)
+        for (const auto& ref :
+             History::output_artifacts(std::span(token.value.get(), 1)))
+          if (checked.insert(ref.id).second &&
+              !svc_.recorded_artifact_available(ref.id))
+            return {};
+    for (const auto& member : hit->members) {
+      if (member.inputs.size() != expected) return {};
+      for (const auto& ref : member.summary.artifact_outputs)
+        if (checked.insert(ref.id).second &&
+            !svc_.recorded_artifact_available(ref.id))
+          return {};
     }
-    rt.last_inputs = std::make_pair(batch.activation, std::move(saved));
+    return hit;
   }
 
   auto route_batch(NodeRt& rt, const RunBatchData& batch,
@@ -1303,19 +1240,10 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   auto invoke_batch(Work& work, uint32_t lane) -> void {
     auto& rt = nodes_[work.node];
     const auto& node = *rt.node;
-    {
+    if (std::ranges::any_of(work.groups, &TokenGroup::partial_result)) {
       std::lock_guard lock(mu_);
-      const bool partial =
-          std::ranges::any_of(work.groups, &TokenGroup::saved_input);
-      const bool derived =
-          std::ranges::any_of(work.groups, [](const TokenGroup& group) {
-            return group.saved_input ? group.saved_partial_result
-                                     : group.partial_result;
-          });
-      if ((partial && !summary_.status.partial_run) ||
-          (derived && !summary_.status.uses_partial_result)) {
-        summary_.status.partial_run |= partial;
-        summary_.status.uses_partial_result |= derived;
+      if (!summary_.status.uses_partial_result) {
+        summary_.status.uses_partial_result = true;
         persist_status_locked();
       }
     }
@@ -1333,6 +1261,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     std::vector<CardBuild> implementations;
     uint32_t count = 0;
     bool reserved = false;
+    std::string signature;
+    std::optional<History::Recording> recording;
+    uint32_t implementations_per_input = 1;
     const bool code = node.kind == CardType::Code;
     std::optional<FailureData> failure;
     try {
@@ -1343,8 +1274,24 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             {{"card", path_key(node.path)},
              {"max_runs", std::to_string(node.settings.max_runs)}});
       count = input_combinations(node, work.groups);
-      remember_inputs(rt, work);
-      if (code && count != 0) {
+      if (count && node.settings.record_io && !node.settings.reuse_worker &&
+          !svc_.packed_builds()) {
+        try {
+          signature = recording_signature(rt, work);
+          if (p_.reuse_recorded && !signature.empty())
+            recording = recorded_batch(batch, signature, count, work);
+        } catch (const std::exception& error) {
+          // A missing history payload or unavailable tree is a cache miss.
+          log::warn(std::string("recorded I/O unavailable: ") + error.what());
+        }
+      }
+      if (recording) {
+        implementations_per_input =
+            static_cast<uint32_t>(recording->members.size()) / count;
+        count *= implementations_per_input;
+        batch.execution_list = recording->execution_list;
+        rt.reused_outputs = true;
+      } else if (code && count != 0) {
         work.prepared = new_invocation(work);
         auto& s = *work.prepared;
         s.state = CardState::running;
@@ -1354,10 +1301,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         batch.execution_list |= plan.execution_list;
         for (size_t index = 0; index < plan.implementations.size(); ++index)
           implementations.push_back(plan.implementation(index));
-        count *= static_cast<uint32_t>(implementations.size());
+        implementations_per_input =
+            static_cast<uint32_t>(implementations.size());
+        count *= implementations_per_input;
       }
       batch.invocation_count = count;
-      if (code) {
+      if (code && !recording) {
         std::lock_guard lock(mu_);
         // Required by the document (parse_external_project).
         const auto limit = *doc_->project().runWorkerLimit();
@@ -1395,11 +1344,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       member.execution = prepared.get();
       member.execution_list = batch.execution_list;
       if (index == 0) member.prepared = std::move(work.prepared);
-      if (code)
+      if (recording)
+        member.recording = &recording->members.at(index);
+      else if (code)
         member.implementation =
             &implementations.at(index % implementations.size());
-      const auto inputs_index =
-          code ? index / static_cast<uint32_t>(implementations.size()) : index;
+      const auto inputs_index = index / implementations_per_input;
       member.inputs = batch_inputs(node, work.groups, inputs_index);
       auto produced = invoke(member, worker_lane);
       {
@@ -1431,11 +1381,15 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     };
 
     if (failure) {
+      // Save every input that arrived, including a batch whose build failed.
+      for (const auto& group : work.groups)
+        work.inputs.insert(work.inputs.end(), group.members.begin(),
+                           group.members.end());
       work.preparation_failure = failure;
       invoke(work, lane);
       ++rt.invocations;
       ++rt.recorded_invocations;
-    } else if (!code) {
+    } else if (!code || recording) {
       for (uint32_t index = 0; index < count && !work.cancellation->stop.load();
            ++index)
         execute(index, lane);
@@ -1510,7 +1464,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     }
     lock.unlock();
     try {
-      publish_batch(batch, members);
+      publish_batch(batch, members, std::move(signature));
     } catch (const Failed&) {
       persistence_lost("batch of " + path_key(node.path));
       failure = persist_failure();
@@ -1526,7 +1480,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       rt.last = CardState::succeeded;
       route_batch(
           rt, batch, members, first,
-          std::ranges::any_of(work.groups, &TokenGroup::partial_result));
+          recording.has_value() ||
+              std::ranges::any_of(work.groups, &TokenGroup::partial_result));
     }
   }
 
@@ -1550,7 +1505,14 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     auto s = w.prepared ? std::move(*w.prepared) : new_invocation(w);
     s.batch_index = w.batch_index;
     s.batch_size = w.batch_size;
-    if (w.implementation) {
+    if (w.recording) {
+      const auto& prior = w.recording->summary;
+      s.reused_run = prior.reused_run.empty() ? prior.run_id : prior.reused_run;
+      s.reused_invocation =
+          prior.reused_run.empty() ? prior.invocation : prior.reused_invocation;
+      s.implementation_index = prior.implementation_index;
+      s.implementation_label = prior.implementation_label;
+    } else if (w.implementation) {
       s.implementation_index = w.implementation->implementation_index;
       s.implementation_label = w.implementation->implementation_label;
     }
@@ -1572,7 +1534,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           stage_begin(s, Phase::prepare, StageOutcome::reused);
           stage_begin(s, Phase::evaluate, StageOutcome::reused);
           stage_begin(s, Phase::build, StageOutcome::reused);
-        } else {
+        } else if (!w.recording) {
           stage_begin(s, Phase::execute);
         }
         card_status(s, true);
@@ -1581,7 +1543,10 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         if (w.cancellation->stop.load())
           throw Failed(FailureKind::cancelled,
                        "batch cancelled before execution");
-        if (node.kind == CardType::Code)
+        if (w.recording) {
+          stage_begin(s, Phase::execute, StageOutcome::reused);
+          out.outputs = std::move(w.recording->outputs);
+        } else if (node.kind == CardType::Code)
           out = run_code(rt, w, s, inputs, sources, lane);
         else {
           out = run_builtin(rt, w, s, inputs);
@@ -1595,7 +1560,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       } catch (const std::exception& e) {
         out.failure = FailureData::make(FailureKind::internal_error, e.what());
       }
-      if (!out.failure && node.kind != CardType::Code) {
+      if (!out.failure && !w.recording && node.kind != CardType::Code) {
         stage_begin(s, Phase::validate);
         const auto started = now_ms();
         try {
@@ -1638,8 +1603,16 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       s.state = CardState::succeeded;
     }
     if (rec.record_io) {
-      if (node.kind != CardType::Collect || inputs.size() <= 1)
-        rec.inputs = inputs;
+      rec.inputs = std::move(inputs);
+      // A Collect or a failed preparation can receive several values on one
+      // port. Keep each member addressable in the ordinary value history.
+      std::map<std::string, size_t> counts, indices;
+      for (const auto& input : rec.inputs) ++counts[input.name];
+      for (auto& input : rec.inputs)
+        if (counts[input.name] > 1) {
+          const auto index = indices[input.name]++;
+          input.name += "[" + std::to_string(index) + "]";
+        }
       rec.outputs = out.outputs;
     }
     // The completion is durable before it is announced or its outputs move on.
@@ -1708,28 +1681,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
                   out.failure->diagnostic.value_or(""));
     if (w.execution_list && !out.failure) out.unpublished = std::move(s);
     return out;
-  }
-
-  // Save all groups from the latest activation. A per-port snapshot lets an
-  // Merge reuse the last arrival on each outside port independently.
-  auto save_last_inputs(
-      const Node& node, uint64_t inv,
-      std::vector<SavedInputGroup> inputs,
-      std::map<std::string, std::pair<uint64_t, SavedInputGroup>> ports)
-      -> void {
-    if (cancel_.load()) return;
-    const auto card = node.path;
-    const auto run = run_id_;
-    svc_.history().submit(
-        [card, run, inv, inputs = std::move(inputs),
-         ports = std::move(ports)](sql::Db& db) {
-          History::put_last_input(db, card, run, inv, inputs);
-          for (const auto& [_, entry] : ports)
-            History::put_last_port_input(db, card, run, entry.first, entry.second);
-        },
-        [self = shared_from_this(), card](bool ok) {
-          if (!ok) self->persistence_lost("saved inputs of " + path_key(card));
-        });
   }
 
   auto validate_outputs(const Node& node, std::vector<Value>& outputs) -> void {
@@ -1971,8 +1922,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   auto record(const std::vector<CardState>& final) const -> std::string {
     const auto* target = doc_->resolution->find(p_.card);
     Tsugumi::RPC::VersionRunFactsT record;
-    record.whole = p_.card.empty() || (p_.propagate && target &&
-                                      target->kind == CardType::Trigger);
+    record.whole = !p_.reuse_recorded &&
+                   (p_.card.empty() || (p_.propagate && target &&
+                                        target->kind == CardType::Trigger));
     record.card = path_key(p_.card);
     record.propagate = p_.propagate;
     for (const auto& n : nodes_) {
@@ -1984,7 +1936,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         count->card = key;
         count->count = n.recorded_invocations;
         record.ran.push_back(std::move(count));
-        record.saved_inputs |= n.saved_inputs;
+        record.saved_inputs |= n.reused_outputs;
       }
       if (n.last_failure && n.last_failure->kind != FailureKind::cancelled) {
         auto failure = std::make_unique<Tsugumi::RPC::VersionRunFailureT>();
@@ -2076,12 +2028,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
                  self->svc_.server()->broadcast(card_note(s));
                });
     }
-    for (auto& n : nodes_)
-      if (n.last_inputs)
-        save_last_inputs(*n.node, n.last_inputs->first,
-                         std::move(n.last_inputs->second),
-                         std::move(n.last_port_inputs));
-    // Include any failures writing the final invocation records or inputs.
     svc_.history().flush();
     RunSummaryData sum;
     {
@@ -2150,7 +2096,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   bool pool_stop_ = false;
   uint32_t running_ = 0;
   uint64_t token_seq_ = 0;
-  std::vector<std::string> seed_notes_;  // journaled once the run has started
   std::stop_source work_stop_;
   std::atomic<bool> cancel_{false};
   std::atomic<bool> explicit_cancel_{false};
@@ -2359,8 +2304,8 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
   };
   if (target->is_virtual) {
     // A subgraph runs like one Card: its inner Cards run; those fed across the
-    // boundary use their saved values for the outside ports; inner sources
-    // start.
+    // boundary require explicit starting values on the outside ports; inner
+    // sources start.
     for (size_t i = 0; i < res.nodes.size(); ++i) {
       if (!inside(i) || res.nodes[i].is_virtual ||
           res.nodes[i].kind == CardType::Draft)
@@ -2416,8 +2361,7 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
   }
   // A Draft is not implemented yet: it does not run, nor do the Cards that
   // need its outputs (a connected input fed by a Draft or by a Card waiting
-  // on one). Everything else runs as usual; a Card started on its own keeps
-  // its saved inputs.
+  // on one). Everything else runs as usual.
   const auto waits = find_draft_waiting(res, edges);
   for (size_t i : waits)
     if (i != t || target->kind == CardType::Draft) targets.erase(i);
@@ -2507,6 +2451,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   }
   RunSummaryData s;
   s.status.state = RunState::queued;
+  s.status.partial_run = p.reuse_recorded;
   s.status.rev = doc->rev;
   s.status.execution_rev = doc->execution_rev;
   s.status.accepted_at = now_ms();

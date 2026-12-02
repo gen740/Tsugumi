@@ -5,13 +5,13 @@
 namespace tsugumi::test {
 namespace {
 TEST_F(AgentProjectFixture,
-       MissingSavedInputsNamesTheWorkflowTriggerAndKeepsSingleCardRuns) {
+       MissingInputsNamesTheTriggersForRecordedOutputReuse) {
   const auto root = directory.path / "project";
   Write(root / "definitions/load/_card.json",
         R"({"type":"trigger","symbol":"play.circle"})");
   Write(
       root / "definitions/knn/_card.json",
-      R"({"type":"collect","symbol":"line.3.horizontal.decrease","maxRuns":1,"recordIO":"project"})");
+      R"({"type":"collect","symbol":"line.3.horizontal.decrease","maxRuns":1,"recordIO":"on"})");
   Write(root / "definitions/nested/_card.json",
         R"({"type":"subgraph","symbol":"link"})");
   Write(root / "externals/nested/tsugumi.json",
@@ -24,12 +24,15 @@ TEST_F(AgentProjectFixture,
   const auto conversation = Conversation("missing-inputs");
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
-  auto run = [&](const std::string& card, const std::string& id) {
+  auto run = [&](const std::string& card, const std::string& id,
+                 bool reuse = false) {
     const auto reply =
         Tool(conversation, "run",
              "{\"base_rev\":" + Quote(revision) + ",\"card\":{\"segments\":[" +
-                 Quote(card) + "]},\"propagate\":" +
-                 (card == "load" ? "true" : "false") + ",\"wait_seconds\":10}",
+                 Quote(card) +
+                 "]},\"propagate\":" + (card == "load" ? "true" : "false") +
+                 ",\"reuse_recorded\":" + (reuse ? "true" : "false") +
+                 ",\"wait_seconds\":10}",
              id);
     EXPECT_TRUE(reply.Code().empty());
     return JsonString(reply.View(), "/text");
@@ -42,8 +45,21 @@ TEST_F(AgentProjectFixture,
   EXPECT_TRUE(refused.contains("nested/inner_load")) << refused;
   const auto whole = run("load", "trigger");
   EXPECT_EQ(JsonString(whole, "/value/run/state"), "succeeded") << whole;
-  const auto single = run("knn", "saved-inputs");
-  EXPECT_EQ(JsonString(single, "/value/run/state"), "succeeded") << single;
+  const auto replay = run("load", "reuse", true);
+  ASSERT_EQ(JsonString(replay, "/value/run/state"), "succeeded") << replay;
+  EXPECT_TRUE(JsonBool(replay, "/value/run/partial_run"));
+  const auto recorded =
+      Tool(conversation, "read",
+           json::Encode(json::Members{
+               {"path", Quote("run:" + JsonString(replay, "/value/run/run_id") +
+                              "/knn#1")}}));
+  const auto record = JsonString(recorded.View(), "/text");
+  EXPECT_EQ(JsonString(record, "/value/record/summary/reused_run"),
+            JsonString(whole, "/value/run/run_id"))
+      << record;
+  const auto single = run("knn", "still-needs-inputs");
+  EXPECT_EQ(JsonString(single, "/value/run/failure/kind"), "input_missing")
+      << single;
 }
 
 class AgentRunWaitFixture : public AgentProjectFixture {

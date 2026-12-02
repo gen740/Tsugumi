@@ -228,6 +228,8 @@ table InvocationDetail {
   cpu_ms:ulong = null;
   /// Where each input came from, once the invocation finished.
   input_sources:[InputSource];
+  reused_run:string;
+  reused_invocation:ulong;
 }
 
 /// Failure fields, and the SHA-256 of a diagnostic over the inline budget,
@@ -237,23 +239,6 @@ table RecordedFailure {
   diagnostic:[ubyte];
 }
 
-
-table SavedInput {
-  schema:string;
-  root_type:string;
-  data:[ubyte];
-  schema_id:string;
-}
-table SavedInputGroup {
-  port:string;
-  execution_list:bool;
-  values:[SavedInput];
-  partial_result:bool;
-}
-/// A generation under .tsugumi/last-inputs/.
-table SavedInputs {
-  groups:[SavedInputGroup];
-}
 
 /// An output port index and how many values the activation sent on it.
 struct BatchOutput {

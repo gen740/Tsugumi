@@ -1,5 +1,5 @@
 // SQLite is the source of truth for runs, invocations, progress status, logs,
-// artifacts references and last saved inputs. Writes go through one ordered,
+// artifact references and recorded Card values. Writes go through one ordered,
 // bounded writer thread; callbacks fire only after the transaction commits.
 #pragma once
 
@@ -162,10 +162,17 @@ class History {
   // Waits until every write submitted before this call has been committed or
   // failed.
   void flush();
-  static auto put_last_input(sql::Db& db, const CardPath& card,
-                             const std::string& run_id, uint64_t activation,
-                             const std::vector<SavedInputGroup>& groups)
-      -> void;
+  struct Recording {
+    std::string run;
+    bool execution_list = false;
+    std::vector<InvocationRecordData> members;
+  };
+  static auto index_recording(sql::Db& db, const RunBatchData& batch,
+                              const std::string& signature) -> void;
+  static auto recording(sql::Db& db, const RunBatchData& batch,
+                        const std::string& signature)
+      -> std::optional<Recording>;
+  static auto value_fingerprint(sql::Db& db, const Value& value) -> std::string;
   static void put_artifact(sql::Db& db, const ArtifactData& a);
   // Where an artifact's files live, project relative.
   static auto artifact_location(const std::string& run_id, const CardPath& card,
@@ -259,24 +266,9 @@ class History {
   static std::optional<ValuePage> value_page(
       sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n,
       bool input, const std::string& port, uint64_t offset, uint64_t limit);
-  struct LastInput {
-    std::string run_id;
-    uint64_t invocation;  // Activation that saved the groups.
-    std::vector<SavedInputGroup> groups;
-  };
-  static std::optional<LastInput> last_input(sql::Db& db, const CardPath& card);
   // Rewrites the stage times etc. of a completed invocation (the save stage
   // ends after its own write).
   static void update_detail(sql::Db& db, const InvocationSummaryData& s);
-  // Latest saved group of one port, whichever activation consumed it (an
-  // `any` Card consumes one port per activation).
-  static auto put_last_port_input(sql::Db& db, const CardPath& card,
-                                  const std::string& run_id,
-                                  uint64_t activation,
-                                  const SavedInputGroup& group) -> void;
-  static std::optional<LastInput> last_port_input(sql::Db& db,
-                                                  const CardPath& card,
-                                                  const std::string& port);
   static std::optional<ArtifactData> artifact(sql::Db& db,
                                               const std::string& artifact_id);
   static auto transient_artifacts(sql::Db& db, const std::string& run_id)

@@ -12,7 +12,7 @@ import { L } from '../i18n'
 // RunRequest always names a Card; finding the root trigger is a UI convenience,
 // so each UI does it itself rather than hostd.
 /** The whole document runs from its root trigger, whichever scope is shown. */
-export function runAll(s: ProjectSession) {
+export function runAll(s: ProjectSession, reuseRecorded?: boolean) {
   const trigger = s.cards([]).find((c) => {
     const id = str(get(c, 'id'))
     return id !== undefined && s.kind(key([id])) === 'trigger'
@@ -26,7 +26,7 @@ export function runAll(s: ProjectSession) {
   void (async () => {
     if (s.dirty) await s.save()
     try {
-      await s.run([id], true)
+      await s.run([id], true, reuseRecorded)
     } catch (e) {
       s.notice = rpcErrorText(e)
       s.changed()

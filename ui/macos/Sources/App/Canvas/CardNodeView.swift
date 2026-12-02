@@ -73,6 +73,13 @@ struct CardNodeView: View {
       }
       path.stroke(borderColor, style: StrokeStyle(lineWidth: s(selected ? 2.4 : 1), dash: data.isDraft ? [5 * z, 3 * z] : []))
         .allowsHitTesting(false)
+      if data.recordsIO {
+        Image(systemName: "archivebox.fill").font(font(10)).foregroundStyle(.teal)
+          .background(.background, in: Circle())
+          .position(x: outline.minX + s(8), y: outline.minY + s(2))
+          .accessibilityLabel("入出力の値を記録")
+          .help("入出力の値を記録")
+      }
       portLabels(g)
       portMarks(g)
       if data.openComments > 0 { commentsBadge(outline: outline) }

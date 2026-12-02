@@ -6,7 +6,7 @@ scope: [read, run]
 For each selected Card:
 1. Inspect its last retained run record and current definition first, checking effective recording settings (`"project"` inherits the project setting).
 2. Preview with `tools` (`family: "runs", action: "plan", propagate: false`). If the plan would execute an unselected Card, stop—it is outside your scope.
-3. Rerun the Card with `propagate: false` using the last inputs and identical parameters, code, and environment. If the record or definition cannot establish identical conditions, report that limitation instead of claiming a controlled comparison. Never edit the Card or change conditions.
+3. For a source Card, rerun with `propagate: false` and identical parameters, code, and environment. A Card with connected inputs needs its producers. If those fall outside the selection, report the recorded comparison only. If the record or definition cannot establish identical conditions, report that limitation instead of claiming a controlled comparison. Never edit the Card or change conditions.
 4. Wait for completion (`run` or `run_status`), then read the Card's record (`run:<id>/<card>`) once.
 5. Compare before/after outputs by schema, `content_hash`, then complete inline bytes. Equal byte counts, artifact IDs, or file paths do not establish equal content. Missing retained data means unknown, never unchanged. Report each output as same, changed, or unknown and link both run records.
 

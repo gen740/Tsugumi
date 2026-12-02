@@ -214,8 +214,8 @@ struct EnvironmentSetupView: View {
               .font(.headline)
             Text(instructions).font(.callout).lineSpacing(3).textSelection(.enabled)
             Button("ログイン項目を開く") { HostAgent.openLoginItems() }
-          case .hostServiceStopped?:
-            Label("ホストサービスが停止しています", systemImage: "pause.circle").font(.headline)
+          case .hostServiceStopped(let failure)?:
+            Label(failure.description, systemImage: "pause.circle").font(.headline)
             Text("再起動すると、開いているプロジェクトに再接続します。").font(.callout)
           case .failed(let error)?:
             Label("実行環境の状態を確認できませんでした", systemImage: "exclamationmark.triangle")

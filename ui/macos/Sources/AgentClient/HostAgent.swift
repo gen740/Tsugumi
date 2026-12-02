@@ -85,21 +85,23 @@ public struct HostAgent: @unchecked Sendable {
     do { try registration.unregister() } catch { NSLog("Tsugumi host agent not unregistered: \(error)") }
   }
 
-  /// Starts the agent's process, or finds the one that runs; its PID.
-  func start(recoverMissingJob: Bool = false) throws -> Int32 {
-    do { return try kickstart(label) }
-    catch is MissingJob where recoverMissingJob {
-      // An approved login item can still have no job in the GUI domain.
-      // Restore this registration only when launchd says the job is absent.
-      guard registration.status == .enabled else { try prepare(); return try kickstart(label) }
-      try registration.unregister()
-      try prepare()
-      return try kickstart(label)
-    }
+  /// Install the current bundle's agent after a failed start. An item that
+  /// needs the user's approval must still go through the normal approval flow.
+  func renewRegistration() throws {
+    if registration.status == .enabled { try registration.unregister() }
+    try prepare()
   }
 
-  public struct MissingJob: LocalizedError, CustomStringConvertible {
-    public var description: String { String(localized: "ホストサービスが停止しています") }
+  public enum StartFailure: LocalizedError, CustomStringConvertible {
+    case missingJob
+    case exitedBeforeReady
+
+    public var description: String {
+      switch self {
+      case .missingJob: String(localized: "ホストサービスが停止しています")
+      case .exitedBeforeReady: String(localized: "ホストサービスが起動中に終了しました")
+      }
+    }
     public var errorDescription: String? { description }
   }
 
@@ -122,7 +124,7 @@ public struct HostAgent: @unchecked Sendable {
     let err = errors.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     // launchctl's service-not-found status in the selected domain.
-    if process.terminationStatus == 113 { throw MissingJob() }
+    if process.terminationStatus == 113 { throw StartFailure.missingJob }
     guard process.terminationStatus == 0,
           let pid = Int32(String(decoding: out, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else {
       let reason = String(decoding: err, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -26,16 +26,13 @@ generation is `.log.partial-<uuid>`),
 port bytes, and `pictures/<session>.png` holds the first picture of a Card's
 run-list entry and view. Long failure diagnostics live under
 `diagnostics/<sha256>.txt`; the recorded failure keeps the digest.
-The `checkpoints` table holds each checkpoint a run reached, with its expanded text ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. The sound is the definition's: replies read it from the run's commit, since it presents the notice and is not part of the trial. Last saved inputs have independent generations
-under `last-inputs/<uuid>`, with reflection schemas under `schemas/<sha256>.bfbs`.
+The `checkpoints` table holds each checkpoint a run reached, with its expanded text ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. The sound is the definition's: replies read it from the run's commit, since it presents the notice and is not part of the trial. Recorded values share reflection schemas under `schemas/<sha256>.bfbs`.
 Large operation replies live under `receipts/<uuid>` until their normal replay
 expiry. Identifiers and digests the core computes are kept as bytes: the
 run's commit, artifact tree hashes, receipt and deletion
 request digests, remote job IDs and fingerprints. Text stays where another
 party chose the value (a remote worker's instance, a client's operation ID)
-and where it names something the history may outlive: saved inputs keep the
-producing run's ID, since they outlive that run and only its ID still names
-it. Artifacts are keyed by run and Card index; their directory,
+and in the source run ID of a reused invocation. Artifacts are keyed by run and Card index; their directory,
 `.tsugumi/artifacts/<run ID>/<card path>/@<invocation>/<counter>`, is derived.
 
 ### Per-invocation layout
@@ -123,7 +120,7 @@ paths, taken before the owners' rows go) in the same transaction as the row
 deletion. The core checkpoints that transaction and
 waits for readers of earlier snapshots before reclaiming the files. The Logs
 category removes output. Full run deletion also removes build and journal.
-Last saved inputs remain available after their producing run is deleted.
+Deleting recorded values also removes their activation signatures from `recorded_batches`. This index contains a definition-and-input digest and batch bounds. Reuse reads payloads from ordinary invocation history.
 
 Each stream closes a block every 64 KiB of UTF-8 bytes. A scalar can span
 two frames. Finishing an invocation or run closes its partial blocks. The
@@ -167,7 +164,7 @@ SQLite commit costs several small writes through the host. There the core
 opens the database on the VM's own disk (`/persist/run-history/<project>`,
 which only that project's core sees, at `/run/tsugumi/history`) and keeps
 `.tsugumi/runs.sqlite` as the project's copy. Everything the database names
-(logs, values, pictures, saved inputs, receipts, artifacts) stays in
+(logs, values, pictures, receipts, artifacts) stays in
 `.tsugumi`. Elsewhere (native Linux, a core on the Mac itself) the database
 is `.tsugumi/runs.sqlite`, with no copy: one code path, where the folder is
 chosen when the history opens (`tsugumid --history-dir`,
@@ -213,7 +210,7 @@ suffix distinguishes moves in the same second. Each database includes its
 WAL, SHM and rollback journal when present.
 
 - **Runs** owns `runs.sqlite`, `runs/` (including logs, pictures, diagnostics
-  and values), `artifacts/`, `artifact-invocations/`, `last-inputs/`,
+  and values), `artifacts/`, `artifact-invocations/`,
   `schemas/`, `receipts/` and legacy `logs/`. Readable payload indices also
   identify individual files or artifact trees at older state-relative paths.
   Their relative paths are preserved. Document and run identifiers embedded

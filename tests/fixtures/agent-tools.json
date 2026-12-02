@@ -99,7 +99,7 @@
   },
   {
     "name": "run",
-    "description": "Start a run from a trigger Card (or Card with saved inputs; propagate default true). Returns state, active/finished Cards, and failed Card log tails.",
+    "description": "Start a run from a trigger or source Card. Set reuse_recorded to explore with matching recorded outputs. Returns state, active/finished Cards, and failed Card log tails.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -112,6 +112,9 @@
           "description": "Card path (outer/inner)."
         },
         "propagate": {
+          "type": "boolean"
+        },
+        "reuse_recorded": {
           "type": "boolean"
         },
         "wait_seconds": {

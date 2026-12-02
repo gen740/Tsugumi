@@ -208,6 +208,18 @@ extension ChatResumeTests {
   let history = try await session.rpc!.history(card: ["start"], limit: 100)
   #expect(history.runs.first??.status.runId == after.runId)
   #expect(history.runs.first??.status.state == .succeeded)
+  #expect(session.runStatus?.partialRun == false)
+
+  session.reuseWorkflowOutputs = true
+  RunActions.run(session, card: "start", propagate: true)
+  try await waitForModel { session.currentRunId != after.runId && session.runStatus?.state == .succeeded }
+  #expect(session.runStatus?.partialRun == true)
+
+  let reusedRunId = session.currentRunId
+  session.reuseWorkflowOutputs = false
+  RunActions.runAll(session)
+  try await waitForModel { session.currentRunId != reusedRunId && session.runStatus?.state == .succeeded }
+  #expect(session.runStatus?.partialRun == false)
   await session.close()
 }
 

@@ -707,9 +707,9 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
     committed = next(entry for entry in graph(c).commits if text(entry.id) == text(st.commit))
     assert not committed.message and committed.facts.kind == VersionCommitKind.run and text(committed.facts.card) == "start"
     _, st = run_and_wait(c, "both")
-    assert summary_of(c, root, st) == run_facts(card="both", saved=True, ran=[("both",1),("sink",1)])
+    assert summary_of(c, root, st) == run_facts(card="both", failed=[("both", "input_missing")], never=["sink"])
     _, st = run_and_wait(c, "sink", propagate=False)
-    assert summary_of(c, root, st) == run_facts(card="sink", propagate=False, saved=True, ran=[("sink",1)])
+    assert summary_of(c, root, st) == run_facts(card="sink", propagate=False, failed=[("sink", "input_missing")])
     # Another connection, in Japanese, on the same project.
     j = daemon.connect()
     set_text(j, "third")

@@ -106,7 +106,7 @@ struct StageProgress: Equatable {
       case .running: return String(localized: "進行中")
       case .done: return String(localized: "完了")
       case .cached: return String(localized: "キャッシュを利用（処理なし）")
-      case .reused: return String(localized: "この Run で準備済みのものを再利用")
+      case .reused: return String(localized: "再利用")
       case .failed: return String(localized: "失敗")
       case .cancelled: return String(localized: "停止")
       case .notRun: return String(localized: "実行されませんでした")

@@ -252,7 +252,11 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
       s.execution_activity_detail.empty()
           ? Off<flatbuffers::String>()
           : b.CreateString(s.execution_activity_detail);
+  const auto reused = s.reused_run.empty() ? Off<flatbuffers::String>()
+                                           : b.CreateString(s.reused_run);
   R::InvocationSummaryBuilder ib(b);
+  ib.add_reused_run(reused);
+  ib.add_reused_invocation(s.reused_invocation);
   ib.add_transfer_name(transfer_name);
   ib.add_transfer_direction(s.transfer_direction);
   ib.add_transfer_done(s.transfer_done);

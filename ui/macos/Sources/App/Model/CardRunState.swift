@@ -19,6 +19,7 @@ struct CardRunState: Equatable {
   var executionState: Tsugumi_Data_RemoteExecutionState?
   /// The execution service ("local" or a remote worker), and what a remote
   /// job waits for or does now on the worker.
+  var reusedRun: String?
   var executionService: String?
   var executionActivity: Tsugumi_Data_ExecutionActivity = .unspecified
   var executionActivityDetail: String?

@@ -172,9 +172,10 @@ def test_cartesian_order_is_saved_and_replayed(core_factory, project, tmp_path):
     client = daemon.connect()
     saved, = invocation_page(client, run_id, "work").batches
     assert saved.complete and saved.invocationCount == 8
-    replay = run(client, "work", propagate=False)
+    replay = run(client, "start", reuseRecorded=True)
     assert wait_run(client, replay).state == RunState.succeeded
     assert combinations(client, replay)[1] == expected
+    assert all(text(member.reusedRun) == run_id for member in invocation_page(client, replay, "work").records)
 
     daemon.stop()
     copied = tmp_path / "copied-project"

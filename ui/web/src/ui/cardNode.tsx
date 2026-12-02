@@ -185,6 +185,10 @@ export function CardNodeView(p: CardNodeProps) {
       <svg className="cv-card-stroke" width={w} height={h}>
         <path d={outline} fill="none" stroke={border} strokeWidth={s(selected ? 2.4 : 1)} strokeDasharray={draft ? `${5 * z} ${3 * z}` : undefined} />
       </svg>
+      {data.recordsIO && <span title={L('入出力の値を記録')} aria-label={L('入出力の値を記録')} role="img"
+        style={{ position: 'absolute', left: s(o.x + 3), top: s(o.y - 4), color: 'teal', background: 'var(--window-bg)', borderRadius: '50%' }}>
+        <Icon name="archivebox" size={s(11)} />
+      </span>}
       <PortLabels data={data} g={g} z={z} />
       {!!data.openComments && (
         <button type="button" className="cv-comments" disabled={!p.onComments} aria-label={L('未解決のコメント {0} 件', data.openComments)}

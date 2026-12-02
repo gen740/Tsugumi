@@ -269,6 +269,15 @@ class VMLifetime : public ::testing::Test {
         ->value_as_HostActivity()
         ->busy();
   }
+  // Host replies can arrive while their request is still leaving the lane.
+  auto WaitUntilIdle(client::Connection& connection) -> bool {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    do {
+      if (!Busy(connection)) return true;
+      std::this_thread::sleep_for(10ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+  }
   auto Start(client::Connection& connection) -> void {
     H::EnvironmentRequestT start;
     start.project = (directory / "project").string();
@@ -285,9 +294,9 @@ class VMLifetime : public ::testing::Test {
 TEST_F(VMLifetime,
        IdleConnectionsDoNotCountAsWorkAndObservationDoesNotStopRuntime) {
   auto app = Connect(), other = Connect();
-  EXPECT_FALSE(Busy(*app));
+  EXPECT_TRUE(WaitUntilIdle(*app));
   Start(*other);
-  EXPECT_FALSE(Busy(*app));
+  EXPECT_TRUE(WaitUntilIdle(*app));
   EXPECT_TRUE(runtime->running);
   EXPECT_FALSE(runtime->stopped);
   service->Shutdown();
@@ -301,7 +310,7 @@ TEST_F(VMLifetime, WorkInAnotherClientsProjectCountsForQuit) {
   EXPECT_TRUE(Busy(*app));
   EXPECT_TRUE(runtime->running);
   runtime->busy = false;
-  EXPECT_FALSE(Busy(*app));
+  EXPECT_TRUE(WaitUntilIdle(*app));
 }
 TEST_F(VMLifetime, RunningHostRequestCountsAfterItsQueueIsEmpty) {
   auto app = Connect(), other = Connect();

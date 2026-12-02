@@ -239,10 +239,10 @@ export class RPCClient {
     return out
   }
 
-  run(baseRev: bigint, opId: string, card: string[], propagate: boolean, origin = 'ui') {
+  run(baseRev: bigint, opId: string, card: string[], propagate: boolean, origin = 'ui', reuseRecorded = false) {
     return this.call<R.RunAcceptedT>(
       RequestPayload.RunRequest,
-      Object.assign(new R.RunRequestT(), { baseRev, opId, origin, card: cardPath(card), propagate }),
+      Object.assign(new R.RunRequestT(), { baseRev, opId, origin, card: cardPath(card), propagate, reuseRecorded }),
     )
   }
   cancel(runId: string) {

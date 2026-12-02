@@ -763,8 +763,8 @@ Catalog::Catalog() {
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "Start a run from a trigger Card (or Card with saved inputs; "
-                   "propagate default true)."
+                 ? "Start a run from a trigger or source Card. Set "
+                   "reuse_recorded to explore with matching recorded outputs."
                  : "Get status of run_id, active run, or latest run.") +
             std::string(" ") + settings.runWait()->description()->str();
       }

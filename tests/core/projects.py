@@ -166,7 +166,7 @@ def set_max_concurrency(c, limit: int):
     set_project_settings(c, maxConcurrency=limit)
 
 
-def start_run(c, card_path, propagate: bool = True, concurrency: int | None = None) -> str:
+def start_run(c, card_path, propagate: bool = True, concurrency: int | None = None, *, reuse_recorded=False) -> str:
     """Starts a run from a Card ("id", "outer/inner" or a list of ids); its run_id.
     concurrency first saves it as the project's maxConcurrency."""
     c.ensure_subscription()
@@ -175,7 +175,7 @@ def start_run(c, card_path, propagate: bool = True, concurrency: int | None = No
     segments = card_path.split("/") if isinstance(card_path, str) else list(card_path)
     rev = c.call("ProjectInspectRequest").rev
     c.ensure_subscription()
-    acc = c.call("RunRequest", baseRev=rev, opId=new_id(), origin="test", card=path(*segments), propagate=propagate)
+    acc = c.call("RunRequest", baseRev=rev, opId=new_id(), origin="test", card=path(*segments), propagate=propagate, reuseRecorded=reuse_recorded)
     return text(acc.run.runId)
 
 
@@ -282,6 +282,6 @@ def wait_for_log(c, run_id, card_path, stream, check, *, invocation=1):
         c.wait_notification(matches)
 
 
-def run_and_wait(c, card_path, propagate: bool = True, concurrency: int | None = None):
-    run_id = start_run(c, card_path, propagate, concurrency)
+def run_and_wait(c, card_path, propagate: bool = True, concurrency: int | None = None, *, reuse_recorded=False):
+    run_id = start_run(c, card_path, propagate, concurrency, reuse_recorded=reuse_recorded)
     return run_id, wait_run(c, run_id)

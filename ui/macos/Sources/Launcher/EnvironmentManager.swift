@@ -200,7 +200,7 @@ public actor EnvironmentManager {
     case checked(virtualizationSupported: Bool, imageAvailable: Bool, imageVersion: String?)
     case failed(String)
     case hostApprovalRequired(String)
-    case hostServiceStopped
+    case hostServiceStopped(HostAgent.StartFailure)
 
     public var canRestartHost: Bool {
       switch self {
@@ -220,8 +220,8 @@ public actor EnvironmentManager {
       do {
         let reply = try await runtime()
         return .checked(virtualizationSupported: reply.virtualizationSupported, imageAvailable: reply.imageAvailable, imageVersion: reply.imageVersion)
-      } catch is HostAgent.MissingJob {
-        return .hostServiceStopped
+      } catch let failure as HostAgent.StartFailure {
+        return .hostServiceStopped(failure)
       } catch {
         return .failed(String(describing: error))
       }

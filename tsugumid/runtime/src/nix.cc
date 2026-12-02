@@ -3,6 +3,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <format>
 #include <fstream>
 #include <sstream>
 
@@ -10,6 +11,7 @@
 #include "packed_builds.hh"
 #include "remote_execution_service.hh"
 #include "service.hh"
+#include "tsugumi/document/schema_id.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
@@ -435,6 +437,35 @@ auto NixRunner::configure_call(NixCall& call, const Document& doc,
   key.update(call.needs_worker ? "worker" : "no-worker");
   key.update(call.views_only ? "views" : (call.probe_only ? "probe" : "plan"));
   call.definition_key = key.finish_hex();
+}
+
+auto NixRunner::recording_definition(const Document& doc, const Node& node)
+    -> std::string {
+  crypto::Sha256 hash;
+  if (node.kind == CardType::Code) {
+    NixCall call;
+    configure_call(call, doc, node);
+    hash.update(call.definition_key);
+  }
+  hash.update(node.project_dir.empty()
+                  ? doc.definitions.at(node.path.back()).card_json
+                  : *doc.sources.at(node.def_dir + "_card.json").document);
+  hash.update(std::format("limits:{},{},{};", node.settings.output_limit_bytes,
+                          node.settings.output_limit_entries,
+                          node.settings.timeout_seconds.value_or(0)));
+  for (const auto& device : node.settings.grants.devices)
+    hash.update(std::format("device:{}:{};", device.name,
+                            static_cast<int>(device.kind)));
+  for (const auto& p : node.settings.params) {
+    hash.update(json::Quote(p.parameter.name));
+    hash.update(json::Quote(p.recorded_value));
+  }
+  for (const auto* ports : {&node.inputs, &node.outputs})
+    for (const auto& port : *ports) {
+      hash.update(json::Quote(port.name));
+      if (port.type) hash.update(schema_id(*port.type));
+    }
+  return hash.finish_hex();
 }
 
 auto NixRunner::evaluate_expression(const ExpressionRequest& req)

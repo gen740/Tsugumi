@@ -357,6 +357,8 @@ struct WorkbenchCommands: Commands {
       Button("ワークフローを実行") { if let s = session, tab != nil { RunActions.runAll(s) } }
         .shortcut(.run)
         .disabled(!(session?.connected ?? false) || (session?.runActive ?? true))
+      Button("記録済みの入出力を再利用して実行") { if let s = session, tab != nil { RunActions.runAll(s, reuseRecorded: true) } }
+        .disabled(!(session?.connected ?? false) || (session?.runActive ?? true))
       Button("実行を停止") { if let s = session { Task { await s.cancelRun() } } }
         .shortcut(.stop)
         .disabled(!(session?.canStopRun ?? false))

@@ -47,7 +47,7 @@ const STORY = [
     out: 'pages/rationale.html', source: 'docs/design/Rationale.md',
     figures: [
       ['Hand an analysis to AI and the trials go fast', 'oneGraph', 'What people draw, what AI edits and what actually runs become one.'],
-      ['In Tsugumi you can run only the Cards you choose', 'partial', 'From the Card you fixed, try it with the saved inputs. Finally, run the whole.'],
+      ['Tsugumi keeps inputs and outputs together', 'partial', 'Reuse the matching steps to try a change, then run the whole workflow to confirm.'],
       ['Tsugumi versions the code and the Workflow', 'branches', 'From one result to another hypothesis. Every branch can be followed back.'],
     ],
   },
