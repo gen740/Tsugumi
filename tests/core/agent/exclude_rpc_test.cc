@@ -439,8 +439,9 @@ TEST_F(AgentExclusionRPC, AnAttachedProjectFolderIsReadThroughItsAttachment) {
     const auto diagnostic = Diagnostic(result);
     EXPECT_TRUE(diagnostic.contains("already allowed you to read"))
         << diagnostic;
-    EXPECT_EQ(diagnostic.contains(" and path notes/flow.md;"),
-              !relative.empty())
+    // read takes the file's absolute path in the attached folder.
+    EXPECT_TRUE(diagnostic.contains("read takes its absolute path ")) << diagnostic;
+    EXPECT_EQ(diagnostic.contains("/bambalab/notes/flow.md;"), !relative.empty())
         << diagnostic;
     EXPECT_FALSE(diagnostic.contains("ask the person")) << diagnostic;
   }

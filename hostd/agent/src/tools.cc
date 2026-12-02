@@ -433,13 +433,15 @@ auto Tools::OutsideProjectFiles(const std::string& project,
                 "externals/, templates/ and notes/, and the project "
                 "documents). trackedPaths only adds it to project versions. "
                 "To read it, ask the person to attach its folder in the chat "
-                "(Attach > Attach Folder), then use files action attached; "
-                "project_copy with source attached copies it into a Card."
+                "(Attach > Attach Folder); then read takes its absolute "
+                "path, and the project family's copy with source attached "
+                "copies it into a Card."
           : path + " is in the attached folder " + folder +
-                ", which the person already allowed you to read. Use files "
-                "action attached with folder " + folder +
-                (relative.empty() ? "" : " and path " + relative) +
-                "; project_copy with source attached copies it into a Card.";
+                ", which the person already allowed you to read. read takes "
+                "its absolute path " +
+                (relative.empty() ? folder : folder + "/" + relative) +
+                "; the project family's copy with source attached and folder " +
+                folder + " copies it into a Card.";
   return json::Encode(json::Members{
       {"reply", json::Quote("Failure")},
       {"value",
