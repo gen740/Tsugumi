@@ -603,10 +603,14 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       if (args.contains(key)) plan[key] = args.at(key);
     plan["at_rev"] = json::Get(inspected, "rev");
     const auto base = json::Get(args, "base_rev");
-    if (json::String(base, base) !=
-        json::String(plan.at("at_rev"), plan.at("at_rev")))
+    const auto current = json::String(plan.at("at_rev"), plan.at("at_rev"));
+    if (base == "null")
+      throw Failure(FailureCode::invalid_request,
+                    "base_rev is required: the project's rev, now " + current);
+    if (json::String(base, base) != current)
       throw Failure(FailureCode::revision_conflict,
-                    "The project changed; read it again");
+                    "The project is at rev " + current + ", not base_rev " +
+                        json::String(base, base));
     const auto full_plan =
         RawProjectCall(project, "run_plan", json::Encode(plan), stop);
     const auto answer = json::Object(full_plan);
