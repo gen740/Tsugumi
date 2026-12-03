@@ -331,9 +331,9 @@ extension ProjectSession {
   }
 
   /// Source bytes as the draft sees them.
-  func sourceText(_ p: String) async throws -> String {
+  func sourceBytes(_ p: String) async throws -> Data {
     guard let rpc else { throw RPCError.disconnected }
-    return String(decoding: try await rpc.readFile(path: p, atRev: rev), as: UTF8.self)
+    return try await rpc.readFile(path: p, atRev: rev)
   }
 
   func notes(in scope: [String]) -> [JSONValue] {

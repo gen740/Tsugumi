@@ -3,6 +3,19 @@ import SwiftUI
 import TsugumiAgentClient
 import TsugumiRPC
 
+private func sourceEditorText(_ bytes: some Collection<UInt8>) -> String? {
+  guard let text = String(validating: bytes, as: UTF8.self) else { return nil }
+  // Keep binary data and its control characters out of AppKit text layout.
+  let hasControls = text.unicodeScalars.contains { scalar in
+    switch scalar.value {
+    case 0x09, 0x0A, 0x0D: return false  // Tab, LF, CR.
+    case 0..<0x20, 0x7F...0x9F: return true
+    default: return false
+    }
+  }
+  return hasControls ? nil : text
+}
+
 /// Local working copy of one Card's settings (its `_card.json`), metadata
 /// and sources. Nothing reaches the project until "Apply". Every Card has its
 /// own definition folder, so what is edited here is this Card only (inside a
@@ -171,6 +184,7 @@ final class CardEditorModel {
   enum SourceLoad: Equatable {
     case loading
     case loaded
+    case binary
     case failed(String)
   }
 
@@ -221,24 +235,30 @@ final class CardEditorModel {
     }
   }
 
-  /// Reads a source file once (later calls return the working copy).
-  /// Throws when it cannot be read; nothing is recorded as its content then.
-  func text(_ p: String) async throws -> String {
+  /// Reads a source file once. Binary files have no editable working copy.
+  func text(_ p: String) async throws -> String? {
     if let t = texts[p] { return t }
+    if loads[p] == .binary { return nil }
     loads[p] = .loading
     let source = renames[p] ?? p
     let hash = session.sources[source]?.hash
+    let loadingGeneration = generation
     do {
-      let t = try await session.sourceText(source)
-      if texts[p] == nil {
-        texts[p] = t
-        baseTexts[p] = t
-        if let hash { baseHashes[p] = hash }
+      let bytes = try await session.sourceBytes(source)
+      guard generation == loadingGeneration, (renames[p] ?? p) == source, loads[p] != nil else {
+        throw CancellationError()
       }
-      loads[p] = .loaded
-      return texts[p] ?? t
+      if let text = texts[p] { return text }
+      if let hash { baseHashes[p] = hash }
+      let text = sourceEditorText(bytes)
+      texts[p] = text
+      baseTexts[p] = text
+      loads[p] = text == nil ? .binary : .loaded
+      return text
     } catch {
-      loads[p] = .failed("\(error)")
+      if !(error is CancellationError), generation == loadingGeneration, (renames[p] ?? p) == source, loads[p] == .loading {
+        loads[p] = .failed("\(error)")
+      }
       throw error
     }
   }
@@ -1178,7 +1198,10 @@ private struct OutputPortsSection: View {
     guard !type.isEmpty, let p = model.outputsPath, let rpc = model.session.rpc else { return }
     Task {
       do {
-        let text = try await model.text(p)
+        guard let text = try await model.text(p) else {
+          error = String(localized: "バイナリファイルはテキストとして開けません。")
+          return
+        }
         let res = try await rpc.outputTypes(text: text, port: port, typeName: type)
         if let changed = res.text {
           model.texts[p] = changed
@@ -1368,7 +1391,7 @@ struct SdkBuild {
   struct File: Identifiable {
     let id: String
     let name: String
-    let text: String
+    let text: String?
   }
 
   var building = false
@@ -1393,7 +1416,7 @@ struct SdkBuild {
     files = result.files.compactMap { file in
       guard let file, file.path.hasPrefix(directory) else { return nil }
       let relative = String(file.path.dropFirst(directory.count))
-      return File(id: prefix + relative, name: relative, text: String(decoding: file.content, as: UTF8.self))
+      return File(id: prefix + relative, name: relative, text: sourceEditorText(file.content))
     }
   }
 }
@@ -1610,9 +1633,12 @@ private struct SourceCategory: View {
     VStack(spacing: 0) {
       if let selected = model.shownFile, selected.hasPrefix(Self.sdkPrefix) {
         header(selected, generatedFile: true)
-        if let text = selected == Self.sdkLog ? sdk.log : sdk.files?.first(where: { $0.id == selected })?.text {
+        let file = sdk.files?.first { $0.id == selected }
+        if let text = selected == Self.sdkLog ? sdk.log : file?.text {
           CodeEditor(text: .constant(text), language: selected == Self.sdkLog ? "" : (selected as NSString).pathExtension,
                      editable: false, documentID: selected)
+        } else if file != nil {
+          binarySource
         } else {
           ContentUnavailableView("SDK をビルドすると表示されます", systemImage: "doc.text")
         }
@@ -1625,6 +1651,8 @@ private struct SourceCategory: View {
             CodeEditor(text: Binding(get: { model.loadedText(selected) ?? "" },
                                      set: { model.texts[selected] = $0; formatMarkers = [] }),
                        language: (selected as NSString).pathExtension, markers: markers, documentID: selected, revealLine: model.sourceLine)
+          } else if model.loads[selected] == .binary {
+            binarySource
           } else if case .failed(let e)? = model.loads[selected] {
             // Never an editable empty file: the content is unknown.
             ContentUnavailableView {
@@ -1658,6 +1686,10 @@ private struct SourceCategory: View {
         ContentUnavailableView("ファイルを選んでください", systemImage: "doc.text")
       }
     }
+  }
+
+  private var binarySource: some View {
+    ContentUnavailableView("バイナリファイルはテキストとして開けません。", systemImage: "doc")
   }
 
   /// Diagnostics of the core that point into this file (shown in place).

@@ -481,7 +481,10 @@ final class UIScript {
         case "set": m.definition?[w[3]] = .string(w.dropFirst(4).joined(separator: " "))
         case "category": m.category = CardEditorCategory(rawValue: w[3]) ?? m.category
         case "load":
-          do { let t = try await m.text(w[3]); say("loaded \(w[3]) \(t.count) chars") } catch { say("load failed \(w[3]): \(error)") }
+          do {
+            if let t = try await m.text(w[3]) { say("loaded \(w[3]) \(t.count) chars") }
+            else { say("binary \(w[3])") }
+          } catch { say("load failed \(w[3]): \(error)") }
         case "tail":
           say("text \(w[3]) loaded=\(m.loadedText(w[3]) != nil) last=\(m.loadedText(w[3])?.split(separator: "\n").last ?? "-")")
         case "append":
