@@ -587,30 +587,86 @@ private struct ArtifactFilesView: View {
   @State private var artifacts: [Tsugumi_RPC_ArtifactInfoT] = []
   @State private var loaded = false
   @State private var error: String?
-  @State private var preview: EvidenceTarget?
+  @State private var search = ""
+  @State private var selection: FileSelection?
+  @State private var approved: FileSelection?
+  @State private var brokenEvidence: EvidenceTarget?
   @State private var choice: BrokenArtifactChoice?
   @State private var exporting = false
 
+  private struct FileSelection: Hashable {
+    let artifactID: String
+    let path: String
+  }
+
   var body: some View {
+    let selectedArtifact = artifacts.first { $0.artifactId == selection?.artifactID }
+    let member = selectedArtifact?.members.compactMap { $0 }.first { $0.path == selection?.path }
+
+    VStack(spacing: 0) {
+      if !loaded {
+        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if artifacts.isEmpty && error == nil {
+        ContentUnavailableView("この実行の Artifacts にファイルはありません", systemImage: "shippingbox")
+      } else {
+        HSplitView {
+          fileList.frame(minWidth: 210, idealWidth: 280)
+          Group {
+            if let selectedArtifact, let member, let selection {
+              previewPane(selectedArtifact, member: member, selection: selection)
+            } else {
+              ContentUnavailableView("ファイルを選んでください", systemImage: "doc")
+            }
+          }
+          .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
+        }
+      }
+      if let error {
+        Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled).padding(8)
+      }
+    }
+    .sheet(item: $brokenEvidence) { EvidenceView(session: session, target: $0) }
+    .brokenArtifactDialog($choice, session: session, onDeleted: { Task { await loadFiles() } },
+                          onError: { error = $0.localizedDescription })
+    .task(id: ExecutionHistoryRefresh(session: session, card: cardKey)) { await loadFiles() }
+  }
+
+  private var fileList: some View {
     let byCall = Dictionary(grouping: artifacts) { $0.invocation ?? 0 }
     let multipleCalls = artifacts.contains { ($0.invocationCount ?? 0) > 1 }
-    VStack(spacing: 0) {
-      List {
+
+    return VStack(spacing: 0) {
+      HStack {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField("ファイルを検索", text: $search)
+          .textFieldStyle(.plain)
+        if !search.isEmpty {
+          Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("検索をクリア")
+        }
+      }
+      .padding(8)
+      Divider()
+      List(selection: $selection) {
         ForEach(byCall.keys.sorted(), id: \.self) { invocation in
-          if multipleCalls && invocation > 0 {
+          let entries = (byCall[invocation] ?? []).filter { search.isEmpty || !matchingMembers($0).isEmpty }
+          if !entries.isEmpty && multipleCalls && invocation > 0 {
             Text("\(invocation) 回目")
               .font(.headline)
-              .listRowSeparator(.hidden)
               .accessibilityAddTraits(.isHeader)
+              .listRowSeparator(.hidden)
           }
-          ForEach(byCall[invocation] ?? [], id: \.artifactId) { artifact in
+          ForEach(entries, id: \.artifactId) { artifact in
             Section {
-              let members = artifact.members.compactMap { $0 }
+              let members = matchingMembers(artifact)
               if members.isEmpty {
                 Text("ファイルはありません").foregroundStyle(.secondary)
               }
               ForEach(members, id: \.path) { member in
-                fileRow(member, artifact: artifact)
+                fileRow(member)
+                  .tag(FileSelection(artifactID: artifact.artifactId, path: member.path))
               }
             } header: {
               artifactHeading(artifact)
@@ -618,20 +674,67 @@ private struct ArtifactFilesView: View {
           }
         }
       }
+      .listStyle(.sidebar)
       .overlay {
-        if !loaded { ProgressView() }
-        else if artifacts.isEmpty && error == nil {
-          ContentUnavailableView("この実行の Artifacts にファイルはありません", systemImage: "shippingbox")
+        if !search.isEmpty && !artifacts.contains(where: { !matchingMembers($0).isEmpty }) {
+          ContentUnavailableView.search(text: search)
         }
       }
-      if let error {
-        Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled).padding(8)
+    }
+    .onChange(of: selection) { _, _ in approved = nil }
+  }
+
+  private func matchingMembers(_ artifact: Tsugumi_RPC_ArtifactInfoT) -> [Tsugumi_RPC_ArtifactMemberT] {
+    artifact.members.compactMap { $0 }.filter { search.isEmpty || $0.path.localizedCaseInsensitiveContains(search) }
+  }
+
+  private func previewPane(_ artifact: Tsugumi_RPC_ArtifactInfoT, member: Tsugumi_RPC_ArtifactMemberT,
+                           selection: FileSelection) -> some View {
+    let openAnyway = approved == selection
+    return VStack(spacing: 0) {
+      HStack {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(verbatim: (member.path as NSString).lastPathComponent)
+            .font(.headline).lineLimit(1).truncationMode(.middle)
+          Text(verbatim: member.path)
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+        }
+        .help(member.path)
+        Spacer()
+        Button {
+          if artifact.broken == true && !openAnyway {
+            askToOpen(artifact, member: member.path)
+          } else {
+            Task { await download(artifact, member: member.path, openAnyway: openAnyway) }
+          }
+        } label: {
+          Label("コピーを保存…", systemImage: "arrow.down.to.line")
+        }
+        .disabled(exporting)
+      }
+      .padding(10)
+      Divider()
+      if artifact.broken == true && !openAnyway {
+        ContentUnavailableView {
+          Label("壊れています", systemImage: "exclamationmark.triangle")
+        } actions: {
+          Button("開く") { askToPreview(artifact, selection: selection) }
+        }
+      } else if let rpc = session.rpc {
+        ArtifactMemberPreview(rpc: rpc, artifact: artifact, member: member, openAnyway: openAnyway) {
+          artifact.broken = true
+          askToPreview(artifact, selection: selection)
+        }
+        .id(selection)
       }
     }
-    .sheet(item: $preview) { EvidenceView(session: session, target: $0) }
-    .brokenArtifactDialog($choice, session: session, onDeleted: { Task { await loadFiles() } },
-                          onError: { error = $0.localizedDescription })
-    .task(id: ExecutionHistoryRefresh(session: session, card: cardKey)) { await loadFiles() }
+  }
+
+  private func askToPreview(_ artifact: Tsugumi_RPC_ArtifactInfoT, selection: FileSelection) {
+    choice = BrokenArtifactChoice(runId: artifact.runId) {
+      guard self.selection == selection else { return }
+      approved = selection
+    }
   }
 
   private func artifactHeading(_ artifact: Tsugumi_RPC_ArtifactInfoT) -> some View {
@@ -643,7 +746,7 @@ private struct ArtifactFilesView: View {
         Text(verbatim: outputs.joined(separator: ", ")).font(.body.monospaced())
       }
       if artifact.broken == true {
-        Button { preview = EvidenceTarget.parse("artifact:\(artifact.artifactId)") } label: {
+        Button { brokenEvidence = EvidenceTarget.parse("artifact:\(artifact.artifactId)") } label: {
           Label("壊れています", systemImage: "exclamationmark.triangle")
         }.buttonStyle(.borderless)
       }
@@ -654,22 +757,17 @@ private struct ArtifactFilesView: View {
     .help(artifact.relativeLocation ?? "")
   }
 
-  private func fileRow(_ member: Tsugumi_RPC_ArtifactMemberT, artifact: Tsugumi_RPC_ArtifactInfoT) -> some View {
-    HStack {
-      Image(systemName: "doc").foregroundStyle(.secondary)
-      Text(verbatim: member.path).lineLimit(1).truncationMode(.middle).help(member.path)
-      Spacer()
+  private func fileRow(_ member: Tsugumi_RPC_ArtifactMemberT) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: ArtifactMemberPreview.icon(for: member.path))
+        .foregroundStyle(.secondary)
+        .frame(width: 16)
+      Text(verbatim: member.path).lineLimit(1).truncationMode(.middle)
+      Spacer(minLength: 6)
       Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: member.sizeBytes ?? 0), countStyle: .file))
         .font(.caption).foregroundStyle(.secondary)
-      Button {
-        if artifact.broken == true { askToOpen(artifact, member: member.path) }
-        else { Task { await download(artifact, member: member.path) } }
-      } label: { Image(systemName: "arrow.down.to.line") }
-        .buttonStyle(.borderless)
-        .disabled(exporting)
-        .help("コピーを保存…")
-        .accessibilityLabel("コピーを保存…")
     }
+    .help(member.path)
   }
 
   private func loadFiles() async {
@@ -680,8 +778,18 @@ private struct ArtifactFilesView: View {
     }
     do {
       let result = try await rpc.artifacts(runId: runId, card: path(cardKey))
+        .sorted { ($0.invocation ?? 0) < ($1.invocation ?? 0) }
       guard !Task.isCancelled else { return }
       artifacts = result
+      approved = nil
+      if !result.contains(where: { artifact in
+        artifact.artifactId == selection?.artifactID && artifact.members.contains { $0?.path == selection?.path }
+      }) {
+        let first = result.first(where: { $0.broken != true && $0.members.contains { $0 != nil } })
+        selection = first.flatMap { artifact in
+          artifact.members.compactMap { $0 }.first.map { FileSelection(artifactID: artifact.artifactId, path: $0.path) }
+        }
+      }
       error = nil
     } catch {
       guard !Task.isCancelled else { return }
