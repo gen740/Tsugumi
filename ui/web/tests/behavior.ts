@@ -110,3 +110,4 @@ await import('./reviewOperations')
 await import('./dawnImports')
 
 await import('./artifactValues')
+await import('./artifactArchive')

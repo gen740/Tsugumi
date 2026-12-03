@@ -47,7 +47,10 @@ A run records each checkpoint it reached: the time, the expanded title and body,
 
 Open **Artifacts** for a Card and select a run. Search by file name or path,
 then select a file to preview it beside the list. The preview is read-only.
-You can also save a copy. Created artifacts are sealed at call completion.
+Save a copy of one file, or choose **Download All** to download a ZIP of this
+Card’s available artifacts across all runs. The ZIP groups files by run ID and
+artifact UUID and keeps each member’s relative path. Artifacts already marked
+broken are excluded. Created artifacts are sealed at call completion.
 The UUID gives access to a sealed artifact within the project, including artifacts
 created in earlier runs. The label next to it shows the invocation sequence and
 artifact counter. The Artifacts view lists runs with at least one available artifact for the selected Card.

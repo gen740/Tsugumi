@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import TsugumiRPC
+import UniformTypeIdentifiers
 
 /// Refresh history on state transitions even when a build prints no log bytes.
 struct ExecutionHistoryRefresh: Equatable {
@@ -513,6 +514,8 @@ struct CardArtifactsView: View {
   @State private var loaded = false
   @State private var loadingMore = false
   @State private var error: String?
+  @State private var downloading = false
+  @State private var downloadNotice: String?
 
   var body: some View {
     Group {
@@ -537,11 +540,26 @@ struct CardArtifactsView: View {
               Button("さらに表示") { Task { await loadRuns(after: cursor) } }.disabled(loadingMore)
             }
             Spacer()
+            VStack(alignment: .trailing, spacing: 3) {
+              Button {
+                Task { await downloadAll() }
+              } label: {
+                Label("すべてダウンロード…", systemImage: "arrow.down.to.line")
+              }
+              .disabled(downloading || session.rpc == nil)
+              Text("この Card のすべての実行")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
           }
           .padding(8)
           Divider()
           if let currentRun {
             ArtifactFilesView(session: session, cardKey: cardKey, runId: currentRun).id(currentRun)
+          }
+          if downloading {
+            Divider()
+            ProgressView("成果物をまとめています…").controlSize(.small).padding(6)
           }
           if let error { Text(error).font(.caption).foregroundStyle(.red).padding(6) }
         }
@@ -550,6 +568,35 @@ struct CardArtifactsView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .navigationTitle(session.displayName(cardKey))
     .task(id: ExecutionHistoryRefresh(session: session, card: cardKey)) { await loadRuns() }
+    .alert("成果物のダウンロード", isPresented: Binding(
+      get: { downloadNotice != nil }, set: { if !$0 { downloadNotice = nil } }
+    )) {
+      Button("OK") {}
+    } message: {
+      if let downloadNotice { Text(verbatim: downloadNotice) }
+    }
+  }
+
+  private func downloadAll() async {
+    guard let rpc = session.rpc, !downloading else { return }
+    downloading = true
+    defer { downloading = false }
+
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "artifacts.zip"
+    panel.allowedContentTypes = [.zip]
+    guard await panel.begin() == .OK, let destination = panel.url else { return }
+
+    do {
+      let result = try await ArtifactBulkDownload.save(rpc: rpc, card: path(cardKey), to: destination)
+      if result.included == 0 {
+        downloadNotice = String(localized: "ダウンロードできる成果物はありません。")
+      } else if result.skipped > 0 {
+        downloadNotice = String(localized: "ZIP を保存しました。破損した成果物 \(result.skipped) 件を除外しました。")
+      }
+    } catch {
+      downloadNotice = String(localized: "成果物をダウンロードできませんでした。") + "\n" + error.localizedDescription
+    }
   }
 
   private func loadRuns(after previous: String? = nil) async {
