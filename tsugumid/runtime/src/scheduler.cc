@@ -1657,6 +1657,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
                                                 : History::Sync::durable);
         for (const auto& [_, ends] : logs)
           for (const auto& end : ends) svc_.server()->broadcast(log_note(end));
+        for (const auto& value : rec.inputs) s.add_recorded_port(false, value.name);
+        for (const auto& value : rec.outputs) s.add_recorded_port(true, value.name);
         // The record holds the save stage as closed just before its commit.
         s.stages = done.stages;
         h.clear_live(s);

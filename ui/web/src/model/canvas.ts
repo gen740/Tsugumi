@@ -36,6 +36,7 @@ export interface BoundaryPort {
   /** World units, on the bar. */
   point: Pt
   inner?: [CardKey, string]
+  recorded?: boolean
   type?: string
 }
 
@@ -68,6 +69,7 @@ const contains = (r: Rect, p: Pt) => p.x >= r.x && p.x <= r.x + r.width && p.y >
 /** Everything a canvas draws and hit-tests, computed once per update. */
 export class Scene {
   readonly cardKeys: CardKey[]
+  private readonly wiring: ReturnType<ProjectSession['canvasWiring']>
   private datas = new Map<CardKey, CardNodeData>()
   private geos = new Map<CardKey, CardGeometry>()
   private _boundary?: Boundary | null
@@ -75,13 +77,14 @@ export class Scene {
   private _junctions?: JunctionPlace[]
 
   constructor(readonly session: ProjectSession, readonly scope: string[], readonly selectedConnection?: number, readonly drag: SceneDrag = {}) {
+    this.wiring = session.canvasWiring(scope)
     this.cardKeys = session.cards(scope).map((c) => str(get(c, 'id'))).filter((x): x is string => !!x).map((id) => key([...scope, id]))
   }
 
   data(k: CardKey): CardNodeData {
     let d = this.datas.get(k)
     if (!d) {
-      d = this.session.nodeData(k)
+      d = this.session.nodeData(k, { wiring: this.wiring })
       this.datas.set(k, d)
     }
     return d
@@ -176,7 +179,9 @@ export class Scene {
       const px = bar.x + (bar.width * (i + 1)) / (list.length + 1)
       const c = str(get(v, 'card')), p = str(get(v, 'port'))
       const t = portTypeName((output ? resolved?.outputs : resolved?.inputs)?.find((x) => x.name === name))
-      return { name, point: { x: px, y: output ? bar.y : bar.y + bar.height }, inner: c && p !== undefined ? [key([...this.scope, c]), p] : undefined, type: t }
+      const inner: [CardKey, string] | undefined = c && p ? [key([...this.scope, c]), p] : undefined
+      const recorded = !!inner && this.session.recordedPort(inner[0], inner[1], output)
+      return { name, point: { x: px, y: output ? bar.y : bar.y + bar.height }, inner, type: t, recorded }
     })
     return { top, bottom, inputs: ports(ins, top, false), outputs: ports(outs, bottom, true) }
   }
@@ -262,7 +267,7 @@ export class Scene {
     const s = this.session
     // A Card in Card sends what the inner Card behind that output sent.
     if (s.kind(from) === 'subgraph') {
-      const src = s.boundarySource(from, port)
+      const src = s.boundaryEndpoint(from, port, true)
       if (src) return this.style(src[0], src[1], to)
     }
     const batch = s.executionBatch(from)

@@ -578,7 +578,8 @@ struct CardPreview: View {
       .onChange(of: model.definition) { refresh() }
       .onChange(of: model.meta) { refresh() }
       .onChange(of: model.texts) { refresh() }
-      .onChange(of: session.cardStates[model.cardKey]?.state) { refresh() }
+      .onChange(of: session.rev) { refresh() }
+      .onChange(of: session.cardStates[model.cardKey]) { refresh() }
       .onChange(of: session.resolution[model.cardKey]?.outputs) { refresh() }
       .overlay(alignment: .topLeading) { notice.padding(6) }
       .overlay(alignment: .topTrailing) {

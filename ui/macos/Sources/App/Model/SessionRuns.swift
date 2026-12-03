@@ -45,7 +45,7 @@ extension ProjectSession {
   }
 
   /// What a Card's invocation says about the Card, from a notification or from the run's record.
-  private func noteInvocation(_ inv: Tsugumi_RPC_InvocationSummaryT) {
+  private func noteInvocation(_ inv: Tsugumi_RPC_InvocationSummaryT, includeRecordings: Bool = true) {
     let k = key(inv.card.path)
     let prev = cardStates[k]
     let n = inv.invocation ?? 0
@@ -54,6 +54,10 @@ extension ProjectSession {
       next.notStarted = inv.failure?.notStartedText
       next.executionState = inv.executionState
       next.reusedRun = inv.reusedRun
+      if includeRecordings {
+        next.recordedInputs = Set(inv.recordedInputs.compactMap { $0 })
+        next.recordedOutputs = Set(inv.recordedOutputs.compactMap { $0 })
+      }
       next.executionService = inv.executionService
       next.executionActivity = inv.executionActivity
       next.executionActivityDetail = inv.executionActivityDetail
@@ -101,7 +105,7 @@ extension ProjectSession {
   }
 
   func executionWire(_ card: CardKey, _ port: String, output: Bool = true) -> (executionList: Bool, count: UInt32?) {
-    if output, kind(card) == .subgraph, let inner = boundarySource(card, output: port) {
+    if output, kind(card) == .subgraph, let inner = boundaryEndpoint(card, port: port, output: true) {
       return executionWire(inner.0, inner.1)
     }
     let batch = output ? executionBatch(card) : nil
@@ -113,10 +117,16 @@ extension ProjectSession {
 
   /// The Cards of the last run, for a project just opened: their notifications were sent before it was.
   func restoreCardStates(_ c: RPCClient) async {
+    let prior = cardStates, valuesRevision = runValuesRevision
     guard let run = runStatus?.runId, let page = try? await c.latestInvocations(runId: run),
       runStatus?.runId == run  // a run started meanwhile has its own states
     else { return }
-    for inv in page.records.compactMap({ $0 }) { noteInvocation(inv) }
+    for inv in page.records.compactMap({ $0 }) {
+      let card = key(inv.card.path)
+      // A live update for the same invocation can arrive while the snapshot is in flight.
+      if let current = cardStates[card], current != prior[card], current.invocation >= (inv.invocation ?? 0) { continue }
+      noteInvocation(inv, includeRecordings: valuesRevision == runValuesRevision)
+    }
     for batch in page.batches.compactMap({ $0 }) { noteBatch(batch) }
     if let reached = try? await c.checkpoints(runId: run), runStatus?.runId == run {
       checkpoints = reached.map { Checkpoint(run: run, $0) }
@@ -139,16 +149,13 @@ extension ProjectSession {
       }
     case .runcardchanged:
       if let inv = (v.value as? Tsugumi_RPC_RunCardChangedT)?.invocation {
-        if inv.batchActivation != nil {
-          batchHistoryRevision += 1
-          guard e.runId == currentRunId else { break }
-        }
+        if inv.batchActivation != nil { batchHistoryRevision += 1 }
         if inv.executionState != .unspecified {
           remoteHistoryRevision += 1
           for listener in logListeners.values { listener(nil) }
-          // Recovery also publishes events for runs already in history.
-          guard e.runId == currentRunId else { break }
         }
+        // Recovery also publishes events for runs already in history.
+        guard e.runId == currentRunId else { break }
         noteInvocation(inv)
         sampleClock(inv.endedAt ?? (inv.state == .running ? inv.stages.last??.start : nil))
         recordTimeline(key(inv.card.path), inv)

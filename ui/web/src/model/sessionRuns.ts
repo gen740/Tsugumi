@@ -49,6 +49,7 @@ export abstract class SessionRuns extends SessionViews {
   lastFinished = 0
   remoteHistoryRevision = 0
   recordingRevision = 0
+  protected runValuesRevision = 0
   batchHistoryRevision = 0
   private runBatches = new Map<CardKey, R.RunBatchT>()
   timeline: TimelineEntry[] = []
@@ -101,7 +102,7 @@ export abstract class SessionRuns extends SessionViews {
   }
 
   executionWire(card: CardKey, port: string, output = true): { executionList: boolean; count?: number } {
-    const inner = output && this.kind(card) === 'subgraph' ? this.boundarySource(card, port) : undefined
+    const inner = output && this.kind(card) === 'subgraph' ? this.boundaryEndpoint(card, port, true) : undefined
     if (inner) return this.executionWire(...inner)
     const batch = output ? this.executionBatch(card) : undefined
     const emitted = batch?.outputs.find((item) => s(item.port) === port)
@@ -114,7 +115,7 @@ export abstract class SessionRuns extends SessionViews {
   }
 
   /** What a Card's invocation says about the Card, from a notification or from the run's record. */
-  private noteInvocation(inv: R.InvocationSummaryT) {
+  private noteInvocation(inv: R.InvocationSummaryT, includeRecordings = true) {
     const k = key(segs(inv.card))
     const prev = this.cardStates.get(k)
     const n = inv.invocation ?? 0n
@@ -130,6 +131,8 @@ export abstract class SessionRuns extends SessionViews {
           ? L('ファイル転送: {0} ({1}/{2} bytes)', s(inv.transferName), String(inv.transferDone), String(inv.transferTotal)) : undefined,
         // Each notification carries the invocation's stages so far.
         stages: stageRecords(inv.stages), cached: !!inv.buildCached,
+        recordedInputs: new Set(includeRecordings ? inv.recordedInputs.map(s) : []),
+        recordedOutputs: new Set(includeRecordings ? inv.recordedOutputs.map(s) : []),
         sent, sentInRun: new Set([...(prev?.sentInRun ?? []), ...sent]),
         startedAt: inv.startedAt !== null ? Number(inv.startedAt) : undefined, endedAt: inv.endedAt !== null ? Number(inv.endedAt) : undefined,
         readyAt: inv.readyAt !== null ? Number(inv.readyAt) : undefined,
@@ -149,10 +152,12 @@ export abstract class SessionRuns extends SessionViews {
   protected async restoreCardStates(c: RPCClient) {
     const run = sOpt(this.runStatus?.runId)
     if (!run) return
+    const revision = this.runValuesRevision
     const page = await c.latestInvocations(run).catch(() => undefined)
     // A run started meanwhile has its own states.
     if (!page || sOpt(this.runStatus?.runId) !== run) return
-    for (const inv of page.records) this.noteInvocation(inv)
+    // A Values deletion received while the snapshot was in flight supersedes its port list.
+    for (const inv of page.records) this.noteInvocation(inv, revision === this.runValuesRevision)
     for (const batch of page.batches) this.noteBatch(batch)
     let reached: R.CheckpointReachedT[] = []
     try {
@@ -185,16 +190,13 @@ export abstract class SessionRuns extends SessionViews {
       case R.RunEventValue.RunCardChanged: {
         const inv = (e.value as R.RunCardChangedT).invocation
         if (!inv) break
-        if (inv.batchActivation != null) {
-          this.batchHistoryRevision++
-          if (s(e.runId) !== this.currentRunId) break
-        }
+        if (inv.batchActivation != null) this.batchHistoryRevision++
         if (inv.executionState !== D.RemoteExecutionState.unspecified) {
           this.remoteHistoryRevision++
           for (const listener of this.logListeners) listener()
-          // Recovery also publishes events for runs already in history.
-          if (s(e.runId) !== this.currentRunId) break
         }
+        // Recovery also publishes events for runs already in history.
+        if (s(e.runId) !== this.currentRunId) break
         this.noteInvocation(inv)
         const lastStart = inv.stages.length ? inv.stages[inv.stages.length - 1].start : null
         this.sampleClock(inv.endedAt ?? (inv.state === D.CardState.running ? lastStart : null))

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
-import { projectFixture } from './documentFixture'
+import { cardFixture, projectFixture } from './documentFixture'
 import { addCodeCard, cardIds } from './cardIds'
 
 const page = globalThis as Record<string, unknown>
@@ -51,6 +51,34 @@ const long = card('a long name of a Card '.repeat(6))
   for (const d of [running, queued, succeeded, failed, long]) assert.deepEqual(new CardGeometry(d).size, size, d.title)
   const g = new CardGeometry(card())
   assert.ok(g.face && !g.summary, 'the description is on hover')
+}
+
+{
+  const s = new ProjectSession('/p', 'k', 'p')
+  const canvas = { cards: [{ id: 'source' }, { id: 'sink' }], connections: [
+    { from: { card: 'source', port: 'out' }, to: { card: 'sink', port: 'wired' } },
+  ] }
+  s.project = parse(projectFixture({ recordIO: true, canvas }))
+  s.confirmedDefinitions.set('source', parse(cardFixture('code', { recordIO: 'off' })))
+  s.confirmedDefinitions.set('sink', parse(cardFixture('code')))
+  s.resolution.set('sink', { path: ['sink'], diagnostics: [],
+    inputs: [{ name: 'wired' }, { name: 'loose' }], outputs: [{ name: 'unused' }] })
+  assert.equal(s.nodeData('source').recordingSurface, 'normal')
+  assert.equal(s.nodeData('sink').recordingSurface, 'unrecordedUpstream')
+  s.confirmedDefinitions.set('source', parse(cardFixture('code', { recordIO: 'on' })))
+  assert.equal(s.nodeData('sink').recordingSurface, 'recordedUpstream')
+
+  // Actual saved values are independent of both wiring and today's recording policy.
+  s.cardStates.set('sink', { state: D.CardState.succeeded, invocation: 1n, phase: D.Phase.execute, stages: [], cached: false,
+    sent: new Set(['unused']), sentInRun: new Set(['unused']), recordedInputs: new Set(['loose']), recordedOutputs: new Set() })
+  s.confirmedDefinitions.set('sink', parse(cardFixture('code', { recordIO: 'off' })))
+  const node = s.nodeData('sink')
+  assert.equal(node.recordingSurface, 'normal')
+  assert.deepEqual(node.inputs.map(p => [p.name, p.connected, p.recorded]), [['wired', true, false], ['loose', false, true]])
+  assert.equal(node.outputs[0].recorded, false)
+  const html = renderToStaticMarkup(<CardNodeView data={node} />)
+  assert.equal(html.match(/class="cv-port-dot"/g)?.length, 1)
+  assert.equal(html.match(/data-connected="true"/g)?.length, 1)
 }
 
 {

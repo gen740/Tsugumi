@@ -105,6 +105,8 @@ export function mergeStageStatus(parts: StageStatus[], ended: boolean): StageSta
 }
 
 export interface PortData {
+  connected?: boolean
+  recorded?: boolean
   name: string
   typeName?: string
 }
@@ -167,8 +169,8 @@ export interface CardNodeData {
   untitled?: boolean
   /** The canvas grid's spacing while the grid is on: the ports follow it. */
   portGrid?: number
+  recordingSurface?: 'normal' | 'recordedUpstream' | 'unrecordedUpstream'
   /** Comments on the Card not resolved yet. */
-  recordsIO?: boolean
   openComments?: number
   /** Whether a running invocation is working (CPU time, last output), on hover. */
   liveness?: string

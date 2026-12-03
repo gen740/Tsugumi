@@ -2133,9 +2133,23 @@ void Service::history_delete(RequestIn& req) {
           .bind(1, op_id).run();
     });
     history_->copy_soon();
+    log::info("history: deleted " + std::to_string(ids.size()) + " runs");
+    // Pruning a long history must also fit in the notification frame.
+    constexpr size_t runs_per_notice = 4096;
+    for (size_t i = 0; i < ids.size(); i += runs_per_notice) {
+      std::vector<std::string> removed(ids.begin() + i, ids.begin() +
+                                       std::min(ids.size(), i + runs_per_notice));
+      Note note;
+      note.build = std::make_shared<const Note::Build>(
+          [removed = std::move(removed)](FBB& b) {
+            return std::pair(R::NotificationPayload::RunHistoryDeleted,
+                             R::CreateRunHistoryDeleted(
+                                 b, b.CreateVectorOfStrings(removed)).Union());
+          });
+      server_->broadcast(std::move(note));
+    }
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);
-    log::info("history: deleted " + std::to_string(ids.size()) + " runs");
   } catch (const Failed& f) {
     finish_op(op_id, failure_receipt(op_id, f.failure));
     throw;

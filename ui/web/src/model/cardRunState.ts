@@ -47,6 +47,8 @@ export interface CardRunState {
   /** Outputs the latest invocation sent, and every output that sent a value in this run. */
   sent: Set<string>
   sentInRun: Set<string>
+  recordedInputs?: Set<string>
+  recordedOutputs?: Set<string>
   startedAt?: number
   endedAt?: number
   readyAt?: number

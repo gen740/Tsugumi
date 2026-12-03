@@ -24,6 +24,8 @@ type Inner = {
   subscription: string
   lastSeq: bigint
   listen(c: unknown): void
+  handle(e: unknown): void
+  applyRunEvent(e: R.RunEventT): void
   restoreCardStates(c: unknown): Promise<void>
 }
 const session = () => {
@@ -51,6 +53,36 @@ const invocation = (id: string, state: D.CardState, n = 1n) =>
   assert.equal(s.cardStates.get('a')?.invocation, 2n)
   assert.equal(s.cardStates.get('b')?.state, D.CardState.blocked)
   assert.equal(s.cardStates.has('c'), false)
+}
+
+// Only the latest invocation of the current run supplies dots, even across deletion and restore.
+{
+  const { s, inner } = session()
+  s.runStatus = Object.assign(new R.RunStatusT(), { runId: 'r1', state: D.RunState.succeeded })
+  const inv = (n: bigint, inputs: string[], outputs: string[]) => Object.assign(invocation('a', D.CardState.succeeded, n), {
+    recordedInputs: inputs, recordedOutputs: outputs,
+  })
+  const event = (runId: string, record: R.InvocationSummaryT) => inner.applyRunEvent(Object.assign(new R.RunEventT(), {
+    runId, valueType: R.RunEventValue.RunCardChanged, value: Object.assign(new R.RunCardChangedT(), { invocation: record }),
+  }))
+  event('r1', inv(1n, ['in'], ['out']))
+  event('r1', inv(2n, [], ['other']))
+  event('older', inv(3n, ['wrong'], ['wrong']))
+  assert.deepEqual([...s.cardStates.get('a')!.recordedInputs!], [])
+  assert.deepEqual([...s.cardStates.get('a')!.recordedOutputs!], ['other'])
+  const category = (run: string, seq: bigint) => inner.handle({ seq, type: R.NotificationPayload.RunCategoryDeleteResult,
+    value: Object.assign(new R.RunCategoryDeleteResultT(), { runId: run, category: R.RunRecordCategory.Values }) })
+  category('older', 1n)
+  assert.deepEqual([...s.cardStates.get('a')!.recordedOutputs!], ['other'])
+  await inner.restoreCardStates({ latestInvocations: async () => {
+    category('r1', 2n)
+    return { records: [inv(2n, ['in'], ['other'])], batches: [] }
+  } })
+  assert.deepEqual([...s.cardStates.get('a')!.recordedOutputs!], [])
+  inner.handle({ seq: 3n, type: R.NotificationPayload.RunHistoryDeleted,
+    value: Object.assign(new R.RunHistoryDeletedT(), { runIds: ['r1'] }) })
+  assert.equal(s.currentRunId, undefined)
+  assert.equal(s.cardStates.size, 0)
 }
 
 // A run that started while it asked keeps its own states.

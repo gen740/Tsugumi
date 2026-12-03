@@ -492,9 +492,9 @@ export abstract class SessionDocument extends SessionConnection {
     catch { return undefined }
   }
 
-  /** The inner Card and port an outer output of a Card in Card comes from. */
-  boundarySource(k: CardKey, port: string): [CardKey, string] | undefined {
-    const ep = get(this.boundary(k), 'outputs', port)
+  /** The inner endpoint exported as a port of a Card in Card. */
+  boundaryEndpoint(k: CardKey, port: string, output: boolean): [CardKey, string] | undefined {
+    const ep = get(this.boundary(k), output ? 'outputs' : 'inputs', port)
     const c = str(get(ep, 'card')), p = str(get(ep, 'port'))
     return c && p ? [key([...path(k), c]), p] : undefined
   }

@@ -10,6 +10,7 @@ struct DraftEdit {
 
 /// A Card as drawn on every canvas, at the screen scale `zoom`.
 struct CardNodeView: View {
+  @Environment(\.colorScheme) private var colorScheme
   let data: CardNodeData
   var zoom: Double = 1
   var selected = false
@@ -73,13 +74,6 @@ struct CardNodeView: View {
       }
       path.stroke(borderColor, style: StrokeStyle(lineWidth: s(selected ? 2.4 : 1), dash: data.isDraft ? [5 * z, 3 * z] : []))
         .allowsHitTesting(false)
-      if data.recordsIO {
-        Image(systemName: "archivebox.fill").font(font(10)).foregroundStyle(.teal)
-          .background(.background, in: Circle())
-          .position(x: outline.minX + s(8), y: outline.minY + s(2))
-          .accessibilityLabel("入出力の値を記録")
-          .help("入出力の値を記録")
-      }
       portLabels(g)
       portMarks(g)
       if data.openComments > 0 { commentsBadge(outline: outline) }
@@ -149,7 +143,13 @@ struct CardNodeView: View {
   }
 
   private var fillColor: Color {
-    data.isRouting ? Color(nsColor: .underPageBackgroundColor) : Color(nsColor: .controlBackgroundColor)
+    let dark = colorScheme == .dark
+    let rgb: Int = switch data.recording {
+    case .off: dark ? 0x2B2B2B : 0xFFFFFF
+    case .savedSources: dark ? 0x344049 : 0xE0EAF0
+    case .liveSources: dark ? 0x393531 : 0xEEE6E1
+    }
+    return srgb(rgb)
   }
 
   // MARK: Ordinary Card
@@ -409,15 +409,11 @@ struct CardNodeView: View {
   /// draws a wire to connect (it takes priority over moving the Card). The
   /// hit area is larger than the mark.
   private func portMarks(_ g: CardGeometry) -> some View {
-    let mark = s(8)
     let hit = g.portHitSize(zoom: z)
     return ZStack(alignment: .topLeading) {
       ForEach(data.inputs, id: \.name) { p in
         let pt = g.port(p.name, output: false)
-        RoundedRectangle(cornerRadius: s(1.5))
-          .fill(Color(nsColor: .controlBackgroundColor))
-          .overlay(RoundedRectangle(cornerRadius: s(1.5)).strokeBorder(.secondary, lineWidth: s(1.4)))
-          .frame(width: mark, height: mark)
+        CanvasPortMark(port: p, output: false, zoom: z)
           .frame(width: hit, height: hit)
           .contentShape(Rectangle())
           .position(x: s(pt.x), y: s(pt.y))
@@ -428,8 +424,7 @@ struct CardNodeView: View {
       }
       ForEach(data.outputs, id: \.name) { p in
         let pt = g.port(p.name, output: true)
-        Circle().fill(Color.accentColor)
-          .frame(width: mark, height: mark)
+        CanvasPortMark(port: p, output: true, zoom: z)
           .frame(width: hit, height: hit)
           .contentShape(Circle())
           .position(x: s(pt.x), y: s(pt.y))
@@ -470,6 +465,34 @@ struct CardNodeView: View {
     if data.kind == .invalid { return Tsugumi_Data_CardState.failed.color.opacity(0.7) }
     if let s = data.state, s != .notStarted { return s.color.opacity(0.7) }
     return .secondary.opacity(data.isDraft ? 0.7 : 0.4)
+  }
+}
+
+private func srgb(_ rgb: Int) -> Color {
+  Color(.sRGB, red: Double(rgb >> 16) / 255,
+        green: Double(rgb >> 8 & 0xff) / 255, blue: Double(rgb & 0xff) / 255)
+}
+
+/// The wire supplies the fill, the displayed invocation's saved value the center dot.
+struct CanvasPortMark: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let port: PortData
+  let output: Bool
+  let zoom: CGFloat
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: (output ? 4 : 1.5) * zoom)
+    let color: Color = port.connected ? StagePalette.done : .secondary
+    shape.fill(port.connected ? color : Color(nsColor: .textBackgroundColor))
+      .overlay(shape.strokeBorder(color, lineWidth: 1.25 * zoom))
+      .overlay {
+        if port.recorded {
+          let dark = colorScheme == .dark
+          let dot = port.connected ? (dark ? srgb(0x142634) : .white) : (dark ? srgb(0xD2D6D9) : .primary)
+          Circle().fill(dot).frame(width: 2.8 * zoom, height: 2.8 * zoom)
+        }
+      }
+      .frame(width: 8 * zoom, height: 8 * zoom)
   }
 }
 

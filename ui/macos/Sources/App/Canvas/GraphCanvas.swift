@@ -404,7 +404,8 @@ struct GraphCanvas: View {
   @ViewBuilder private func panned(_ routed: [RoutedWire]) -> some View {
     if let b = boundary { boundaryBars(b) }
     ForEach(junctionPoints()) { j in junctionView(j, style: junctionStyle(j, routed)) }
-    ForEach(cardKeys, id: \.self) { k in cardView(k) }
+    let wiring = session.canvasWiring(in: tab.scope)
+    ForEach(cardKeys, id: \.self) { k in cardView(k, wiring: wiring[k] ?? CardWiring()) }
     ForEach(noteIds, id: \.self) { id in noteView(id) }
     canvasCardViews
     // The Agent at work: threads being drawn and the tsugumi.
@@ -526,7 +527,7 @@ struct GraphCanvas: View {
     }
     let cards = cardKeys.map { k in
       let o = origin(k).applying(transform)
-      return CardNodeView.hitShape(session.nodeData(k), zoom: camera.zoom, newPorts: session.isEditable)
+      return CardNodeView.hitShape(session.nodeData(k, wiring: CardWiring()), zoom: camera.zoom, newPorts: session.isEditable)
         .applying(CGAffineTransform(translationX: o.x, y: o.y))
     }
     return Canvas { ctx, _ in
@@ -738,7 +739,7 @@ struct GraphCanvas: View {
   /// is on its way to a Card that has not finished with it yet.
   private func style(from: CardKey, port: String, to: CardKey?) -> WireDraw.Style {
     // A Card in Card sends what the inner Card behind that output sent.
-    if session.kind(from) == .subgraph, let (inner, p) = session.boundarySource(from, output: port) {
+    if session.kind(from) == .subgraph, let (inner, p) = session.boundaryEndpoint(from, port: port, output: true) {
       return style(from: inner, port: p, to: to)
     }
     if let batch = session.executionBatch(from), batch.executionList {
@@ -764,6 +765,7 @@ struct GraphCanvas: View {
     var point: CGPoint          // world units, on the bar
     var inner: (CardKey, String)?
     var type: String?
+    var recorded: Bool
   }
 
   struct Boundary {
@@ -800,7 +802,8 @@ struct GraphCanvas: View {
         let px = bar.minX + bar.width * CGFloat(i + 1) / CGFloat(list.count + 1)
         let inner = e.1["card"]?.string.flatMap { c in e.1["port"]?.string.map { (key(tab.scope + [c]), $0) } }
         let t = (output ? resolved?.outputs : resolved?.inputs)?.first { $0.name == e.0 }?.typeName
-        return BoundaryPort(name: e.0, point: CGPoint(x: px, y: output ? bar.minY : bar.maxY), inner: inner, type: t)
+        return BoundaryPort(name: e.0, point: CGPoint(x: px, y: output ? bar.minY : bar.maxY), inner: inner, type: t,
+                            recorded: inner.map { session.hasRecordedValue($0.0, port: $0.1, output: output) } ?? false)
       }
     }
     return Boundary(top: top, bottom: bottom, inputs: ports(ins, bar: top, output: false), outputs: ports(outs, bar: bottom, output: true))
@@ -945,8 +948,8 @@ struct GraphCanvas: View {
     let presence: ObjectIdentifier
   }
 
-  private func cardView(_ k: CardKey) -> some View {
-    let data = session.nodeData(k)
+  private func cardView(_ k: CardKey, wiring: CardWiring) -> some View {
+    let data = session.nodeData(k, wiring: wiring)
     let g = CardGeometry(data)
     let zoom = camera.zoom, selected = tab.selection.contains(k)
     let presence = session.presence(forCard: k)
@@ -1436,7 +1439,7 @@ struct GraphCanvas: View {
     return cardKeys.reversed().first { k in
       guard cardRect(k).insetBy(dx: -14, dy: -14).contains(w) else { return false }
       let o = origin(k)
-      return CardNodeView.hitShape(session.nodeData(k), zoom: z, newPorts: session.isEditable)
+      return CardNodeView.hitShape(session.nodeData(k, wiring: CardWiring()), zoom: z, newPorts: session.isEditable)
         .contains(CGPoint(x: (w.x - o.x) * z, y: (w.y - o.y) * z))
     }
   }
@@ -1694,13 +1697,8 @@ struct BoundaryBarView: View {
         .position(x: x, y: rect.height * zoom / 2 + 5 * zoom)
         .help(p.inner.map { String(localized: "内部の接続先: \(cardTitle($0.0)).\($0.1)") }
               ?? String(localized: "内部の接続先が未設定です"))
-        Group {
-          if input { Circle().fill(Color.accentColor) } else {
-            RoundedRectangle(cornerRadius: 1.5 * zoom).fill(Color(nsColor: .controlBackgroundColor))
-              .overlay(RoundedRectangle(cornerRadius: 1.5 * zoom).strokeBorder(Color.secondary, lineWidth: 1.4 * zoom))
-          }
-        }
-        .frame(width: 8 * zoom, height: 8 * zoom)
+        CanvasPortMark(port: PortData(name: p.name, connected: p.inner != nil, recorded: p.recorded),
+                       output: input, zoom: zoom)
         .position(x: x, y: input ? rect.height * zoom : 0)
       }
     }

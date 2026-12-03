@@ -15,6 +15,12 @@ import { runMark } from './runMark'
 import { cardPermissions } from './permissions'
 import { L } from '../i18n'
 
+interface CardWires {
+  inputs: Set<string>
+  outputs: Set<string>
+  sources: (CardKey | undefined)[]
+}
+
 // What the canvas draws of a ProjectSession: each Card's node (ports, state,
 // summary), where it is placed, the shown order of its ports and the
 // junctions where wires split; and the layout operations made from that
@@ -139,7 +145,80 @@ export abstract class SessionCanvas extends SessionRuns {
     return waits
   }
 
-  nodeData(k: CardKey, opts: { definition?: J; meta?: J; outputs?: PortData[] } = {}): CardNodeData {
+  private recordsValues(k: CardKey, def = this.cardDefinition(k)): boolean {
+    if (['draft', 'invalid', 'subgraph'].includes(definitionKind(def))) return false
+    const setting = str(get(def, 'recordIO'))
+    if (setting && setting !== 'project') return setting === 'on'
+    const prefix = this.projectPrefix(path(k).slice(0, -1))
+    return prefix !== undefined && get(prefix ? this.external(prefix)?.project : this.project, 'recordIO') === true
+  }
+
+  /** A subgraph port carries the value of its inner endpoint. */
+  private valueEndpoint(k: CardKey, port: string, output: boolean): [CardKey, string] | undefined {
+    if (this.kind(k) !== 'subgraph') return [k, port]
+    const inner = this.boundaryEndpoint(k, port, output)
+    return inner && this.valueEndpoint(inner[0], inner[1], output)
+  }
+
+  recordedPort(k: CardKey, port: string, output: boolean): boolean {
+    const endpoint = this.valueEndpoint(k, port, output)
+    if (!endpoint) return false
+    const [card, name] = endpoint
+    const batch = this.executionBatch(card)
+    if (batch?.executionList && batch.complete && !batch.failed && batch.invocationCount === 0) return false
+    const state = this.cardStates.get(card)
+    return state?.[output ? 'recordedOutputs' : 'recordedInputs']?.has(name) === true
+  }
+
+  private boundaryProducer(scope: string[], name: string): CardKey | undefined {
+    const source = this.boundaryInputSource(scope, name)
+    if (source) return this.valueEndpoint(source[0], source[1], true)?.[0]
+    const outer = scope.slice(0, -1)
+    if (!outer.length) return
+    const inputs = get(this.boundary(key(outer)), 'inputs')
+    if (!isObj(inputs)) return
+    const exported = inputs.entries().find(([, ep]) => str(get(ep, 'card')) === scope.at(-1) && str(get(ep, 'port')) === name)
+    return exported && this.boundaryProducer(outer, exported[0])
+  }
+
+  /** Index the wires drawn in this scope once per scene, including the boundary bars. */
+  canvasWiring(scope: string[]): Map<CardKey, CardWires> {
+    const map = new Map<CardKey, CardWires>()
+    const wires = (k: CardKey): CardWires => {
+      let entry = map.get(k)
+      if (!entry) {
+        entry = { inputs: new Set(), outputs: new Set(), sources: [] }
+        map.set(k, entry)
+      }
+      return entry
+    }
+    for (const c of this.connections(scope)) {
+      const from = str(get(c, 'from', 'card')), to = str(get(c, 'to', 'card'))
+      if (!from || !to) continue
+      const output = str(get(c, 'from', 'port')) ?? '', input = str(get(c, 'to', 'port')) ?? ''
+      const source = key([...scope, from]), target = wires(key([...scope, to]))
+      wires(source).outputs.add(output)
+      target.inputs.add(input)
+      target.sources.push(this.valueEndpoint(source, output, true)?.[0])
+    }
+    if (scope.length) {
+      const boundary = this.boundary(key(scope))
+      for (const side of ['inputs', 'outputs'] as const) {
+        const ports = get(boundary, side)
+        if (!isObj(ports)) continue
+        for (const [name, ep] of ports.entries()) {
+          const id = str(get(ep, 'card')), port = str(get(ep, 'port'))
+          if (!id || !port) continue
+          const entry = wires(key([...scope, id]))
+          entry[side].add(port)
+          if (side === 'inputs') entry.sources.push(this.boundaryProducer(scope, name))
+        }
+      }
+    }
+    return map
+  }
+
+  nodeData(k: CardKey, opts: { definition?: J; meta?: J; outputs?: PortData[]; wiring?: Map<CardKey, CardWires> } = {}): CardNodeData {
     const kind = opts.definition === undefined ? this.kind(k) : definitionKind(opts.definition)
     const state = this.cardStates.get(k)
     const batch = this.executionBatch(k)
@@ -155,16 +234,20 @@ export abstract class SessionCanvas extends SessionRuns {
     if (kind === 'draft') summary = str(get(m, 'content')) || summary
     if (kind === 'invalid') summary = diags.find((x) => x.error)?.message ?? L('Card の定義を読めません')
     const title = str(get(m, 'title'))
-    const prefix = this.projectPrefix(path(k).slice(0, -1))
-    const owner = prefix ? this.external(prefix)?.project : this.project
-    const setting = str(get(def, 'recordIO'))
-    const recordsIO = setting === 'on' || (setting !== 'off' && get(owner, 'recordIO') === true)
+    const wires = (opts.wiring ?? this.canvasWiring(path(k).slice(0, -1))).get(k)
+    const allSourcesRecord = () => (wires?.sources ?? []).every(source => source !== undefined && this.recordsValues(source))
+    const recordingSurface = !this.recordsValues(k, def) ? 'normal'
+      : get(def, 'reuseWorker') === true || !allSourcesRecord() ? 'unrecordedUpstream' : 'recordedUpstream'
+    const visualPorts = (list: PortData[], output: boolean) => this.visualPorts(k, list, output).map(port => ({
+      ...port, connected: wires?.[output ? 'outputs' : 'inputs'].has(port.name) === true,
+      recorded: this.recordedPort(k, port.name, output),
+    }))
     const editing = kind === 'draft' && this.inlineDraft?.card === k
     const pending = state?.executionState === D.RemoteExecutionState.queued || state?.executionState === D.RemoteExecutionState.disconnected ||
       state?.executionState === D.RemoteExecutionState.cancelling ? remoteExecutionLabel(state.executionState) : undefined
     return {
       title: title?.trim() ? title : this.displayName(k), kind, runMark: state || batch ? runMark(this.runStatus) : undefined, symbol: cardIcon(kind, str(get(def, 'symbol'))), summary: summary || undefined,
-      inputs: this.visualPorts(k, ports.inputs, false), outputs: this.visualPorts(k, opts.outputs ?? ports.outputs, true),
+      inputs: visualPorts(ports.inputs, false), outputs: visualPorts(opts.outputs ?? ports.outputs, true),
       result: !state && kind !== 'draft' && this.waitsOnDraft(k) ? L('Draft のため実行しない') : undefined,
       activity: state?.transfer ?? executionActivityText(state)?.short ?? pending,
       state: kind === 'subgraph' ? this.compositeState(k) : this.canvasCardState(k), stage: empty ? undefined : this.stageProgress(k), executionList,
@@ -176,7 +259,7 @@ export abstract class SessionCanvas extends SessionRuns {
       seconds: state?.endedAt !== undefined && state.startedAt !== undefined ? Math.max(0, state.endedAt - state.startedAt) / 1000 : undefined,
       errors: diags.filter((x) => x.error).map((x) => x.message), warnings: diags.filter((x) => !x.error).map((x) => x.message),
       permissions: cardPermissions(def),
-      recordsIO: recordsIO && !['draft', 'invalid', 'subgraph'].includes(kind),
+      recordingSurface,
       draftEditing: editing, openComments: cardComments(m).filter((c) => !c.resolved).length,
       liveness: state ? livenessText(state, () => this.coreNow()) : undefined,
       activityDetail: state?.reusedRun ? L('Run {0} の出力を再利用', state.reusedRun) : executionActivityText(state)?.text,

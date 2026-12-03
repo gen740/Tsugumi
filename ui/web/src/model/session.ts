@@ -177,6 +177,22 @@ export class ProjectSession extends SessionVersions {
         if (deleted.category === R.RunRecordCategory.Views)
           for (const [session, view] of [...this.liveViews])
             if (view.picture && view.pictureRun === s(deleted.runId)) this.liveViews.close(session)
+        if (deleted.category === R.RunRecordCategory.Values && s(deleted.runId) === this.currentRunId) {
+          this.runValuesRevision++
+          for (const state of this.cardStates.values()) {
+            state.recordedInputs?.clear()
+            state.recordedOutputs?.clear()
+          }
+        }
+        this.recordingRevision++
+        this.changed()
+        break
+      }
+      case R.NotificationPayload.RunHistoryDeleted: {
+        const removed = new Set((e.value as R.RunHistoryDeletedT).runIds.map(s))
+        if (this.currentRunId && removed.has(this.currentRunId)) this.runStatus = undefined
+        for (const [session, view] of [...this.liveViews])
+          if (view.pictureRun && removed.has(view.pictureRun)) this.liveViews.close(session)
         this.recordingRevision++
         this.changed()
         break

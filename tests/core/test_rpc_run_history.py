@@ -182,7 +182,12 @@ def test_deleting_history_removes_records_and_artifacts_without_resurrection(cor
     bodies = project / ".tsugumi/runs"
     removed_bytes = sum(f.stat().st_size for run_id in run_ids[:2]
                         for f in (bodies / run_id).rglob("*") if f.is_file())
+    observer = daemon.connect()
+    observer.ensure_subscription()
     deleted = client.call("RunHistoryDeleteRequest", opId=operation, endedBefore=cutoff)
+    notification = observer.wait_notification(
+        lambda n: n.valueType == NotificationPayload.RunHistoryDeleted, timeout=TIMEOUT)
+    assert {text(run_id) for run_id in notification.value.runIds} == set(run_ids[:2])
     assert deleted.deletedRuns == 2 and deleted.freedBytes > 0
     assert listed(client) == [run_ids[2]]
     assert deleted.freedBytes >= removed_bytes > 0

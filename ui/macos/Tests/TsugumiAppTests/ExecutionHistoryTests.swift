@@ -347,3 +347,57 @@ private struct HistoryMeasuredBounds: PreferenceKey {
     value.merge(nextValue(), uniquingKeysWith: { _, next in next })
   }
 }
+
+@MainActor @Test func canvasRecordingUsesWiresAndActualHistoryIndependently() async throws {
+  let dir = try SyncTests.project()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let session = try offlineSession(dir, cards: [
+    ("source", fixtureCardJSON(.code, [("recordIO", .string("off"))])),
+    ("sink", fixtureCardJSON(.collect, [("recordIO", .string("on"))])),
+  ])
+  let delta = Tsugumi_RPC_DocumentDeltaT()
+  delta.baseRev = 0; delta.rev = 1
+  delta.project = wireProject(fixtureProjectJSON("""
+    {"canvas":{"cards":[{"id":"source"},{"id":"sink"}],"connections":[
+      {"from":{"card":"source","port":"out"},"to":{"card":"sink","port":"in"}}]}}
+    """))
+  session.applyDelta(delta)
+  let runId = "example"
+  let state = Tsugumi_RPC_RunStatusT(); state.runId = runId
+  session.runStatus = state
+  let inv = Tsugumi_RPC_InvocationSummaryT()
+  inv.card = cardPath(["sink"]); inv.invocation = 1; inv.state = .failed
+  inv.recordedInputs = ["in"]; inv.outputsSent = ["out"]
+  let changed = Tsugumi_RPC_RunCardChangedT(); changed.invocation = inv
+  let e = Tsugumi_RPC_RunEventT()
+  e.runId = runId; e.value = Tsugumi_RPC_RunEventValueUnion(changed, type: .runcardchanged)
+  session.applyRunEvent(e)
+  let data = session.nodeData("sink")
+  #expect(data.recording == .liveSources)
+  #expect(data.inputs == [PortData(name: "in", connected: true, recorded: true)])
+  #expect(data.outputs == [PortData(name: "out")])
+  #expect(session.nodeData("source").recording == .off)
+  let source = Tsugumi_RPC_DefinitionT(); source.id = "source"
+  source.card = wireCard(fixtureCardJSON(.code, [("recordIO", .string("on"))]))
+  let edit = Tsugumi_RPC_DocumentDeltaT()
+  edit.project = nil; edit.baseRev = 1; edit.rev = 2; edit.definitionsUpsert = [source]
+  session.applyDelta(edit)
+  #expect(session.nodeData("sink").recording == .savedSources)
+  session.subscription = "fixture"
+  let deleted = Tsugumi_RPC_RunCategoryDeleteResultT(); deleted.runId = runId; deleted.category = .values
+  _ = await session.handle(NotificationEvent(subscriptionId: "fixture", seq: 1,
+    payload: Tsugumi_RPC_NotificationPayloadUnion(deleted, type: .runcategorydeleteresult)))
+  #expect(session.nodeData("sink").inputs == [PortData(name: "in", connected: true)])
+  e.runId = "other-run"
+  inv.invocation = 2; inv.recordedOutputs = ["out"]
+  session.applyRunEvent(e)
+  #expect(session.nodeData("sink").outputs == [PortData(name: "out")])
+  e.runId = runId
+  session.applyRunEvent(e)
+  #expect(session.nodeData("sink").outputs == [PortData(name: "out", recorded: true)])
+  let removed = Tsugumi_RPC_RunHistoryDeletedT(); removed.runIds = [runId]
+  _ = await session.handle(NotificationEvent(subscriptionId: "fixture", seq: 2,
+    payload: Tsugumi_RPC_NotificationPayloadUnion(removed, type: .runhistorydeleted)))
+  #expect(session.currentRunId == nil)
+  #expect(session.nodeData("sink").outputs == [PortData(name: "out")])
+}

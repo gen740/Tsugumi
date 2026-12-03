@@ -4,7 +4,7 @@
 // zoom and the hit areas are the geometry's. Also the wire layer.
 import { CSSProperties, useEffect, useRef, useState } from 'react'
 import {
-  Camera, CardGeometry, CardNodeData, currentStage, failedStage, isRouting, notRunStages, PortData, Pt, Rect, Stage, STAGE_INFO,
+  Camera, CardGeometry, CardNodeData, currentStage, failedStage, notRunStages, PortData, Pt, Rect, Stage, STAGE_INFO,
   markedStages, NEW_PORT, StageItem, StageProgress,
 } from '../model/canvasKit'
 import { BoundaryPort, WireStyle } from '../model/canvas'
@@ -154,6 +154,15 @@ export interface CardNodeProps {
   onContextMenu?: (e: React.MouseEvent) => void
 }
 
+function PortMark({ output, connected, recorded, zoom, style }: {
+  output: boolean; connected?: boolean; recorded?: boolean; zoom: number; style?: CSSProperties
+}) {
+  return <span className="cv-port-mark" data-connected={connected || undefined}
+    style={{ width: 8 * zoom, height: 8 * zoom, borderRadius: output ? '50%' : 1.5 * zoom, borderWidth: 1.25 * zoom, ...style }}>
+    {recorded && <span className="cv-port-dot" style={{ width: 2.8 * zoom, height: 2.8 * zoom }} />}
+  </span>
+}
+
 export function CardNodeView(p: CardNodeProps) {
   const { data } = p
   const z = p.zoom ?? 1
@@ -164,7 +173,8 @@ export function CardNodeView(p: CardNodeProps) {
   const outline = g.outline({ x: o.x * z, y: o.y * z, width: o.width * z, height: o.height * z })
   const selected = !!p.selected
   const draft = data.kind === 'draft'
-  const fill = isRouting(data) ? 'var(--window-bg)' : 'var(--control-bg)'
+  const fill = data.recordingSurface === 'recordedUpstream' ? 'var(--card-saved-sources)'
+    : data.recordingSurface === 'unrecordedUpstream' ? 'var(--card-live-sources)' : 'var(--card-normal)'
   // A Card whose definition cannot be read is drawn as a failure.
   const border = selected ? 'var(--accent)' : data.kind === 'invalid' ? fade(cardState(D.CardState.failed).color, 0.7)
     : data.state !== undefined && data.state !== D.CardState.not_started
@@ -185,10 +195,6 @@ export function CardNodeView(p: CardNodeProps) {
       <svg className="cv-card-stroke" width={w} height={h}>
         <path d={outline} fill="none" stroke={border} strokeWidth={s(selected ? 2.4 : 1)} strokeDasharray={draft ? `${5 * z} ${3 * z}` : undefined} />
       </svg>
-      {data.recordsIO && <span title={L('入出力の値を記録')} aria-label={L('入出力の値を記録')} role="img"
-        style={{ position: 'absolute', left: s(o.x + 3), top: s(o.y - 4), color: 'teal', background: 'var(--window-bg)', borderRadius: '50%' }}>
-        <Icon name="archivebox" size={s(11)} />
-      </span>}
       <PortLabels data={data} g={g} z={z} />
       {!!data.openComments && (
         <button type="button" className="cv-comments" disabled={!p.onComments} aria-label={L('未解決のコメント {0} 件', data.openComments)}
@@ -200,7 +206,7 @@ export function CardNodeView(p: CardNodeProps) {
       )}
       {[...data.inputs.map((x) => [x, false] as const), ...data.outputs.map((x) => [x, true] as const)].map(([port, output]) => {
         const pt = g.port(port.name, output)
-        const mark = s(8), hit = g.portHitSize(z)
+        const hit = g.portHitSize(z)
         return (
           <div key={(output ? 'o:' : 'i:') + port.name} className={`cv-port${p.onPortDown ? ' connectable' : ''}`}
             style={{ left: s(pt.x) - hit / 2, top: s(pt.y) - hit / 2, width: hit, height: hit }}
@@ -210,10 +216,7 @@ export function CardNodeView(p: CardNodeProps) {
               e.stopPropagation()
               p.onPortDown!(port.name, output, e)
             } : undefined}>
-            {output ? <span className="cv-port-out" style={{ width: mark, height: mark }} /> : (
-              <span className="cv-port-in"
-                style={{ width: mark, height: mark, borderRadius: s(1.5), borderWidth: s(1.4) }} />
-            )}
+            <PortMark output={output} connected={port.connected} recorded={port.recorded} zoom={z} />
           </div>
         )
       })}
@@ -621,9 +624,8 @@ export function BoundaryBarView({ title, ports, input, zoom, rect, style, cardTi
               <span style={{ fontSize: 10 * zoom, fontWeight: 500 }}>{p.name}</span>
               {p.type && <span className="mono secondary" style={{ fontSize: 8 * zoom }}>{p.type}</span>}
             </span>
-            <span className={input ? 'cv-boundary-dot in' : 'cv-boundary-dot out'}
-              style={{ left: x - mark / 2, top: (input ? rect.height * zoom : 0) - mark / 2, width: mark, height: mark,
-                ...(input ? {} : { borderRadius: 1.5 * zoom, borderWidth: 1.4 * zoom }) }} />
+            <PortMark output={input} connected={!!p.inner} recorded={p.recorded} zoom={zoom}
+              style={{ position: 'absolute', left: x - mark / 2, top: (input ? rect.height * zoom : 0) - mark / 2 }} />
           </span>
         )
       })}

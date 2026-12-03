@@ -173,6 +173,14 @@ struct CanvasSurface: View {
 
   private func data(_ item: CanvasItem) -> CardNodeData {
     var d = item.data
+    for wire in wires {
+      if wire.from == item.id, let i = d.outputs.firstIndex(where: { $0.name == wire.fromPort }) {
+        d.outputs[i].connected = true
+      }
+      if wire.to == item.id, let i = d.inputs.firstIndex(where: { $0.name == wire.toPort }) {
+        d.inputs[i].connected = true
+      }
+    }
     d.portGrid = grid ? gridSize : nil
     return d
   }

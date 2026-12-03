@@ -37,6 +37,8 @@ struct CardRunState: Equatable {
   /// in this run.
   var sent: Set<String> = []
   var sentInRun: Set<String> = []
+  var recordedInputs: Set<String> = []
+  var recordedOutputs: Set<String> = []
   var startedAt: Int64?
   var endedAt: Int64?
 

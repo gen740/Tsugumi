@@ -96,8 +96,9 @@
 .cv-port.connectable { cursor: crosshair; }
 .cv-port-new { display: block; border-radius: 50%; background: var(--accent); opacity: 0; }
 .cv-port:hover .cv-port-new { opacity: 1; }
-.cv-port-out { border-radius: 50%; background: var(--accent); display: block; }
-.cv-port-in { display: block; background: var(--control-bg); border: 1.4px solid var(--secondary); box-sizing: border-box; }
+.cv-port-mark { display: grid; place-items: center; border: solid var(--secondary); box-sizing: border-box; background: var(--text-bg); color: var(--port-dot); }
+.cv-port-mark[data-connected] { border-color: var(--stage-done); background: var(--stage-done); color: var(--port-dot-on-fill); }
+.cv-port-dot { display: block; border-radius: 50%; background: currentColor; }
 
 /* An ordinary Card's face: name and status line, stage circles on the right. */
 .cv-face { display: flex; align-items: center; flex: none; box-sizing: border-box; min-width: 0; }
@@ -122,9 +123,7 @@
 .cv-boundary-title { position: absolute; display: inline-flex; align-items: center; color: var(--accent); font-weight: 600; white-space: nowrap; }
 .cv-boundary-port { position: absolute; display: flex; flex-direction: column; align-items: center; transform: translateY(-50%); line-height: 1.15; overflow: hidden; }
 .cv-boundary-port > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cv-boundary-dot { position: absolute; }
-.cv-boundary-dot.in { border-radius: 50%; background: var(--accent); }
-.cv-boundary-dot.out { border-radius: 1.5px; background: var(--control-bg); border: 1.4px solid var(--secondary); box-sizing: border-box; }
+
 .cv-group { border: 1.2px dashed; box-sizing: border-box; }
 .cv-group-title { display: flex; align-items: center; white-space: nowrap; overflow: hidden; }
 .cv-group-outputs { position: absolute; right: 0; bottom: 0; display: flex; flex-direction: column; align-items: flex-end; }

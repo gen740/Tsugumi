@@ -4,8 +4,12 @@ import sqlite3
 
 import pytest
 
+from harness.file_events import TIMEOUT
 from harness.scenario import Project, run as start
 from projects import card, card_in_card, conn, run_and_wait, wait_run, write
+from Tsugumi.Data.CardState import CardState
+from Tsugumi.RPC.NotificationPayload import NotificationPayload
+from Tsugumi.RPC.RunEventValue import RunEventValue
 from Tsugumi.RPC.RunRecordCategory import RunRecordCategory
 from test_rpc_scheduler import record
 from tsugumi_client import RpcFailure, new_id, path, text
@@ -43,9 +47,12 @@ def test_nested_recordings_survive_restart(core_factory, project):
     def inputs(run_id, card_path):
         rows = client.call("RunInvocationsRequest", runId=run_id,
                            card=path(*card_path.split("/"))).records or []
-        return {text(value.name): bytes(value.inlineBytes)
-                for row in rows
-                for value in record(client, run_id, card_path, row.invocation).inputs}
+        values = {}
+        for row in rows:
+            retained = record(client, run_id, card_path, row.invocation).inputs
+            assert set(row.recordedInputs) == {v.name for v in retained}
+            values.update({text(v.name): bytes(v.inlineBytes) for v in retained})
+        return values
 
     collected = inputs(run, "collect")
     merged = inputs(run, "child/merge")
@@ -60,6 +67,7 @@ def test_nested_recordings_survive_restart(core_factory, project):
 
     daemon.restart()
     client = daemon.connect()
+    assert inputs(run, "child/merge") == merged
     replay = start(client, "start", reuseRecorded=True)
     assert wait_run(client, replay).state == RunState.succeeded
     for card_path, expected in (("collect", collected), ("child/merge", merged)):
@@ -80,17 +88,28 @@ def test_failed_workflow_reuses_only_matching_recorded_steps(core_factory, proje
     graph.connect("producer", "out", "consumer", "in").save(client)
     first, status = run_and_wait(client, "start")
     assert status.state == RunState.failed
-    assert record(client, first, "consumer").inputs
+    note = client.wait_notification(
+        lambda n: n.valueType == NotificationPayload.RunEvent and text(n.value.runId) == first
+        and n.value.valueType == RunEventValue.RunCardChanged
+        and n.value.value.invocation.card.segments == [b"consumer"]
+        and n.value.value.invocation.state == CardState.failed, timeout=TIMEOUT)
+    assert note.value.value.invocation.recordedInputs == [b"in"]
+    assert not note.value.value.invocation.recordedOutputs
+    assert record(client, first, "consumer").summary.recordedInputs == [b"in"]
 
     graph.cards["consumer"][0]["maxRuns"] = 2
     graph.save(client)
     again = start(client, "start", reuseRecorded=True)
     status = wait_run(client, again)
     assert status.state == RunState.failed and status.partialRun
-    assert text(record(client, again, "producer").summary.reusedRun) == first
+    producer = record(client, again, "producer").summary
+    assert text(producer.reusedRun) == first
+    assert producer.recordedOutputs == [b"out"]
     assert not record(client, again, "consumer").summary.reusedRun
 
     client.call("RunCategoryDeleteRequest", runId=again, category=RunRecordCategory.Values, opId=new_id())
+    latest = client.call("RunLatestInvocationsRequest", runId=again).records
+    assert latest and all(not row.recordedInputs and not row.recordedOutputs for row in latest)
     third = start(client, "start", reuseRecorded=True)
     assert wait_run(client, third).state == RunState.failed
     assert not record(client, third, "producer").summary.reusedRun
@@ -121,7 +140,8 @@ def test_reuse_matches_arriving_artifacts_by_content_and_checks_retained_outputs
         run_id = start(client, "start", reuseRecorded=True)
         status = wait_run(client, run_id)
         assert status.state == RunState.succeeded, text(status.failure.diagnostic)
-        assert not record(client, run_id, "source").summary.reusedRun
+        source = record(client, run_id, "source").summary
+        assert not source.reusedRun and not source.recordedOutputs
         return run_id, record(client, run_id, "work").summary.reusedRun
 
     first, previous = execute()

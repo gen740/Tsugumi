@@ -173,7 +173,9 @@ function phaseOf(stepOf: Map<string, number>, id: string, fr: Frame): 'before' |
 
 export function nodeData(data: DemoData, stepOf: Map<string, number>, c: CardDoc, fr: Frame): CardNodeData {
   const base: CardNodeData = {
-    title: c.title ?? c.id, kind: c.kind, symbol: cardIcon(c.kind, c.symbol), summary: c.summary, inputs: c.inputs, outputs: c.outputs, invocation: 0n,
+    title: c.title ?? c.id, kind: c.kind, symbol: cardIcon(c.kind, c.symbol), summary: c.summary, invocation: 0n,
+    inputs: c.inputs.map(p => ({ ...p, connected: data.wires.some(w => w.to === c.id && w.toPort === p.name) })),
+    outputs: c.outputs.map(p => ({ ...p, connected: data.wires.some(w => w.from === c.id && w.fromPort === p.name) })),
     runContinues: fr.mode === 'playing', errors: [], warnings: [], permissions: c.permissions,
   }
   const f = data.final[c.id]
