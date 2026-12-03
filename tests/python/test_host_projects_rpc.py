@@ -400,7 +400,7 @@ def test_creation_writes_all_project_values(host, tmp_path):
     })["path"])
     assert json.loads((created / "tsugumi.json").read_text()) == {
         **EMPTY_PROJECT, "name": "Fresh Project", "agentExclude": defaults["agentExclude"],
-        "runWorkerLimit": 4096, "maxConcurrency": 4,
+        "runWorkerLimit": 4096, "maxConcurrency": 4, "reuseWorkflowOutputs": False,
     }
 
 
