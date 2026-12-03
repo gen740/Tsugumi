@@ -125,6 +125,43 @@ import TsugumiTestSupport
     }
   }
 
+  @Test func sourceEditorKeepsBinaryFilesOutOfTheTextWorkingCopy() async throws {
+    let dir = try Self.project()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let gzip = "definitions/a/table.csv.gz"
+    let binary = "definitions/a/table"
+    let plain = "definitions/a/plain.py"
+    let empty = "definitions/a/empty.txt"
+    let source = "# 日本語\r\nif True:\r\n\tpass\r\n"
+    let files = [
+      gzip: Data([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0x02, 0x03, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      binary: Data("before\u{0}after".utf8),
+      plain: Data(source.utf8),
+      empty: Data(),
+    ]
+    for (path, bytes) in files { try bytes.write(to: dir.appendingPathComponent(path)) }
+    let daemon = try Daemon(project: dir)
+    defer { daemon.stop() }
+    let session = ProjectSession(identity: try ProjectIdentity(url: dir), environments: EnvironmentManager())
+    session.endpointOverride = daemon.endpoint
+    session.start()
+    try await Self.connected(session)
+
+    let editor = CardEditorModel(session: session, cardKey: "a")
+    for path in [gzip, binary] {
+      editor.openFile(path)
+      #expect(try await editor.text(path) == nil)
+      #expect(editor.loads[path] == .binary && editor.loadedText(path) == nil)
+    }
+    #expect(try await editor.text(plain) == source)
+    #expect(try await editor.text(empty) == "")
+    #expect(!editor.unapplied)
+    #expect(await editor.rename(gzip, to: "archive.gz"))
+    #expect(editor.loads["definitions/a/archive.gz"] == .binary)
+    #expect(try Data(contentsOf: dir.appendingPathComponent(gzip)) == files[gzip])
+    await session.close()
+  }
+
   @Test func movedStoreNoticeIsShownOnTheRecoveredConnection() async throws {
     let dir = try Self.project()
     defer { try? FileManager.default.removeItem(at: dir) }

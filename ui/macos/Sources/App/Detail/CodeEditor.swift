@@ -113,13 +113,10 @@ struct CodeEditor: NSViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
   func makeNSView(context: Context) -> NSScrollView {
-    let scroll = NSTextView.scrollableTextView()
-    let old = scroll.documentView as! NSTextView
-    let tv = GuideTextView(frame: old.frame, textContainer: old.textContainer)
-    tv.autoresizingMask = old.autoresizingMask
-    tv.isVerticallyResizable = true
-    tv.minSize = NSSize(width: 0, height: 0)
-    tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    let tv = GuideTextView.make(in: scroll.contentView.bounds)
     scroll.documentView = tv
     tv.delegate = context.coordinator
     tv.isRichText = false
@@ -288,6 +285,21 @@ struct CodeEditor: NSViewRepresentable {
 
 /// Draws indentation guides and the background of lines with problems.
 final class GuideTextView: NSTextView {
+  static func make(in frame: NSRect) -> GuideTextView {
+    // The ruler and guides use NSLayoutManager. Install it before loading text,
+    // so drawing cannot switch layout engines and reconfigure the document.
+    let view = GuideTextView(usingTextLayoutManager: false)
+    view.frame = frame
+    view.autoresizingMask = [.width]
+    view.isVerticallyResizable = true
+    view.minSize = .zero
+    view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    view.textContainer?.containerSize = NSSize(width: 0, height: view.maxSize.height)
+    view.textContainer?.widthTracksTextView = true
+    view.layoutManager?.allowsNonContiguousLayout = true
+    return view
+  }
+
   struct HighlightInputs: Equatable {
     let text: String
     let language: String
@@ -303,22 +315,27 @@ final class GuideTextView: NSTextView {
 
   override func drawBackground(in rect: NSRect) {
     super.drawBackground(in: rect)
-    guard let lm = layoutManager, let tc = textContainer, let font else { return }
+    guard showGuides || !markerRanges.isEmpty, let lm = layoutManager, let tc = textContainer, let font else { return }
+    let origin = textContainerOrigin
+    let glyphs = lm.glyphRange(forBoundingRect: rect.offsetBy(dx: -origin.x, dy: -origin.y), in: tc)
+    guard glyphs.length > 0 else { return }
+    let visible = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
     NSColor.systemRed.withAlphaComponent(0.1).setFill()
-    for r in markerRanges where r.location != NSNotFound && r.upperBound <= (string as NSString).length {
-      let glyphs = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
-      var box = lm.boundingRect(forGlyphRange: glyphs, in: tc)
+    for r in markerRanges where r.location != NSNotFound {
+      let marked = NSIntersectionRange(r, visible)
+      guard marked.length > 0 else { continue }
+      let markedGlyphs = lm.glyphRange(forCharacterRange: marked, actualCharacterRange: nil)
+      var box = lm.boundingRect(forGlyphRange: markedGlyphs, in: tc)
       box.origin.x = 0
       box.size.width = bounds.width
-      box.origin.y += textContainerInset.height
+      box.origin.y += origin.y
       box.fill()
     }
     guard showGuides else { return }
     let space = (" " as NSString).size(withAttributes: [.font: font]).width
     let step = space * CGFloat(indentWidth)
     NSColor.separatorColor.withAlphaComponent(0.5).setFill()
-    let glyphs = lm.glyphRange(forBoundingRect: rect, in: tc)
-    let s = string as NSString
+    guard let s = textStorage?.mutableString else { return }
     lm.enumerateLineFragments(forGlyphRange: glyphs) { frag, _, _, range, _ in
       let chars = lm.characterRange(forGlyphRange: range, actualGlyphRange: nil)
       let line = s.substring(with: chars)
@@ -326,8 +343,8 @@ final class GuideTextView: NSTextView {
       let levels = lead / max(1, self.indentWidth)
       guard levels > 0 else { return }
       for l in 0..<levels {
-        let x = self.textContainerInset.width + tc.lineFragmentPadding + CGFloat(l) * step + 1
-        NSRect(x: x, y: frag.minY + self.textContainerInset.height, width: 1, height: frag.height).fill()
+        let x = origin.x + tc.lineFragmentPadding + CGFloat(l) * step + 1
+        NSRect(x: x, y: frag.minY + origin.y, width: 1, height: frag.height).fill()
       }
     }
   }
@@ -336,6 +353,8 @@ final class GuideTextView: NSTextView {
 /// Line numbers; lines with a problem get a red mark and the message as tooltip.
 class LineNumberRuler: NSRulerView {
   weak var textView: NSTextView?
+  private var lineStarts = [0]
+  private var indexedToEnd = false
   var problemLines: [Int: String] = [:] {
     didSet { toolTip = problemLines.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "\n") }
   }
@@ -347,8 +366,9 @@ class LineNumberRuler: NSRulerView {
     // Views draw outside their bounds unless told otherwise (macOS 14 and
     // later): the gutter would cover the editor and reach the title bar.
     clipsToBounds = true
-    NotificationCenter.default.addObserver(forName: NSText.didChangeNotification, object: textView, queue: .main) { [weak self] _ in
-      self?.needsDisplay = true
+    if let storage = textView.textStorage {
+      NotificationCenter.default.addObserver(self, selector: #selector(textDidChange(_:)),
+                                             name: NSTextStorage.didProcessEditingNotification, object: storage)
     }
     NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: textView, queue: .main) { [weak self] _ in
       self?.needsDisplay = true
@@ -367,8 +387,67 @@ class LineNumberRuler: NSRulerView {
 
   required init(coder: NSCoder) { fatalError() }
 
+  @objc private func textDidChange(_ notification: Notification) {
+    guard let storage = notification.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+    let changed = storage.editedRange.location
+    while lineStarts.count > 1, let start = lineStarts.last, start >= changed {
+      lineStarts.removeLast()
+    }
+    indexedToEnd = false
+    needsDisplay = true
+  }
+
+  private func lineIndex(at offset: Int, in text: NSString) -> Int {
+    // Retain the UTF-16 offsets already traversed when scrolling or selecting.
+    while !indexedToEnd, let start = lineStarts.last, start <= offset {
+      var end = 0, contentsEnd = 0
+      text.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: start, length: 0))
+      if contentsEnd < end { lineStarts.append(end) }
+      indexedToEnd = contentsEnd == end || end == text.length
+    }
+    var lower = 0, upper = lineStarts.count
+    while lower + 1 < upper {
+      let middle = (lower + upper) / 2
+      if lineStarts[middle] <= offset { lower = middle } else { upper = middle }
+    }
+    return lower
+  }
+
+  struct Label {
+    let line: Int
+    let fragment: NSRect
+    let selected: Bool
+  }
+
+  func labels(in viewport: NSRect) -> [Label] {
+    guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer,
+          let text = tv.textStorage?.mutableString else { return [] }
+    let bounds = viewport.offsetBy(dx: -tv.textContainerOrigin.x, dy: -tv.textContainerOrigin.y)
+    let cursor = tv.selectedRange().location
+    let glyphs = lm.glyphRange(forBoundingRect: bounds, in: tc)
+    var labels: [Label] = []
+    func add(_ offset: Int, fragment: NSRect) {
+      guard fragment.intersects(bounds) else { return }
+      let index = lineIndex(at: offset, in: text)
+      guard lineStarts[index] == offset else { return }  // Wrapped continuation.
+      let end = index + 1 < lineStarts.count ? lineStarts[index + 1] : text.length + 1
+      labels.append(Label(line: index + 1, fragment: fragment, selected: cursor >= offset && cursor < end))
+    }
+    if glyphs.length > 0 {
+      lm.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, range, _ in
+        let chars = lm.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+        add(chars.location, fragment: fragment)
+      }
+    }
+    let extra = lm.extraLineFragmentRect
+    if lm.extraLineFragmentTextContainer === tc {
+      add(text.length, fragment: extra)
+    }
+    return labels
+  }
+
   override func drawHashMarksAndLabels(in rect: NSRect) {
-    guard let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
+    guard let tv = textView else { return }
     // Only inside the gutter itself (never beyond the scroll view).
     let area = bounds.intersection(visibleRect).intersection(rect)
     guard !area.isEmpty else { return }
@@ -380,34 +459,21 @@ class LineNumberRuler: NSRulerView {
     area.fill()
     NSColor.separatorColor.setFill()
     NSRect(x: bounds.maxX - 1, y: area.minY, width: 1, height: area.height).fill()
-    let cursorLine = (tv.string as NSString).substring(to: min(tv.selectedRange().location, (tv.string as NSString).length))
-      .components(separatedBy: "\n").count
     let font = NSFont.monospacedDigitSystemFont(ofSize: max(9, (tv.font?.pointSize ?? 12) - 2), weight: .regular)
-    let s = tv.string as NSString
-    let visible = tv.visibleRect
-    let glyphs = lm.glyphRange(forBoundingRect: visible, in: tc)
-    let chars = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
-    var line = s.substring(to: chars.location).components(separatedBy: "\n").count
-    var index = chars.location
-    let origin = convert(NSPoint.zero, from: tv)
-    while index <= chars.upperBound && index <= s.length {
-      let lineRange = s.lineRange(for: NSRange(location: index, length: 0))
-      let g = lm.glyphRange(forCharacterRange: NSRange(location: lineRange.location, length: 0), actualCharacterRange: nil)
-      let frag = lm.lineFragmentRect(forGlyphAt: min(g.location, max(0, lm.numberOfGlyphs - 1)), effectiveRange: nil)
-      let y = frag.minY + tv.textContainerInset.height + origin.y
-      let marked = problemLines[line] != nil
-      let color: NSColor = marked ? .systemRed : (line == cursorLine ? .secondaryLabelColor : .tertiaryLabelColor)
+    let origin = convert(tv.textContainerOrigin, from: tv)
+    for item in labels(in: tv.visibleRect) {
+      let frag = item.fragment
+      let y = frag.minY + origin.y
+      let marked = problemLines[item.line] != nil
+      let color: NSColor = marked ? .systemRed : (item.selected ? .secondaryLabelColor : .tertiaryLabelColor)
       let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-      let label = "\(line)" as NSString
+      let label = "\(item.line)" as NSString
       let size = label.size(withAttributes: attrs)
       if marked {
         NSColor.systemRed.setFill()
         NSBezierPath(ovalIn: NSRect(x: 3, y: y + (frag.height - 6) / 2, width: 6, height: 6)).fill()
       }
       label.draw(at: NSPoint(x: ruleThickness - size.width - 5, y: y + (frag.height - size.height) / 2), withAttributes: attrs)
-      if lineRange.upperBound == index || lineRange.upperBound >= s.length { break }
-      index = lineRange.upperBound
-      line += 1
     }
   }
 }

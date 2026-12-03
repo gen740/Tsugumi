@@ -687,6 +687,7 @@
   "バイナリ {0} bytes。書き出して確認してください。": {"text": "Binary, {0} bytes. Export it to inspect.", "mac": ["lld"]},
   "バイナリの成果物です": "This artifact contains binary data",
   "バイナリキャッシュ": "Binary Caches",
+  "バイナリファイルはテキストとして開けません。": "Binary files cannot be opened as text.",
   "バグ 不具合": "bug issue",
   "バッファの上限に達したため、本文を消去しました。": "Message content was evicted from the buffer.",
   "パスをコピー": "Copy Path",

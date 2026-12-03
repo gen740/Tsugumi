@@ -83,17 +83,19 @@ import TsugumiTestSupport
 @Test func sdkBuildShowsOnlyTheApiDirectoryAndPreservesFailureLog() {
   let result = Tsugumi_RPC_EvaluateNixResultT()
   result.failure = nil
-  func file(_ path: String) -> Tsugumi_RPC_NixOutputFileT {
+  func file(_ path: String, content: [UInt8] = Array("api".utf8)) -> Tsugumi_RPC_NixOutputFileT {
     let file = Tsugumi_RPC_NixOutputFileT()
     file.path = path
-    file.content = Array("api".utf8)
+    file.content = content
     return file
   }
-  result.files = [file("share/tsugumi/api/README.md"), file("share/tsugumi/api-extra/x"), file("bin/tool")]
+  result.files = [file("share/tsugumi/api/README.md"), file("share/tsugumi/api/data.bin", content: [0xff]),
+                  file("share/tsugumi/api-extra/x"), file("bin/tool")]
   result.truncated = true
   let sdk = SdkBuild(result, prefix: "sdk:")
-  #expect(sdk.files?.map(\.id) == ["sdk:README.md"])
+  #expect(sdk.files?.map(\.id) == ["sdk:README.md", "sdk:data.bin"])
   #expect(sdk.files?.first?.text == "api" && sdk.truncated)
+  #expect(sdk.files?.last?.text == nil)
   let failure = Tsugumi_Data_FailureT()
   failure.diagnostic = "Nix failed"
   result.failure = failure
@@ -1312,6 +1314,40 @@ private final class CountingRuler: LineNumberRuler {
 
   scroll.contentView.scroll(to: NSPoint(x: 0, y: 100))
   #expect(ruler.wholeRedraws > 0)
+}
+
+@MainActor @Test func theRulerUsesVisibleFragmentsAndFollowsTextEdits() throws {
+  let viewport = NSRect(x: 0, y: 0, width: 320, height: 240)
+  let scroll = NSScrollView(frame: viewport)
+  let text = GuideTextView.make(in: scroll.contentView.bounds)
+  #expect(text.textLayoutManager == nil)
+  scroll.documentView = text
+  text.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+  let ruler = LineNumberRuler(textView: text)
+  let layout = try #require(text.layoutManager)
+  #expect(layout.allowsNonContiguousLayout)
+
+  let wrapped = String(repeating: "abc ", count: 24)
+  text.string = "\(wrapped)\r\n次の行 🤖\n" + String(repeating: "tail\n", count: 10_000)
+  text.setSelectedRange(NSRange(location: (wrapped as NSString).length + 2, length: 0))
+  let labels = ruler.labels(in: viewport)
+  #expect(labels.prefix(3).map(\.line) == [1, 2, 3])
+  #expect(labels.filter(\.selected).map(\.line) == [2])
+  #expect(layout.firstUnlaidCharacterIndex() < (text.string as NSString).length)
+  let second = try #require(labels.dropFirst().first)
+  let lowerViewport = NSRect(x: 0, y: second.fragment.minY + text.textContainerOrigin.y,
+                             width: viewport.width, height: viewport.height)
+  #expect(ruler.labels(in: lowerViewport).first?.line == 2)
+
+  text.string = "one\ntwo\n"
+  text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
+  let afterEdit = ruler.labels(in: viewport)
+  #expect(afterEdit.map(\.line) == [1, 2, 3])
+  #expect(afterEdit.filter(\.selected).map(\.line) == [3])
+  text.textStorage?.replaceCharacters(in: NSRange(location: 3, length: 1), with: " ")
+  #expect(ruler.labels(in: viewport).map(\.line) == [1, 2])
+  text.string = ""
+  #expect(ruler.labels(in: viewport).map(\.line) == [1])
 }
 
 @Test func theChatLeavesRoomForTheWorkbench() {
