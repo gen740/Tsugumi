@@ -147,7 +147,7 @@ struct CardNodeView: View {
     let rgb: Int = switch data.recording {
     case .off: dark ? 0x2B2B2B : 0xFFFFFF
     case .savedSources: dark ? 0x344049 : 0xE0EAF0
-    case .liveSources: dark ? 0x393531 : 0xEEE6E1
+    case .liveSources, .residentWorker: dark ? 0x393531 : 0xEEE6E1
     }
     return srgb(rgb)
   }

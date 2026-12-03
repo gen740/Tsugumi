@@ -174,7 +174,7 @@ export function CardNodeView(p: CardNodeProps) {
   const selected = !!p.selected
   const draft = data.kind === 'draft'
   const fill = data.recordingSurface === 'recordedUpstream' ? 'var(--card-saved-sources)'
-    : data.recordingSurface === 'unrecordedUpstream' ? 'var(--card-live-sources)' : 'var(--card-normal)'
+    : data.recordingSurface === 'unrecordedUpstream' || data.recordingSurface === 'residentWorker' ? 'var(--card-live-sources)' : 'var(--card-normal)'
   // A Card whose definition cannot be read is drawn as a failure.
   const border = selected ? 'var(--accent)' : data.kind === 'invalid' ? fade(cardState(D.CardState.failed).color, 0.7)
     : data.state !== undefined && data.state !== D.CardState.not_started

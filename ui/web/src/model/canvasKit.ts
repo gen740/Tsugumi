@@ -169,7 +169,7 @@ export interface CardNodeData {
   untitled?: boolean
   /** The canvas grid's spacing while the grid is on: the ports follow it. */
   portGrid?: number
-  recordingSurface?: 'normal' | 'recordedUpstream' | 'unrecordedUpstream'
+  recordingSurface?: 'normal' | 'recordedUpstream' | 'unrecordedUpstream' | 'residentWorker'
   /** Comments on the Card not resolved yet. */
   openComments?: number
   /** Whether a running invocation is working (CPU time, last output), on hover. */

@@ -1288,10 +1288,10 @@ struct GraphCanvas: View {
     switch t {
     case .card(let k):
       let d = session.nodeData(k)
-      var lines = session.cardDetails(k)
-      if debug.showKeys { lines.append("key: \(k)") }
+      var details = session.cardDetails(k)
+      if debug.showKeys { details.lines.append("key: \(k)") }
       let stage = d.stage?.failed?.stage ?? session.cardStates[k]?.stage ?? .execute
-      return .card(d, details: lines, runId: session.currentRunId) { [workspace, session] in
+      return .card(d, details: details, runId: session.currentRunId) { [workspace, session] in
         workspace.showLog(for: k, stage: stage, invocation: session.cardStates[k]?.invocation, runId: session.currentRunId)
       }
     case .wire(let i):
@@ -1713,6 +1713,8 @@ struct HoverBubble: View {
     var title: String
     var subtitle: String
     var symbol: String
+    var description: String?
+    var recording: CardRecording?
     var lines: [String] = []
     /// A Card's stages with their state and time.
     var stages: [StageProgress.Item] = []
@@ -1728,7 +1730,7 @@ struct HoverBubble: View {
 
     /// What a Card's face leaves out: its description, its stages with their
     /// times, its run and the whole failure with a way to the log.
-    @MainActor static func card(_ d: CardNodeData, details: [String], runId: String?, openLog: @escaping () -> Void) -> Content {
+    @MainActor static func card(_ d: CardNodeData, details: (description: String?, lines: [String]), runId: String?, openLog: @escaping () -> Void) -> Content {
       var status = d.runText ?? d.idleText
       if let runId, d.invocation > 0 {
         status += String(localized: "（Run \(String(runId.prefix(8))) の中でこの Card の \(d.invocation) 回目の実行）")
@@ -1739,7 +1741,9 @@ struct HoverBubble: View {
       if let a = d.activityDetail { facts.append(a) }
       if let l = d.liveness { facts.append(l) }
       let failed = d.state == .failed || d.state == .blocked
-      return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon", lines: details,
+      return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon",
+                   description: details.description,
+                   recording: [.draft, .invalid, .subgraph].contains(d.kind) ? nil : d.recording, lines: details.lines,
                    stages: d.invocation > 0 ? d.stage?.marked(d.state).items ?? [] : [], facts: facts,
                    status: status, statusColor: failed ? StagePalette.failed : .secondary,
                    problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : nil,
@@ -1753,7 +1757,7 @@ struct HoverBubble: View {
   @State private var detailHeight: CGFloat = 0
 
   private var wraps: Bool {
-    !content.stages.isEmpty || content.failure != nil ||
+    !content.stages.isEmpty || content.failure != nil || (content.description?.count ?? 0) > 28 ||
       (content.lines + content.facts + content.problems + content.warnings + [content.status ?? ""]).contains { $0.count > 28 }
   }
 
@@ -1791,6 +1795,23 @@ struct HoverBubble: View {
         Image(systemName: content.symbol).foregroundStyle(.secondary)
         Text(content.title).font(.callout.weight(.semibold)).lineLimit(1)
         if !content.subtitle.isEmpty { Text(content.subtitle).font(.caption).foregroundStyle(.secondary) }
+      }
+      if let description = content.description {
+        Text(description).font(.caption).fixedSize(horizontal: false, vertical: true)
+      }
+      if let recording = content.recording {
+        HStack(spacing: 6) {
+          Text("入出力保存")
+          Text(recording == .off ? String(localized: "オフ") : String(localized: "オン")).fontWeight(.semibold)
+          if recording == .liveSources {
+            Rectangle().fill(.primary.opacity(0.25)).frame(width: 1, height: 10).accessibilityHidden(true)
+            Text("上流オフ")
+          }
+        }
+        .font(.caption)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4))
+        .accessibilityElement(children: .combine)
       }
       ForEach(Array(content.lines.enumerated()), id: \.offset) { _, l in
         Text(l).font(.caption).fixedSize(horizontal: false, vertical: true)

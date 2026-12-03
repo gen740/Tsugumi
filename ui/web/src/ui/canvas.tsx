@@ -969,6 +969,8 @@ export interface BubbleContent {
   title: string
   subtitle: string
   symbol: string
+  description?: string
+  recording?: CardNodeData['recordingSurface']
   lines?: string[]
   /** A Card's stages with their state and time. */
   stages?: StageItem[]
@@ -985,7 +987,7 @@ export interface BubbleContent {
 
 /** What a Card's face leaves out: its description, its stages with their
  *  times, its run and the whole failure with a way to the log. */
-export function cardHoverContent(d: CardNodeData, lines: string[], runId?: string, openLog?: () => void): BubbleContent {
+export function cardHoverContent(d: CardNodeData, details: ReturnType<ProjectSession['cardDetails']>, runId?: string, openLog?: () => void): BubbleContent {
   let status = runText(d) ?? idleText(d)
   if (runId && d.invocation > 0n) status += L('（Run {0} の中でこの Card の {1} 回目の実行）', runId.slice(0, 8), d.invocation)
   // Where it runs, what it waits for, and whether it is working.
@@ -995,7 +997,8 @@ export function cardHoverContent(d: CardNodeData, lines: string[], runId?: strin
   if (d.liveness) facts.push(d.liveness)
   const failed = d.state === D.CardState.failed || d.state === D.CardState.blocked
   return {
-    title: d.title, subtitle: KIND_LABEL[d.kind], symbol: d.symbol ?? 'xmark.octagon', lines, status,
+    title: d.title, subtitle: KIND_LABEL[d.kind], symbol: d.symbol ?? 'xmark.octagon', ...details, status,
+    recording: ['draft', 'invalid', 'subgraph'].includes(d.kind) ? undefined : d.recordingSurface ?? 'normal',
     statusColor: failed ? 'var(--stage-failed)' : undefined,
     stages: d.invocation > 0n && d.stage ? markedStages(d.stage, d.state).items : undefined, facts,
     problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : undefined,
@@ -1041,6 +1044,13 @@ export function HoverBubble({ content }: { content: BubbleContent }) {
         <span className="cv-ellipsis" style={{ fontWeight: 600, fontSize: 12 }}>{content.title}</span>
         {content.subtitle && <span className="caption secondary nowrap">{content.subtitle}</span>}
       </div>
+      {content.description && <div className="caption wrap-pre">{content.description}</div>}
+      {content.recording && (
+        <div className="cv-bubble-recording caption">
+          <span>{L('入出力保存')}</span><strong>{content.recording === 'normal' ? L('オフ') : L('オン')}</strong>
+          {content.recording === 'unrecordedUpstream' && <span className="cv-bubble-upstream">{L('上流オフ')}</span>}
+        </div>
+      )}
       {content.lines?.map((l, i) => <div key={i} className="caption wrap-pre">{l}</div>)}
       {!!content.stages?.length && (
         <div className="cv-bubble-stages">

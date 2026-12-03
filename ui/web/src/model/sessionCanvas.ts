@@ -109,10 +109,11 @@ export abstract class SessionCanvas extends SessionRuns {
   }
 
   /** What a Card says about itself on hover: a Draft's summary and content. */
-  cardDetails(k: CardKey): string[] {
+  cardDetails(k: CardKey) {
     const desc = this.cardDescription(k)
     const content = this.kind(k) === 'draft' ? str(get(this.cardMeta(k), 'content')) : undefined
-    return [desc, content, ...this.openComments(k).map((c) => L('{0}: {1}', c.author === 'agent' ? L('コメント（Agent）') : L('コメント'), c.text))].filter((x): x is string => !!x)
+    const lines = [content, ...this.openComments(k).map((c) => L('{0}: {1}', c.author === 'agent' ? L('コメント（Agent）') : L('コメント'), c.text))].filter((x): x is string => !!x)
+    return { description: desc, lines }
   }
 
   /** Whether a Card does not run because it needs a Draft's output. */
@@ -237,7 +238,8 @@ export abstract class SessionCanvas extends SessionRuns {
     const wires = (opts.wiring ?? this.canvasWiring(path(k).slice(0, -1))).get(k)
     const allSourcesRecord = () => (wires?.sources ?? []).every(source => source !== undefined && this.recordsValues(source))
     const recordingSurface = !this.recordsValues(k, def) ? 'normal'
-      : get(def, 'reuseWorker') === true || !allSourcesRecord() ? 'unrecordedUpstream' : 'recordedUpstream'
+      : !allSourcesRecord() ? 'unrecordedUpstream'
+      : get(def, 'reuseWorker') === true ? 'residentWorker' : 'recordedUpstream'
     const visualPorts = (list: PortData[], output: boolean) => this.visualPorts(k, list, output).map(port => ({
       ...port, connected: wires?.[output ? 'outputs' : 'inputs'].has(port.name) === true,
       recorded: this.recordedPort(k, port.name, output),

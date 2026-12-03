@@ -64,7 +64,7 @@ struct CardComment: Equatable, Identifiable {
 }
 
 enum CardRecording {
-  case off, savedSources, liveSources
+  case off, savedSources, liveSources, residentWorker
 }
 
 /// The visible wires at this Card, including wires from the graph boundary.

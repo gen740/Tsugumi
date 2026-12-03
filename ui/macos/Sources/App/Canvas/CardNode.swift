@@ -39,13 +39,13 @@ extension ProjectSession {
   }
 
   /// What a Card says about itself on hover: a Draft's summary and content.
-  func cardDetails(_ k: CardKey) -> [String] {
-    var lines = cardDescription(k).map { [$0] } ?? []
+  func cardDetails(_ k: CardKey) -> (description: String?, lines: [String]) {
+    var lines: [String] = []
     if kind(k) == .draft, let c = cardMeta(k)?["content"]?.string, !c.isEmpty { lines.append(c) }
     lines += openComments(k).map {
       $0.author == "agent" ? String(localized: "コメント（Agent）: \($0.text)") : String(localized: "コメント: \($0.text)")
     }
-    return lines
+    return (cardDescription(k), lines)
   }
 
   /// Whether a wire is drawn dotted: either end is a Draft, with no code
@@ -216,8 +216,11 @@ extension ProjectSession {
                  recorded: hasRecordedValue(k, port: port.name, output: output))
       }
     }
-    let recording: CardRecording = recordsIO(k, definition: def)
-      ? (wires.hasUnrecordedSource || def?["reuseWorker"]?.bool == true ? .liveSources : .savedSources) : .off
+    let recording: CardRecording
+    if !recordsIO(k, definition: def) { recording = .off }
+    else if wires.hasUnrecordedSource { recording = .liveSources }
+    else if def?["reuseWorker"]?.bool == true { recording = .residentWorker }
+    else { recording = .savedSources }
     return CardNodeData(
       title: title, kind: kind,
       symbol: kind.displaySymbol(def?["symbol"]?.string),
