@@ -31,6 +31,7 @@ All of these except `.tsugumi/` are versioned with the project, with no `tracked
 | `agentExclude` | Files and directories hidden from the Agent. Project creation writes the host's project default when it uses a host. |
 | `recordLogs` | Whether to retain each invocation's output (its stdout and stderr, one stream in write order). |
 | `recordIO` | Whether to retain structured invocation inputs and outputs. |
+| `reuseWorkflowOutputs` | Whether a workflow started from a root trigger reuses matching recorded outputs. Defaults to `false`. A run can override the project setting. |
 | `recordViews` | Whether a run keeps a picture of each view its Code Cards showed, taken when it ends. Defaults to `true`. |
 | `pushOutputs` | Whether Code Cards publish their built Nix outputs by default. Defaults to `true`. |
 | `logLimitBytes` | Retained output budget per invocation. |
@@ -42,7 +43,7 @@ All of these except `.tsugumi/` are versioned with the project, with no `tracked
 | `canvas` | The `cards` and `connections` arrays. A Card entry has `id`. Each connection has `from` and `to` endpoints, each with `card` and `port`. `port` is absent on a Draft end and required on every other end. |
 | `boundary` | Optional, and only for a child project. It requires both `inputs` and `outputs` arrays, which may be empty. An entry has an outer port `name` and an inner endpoint `card` and `port`. A Draft has no ports, so it cannot be on a boundary. |
 
-`boundary`, `pushOutputs` and `recordViews` are optional.
+`boundary`, `pushOutputs`, `recordViews` and `reuseWorkflowOutputs` are optional.
 
 ## Card ids and port names
 

@@ -31,6 +31,8 @@ A new tsugumi.json carries name, nixPath ([] or declared sources),
 trackedPaths ([]), agentExclude (the host's defaults), recordLogs (true), recordIO (false), logLimitBytes
 (134217728), outputLimitBytes (68719476736), outputLimitEntries (1000), runWorkerLimit (4096), maxConcurrency (4), nixJobs (0), nixCores (0) and canvas (cards and connections).
 All of these are required.
+Set reuseWorkflowOutputs in the root tsugumi.json to change the project's workflow mode before running.
+true reuses matching recorded outputs on workflow starts; false (the default) runs normally.
 The optional pushOutputs defaults to true. trackedPaths adds files or folders to Tsugumi's project versions;
 read reads them and project_shell sees them read-only.
 

@@ -264,7 +264,7 @@ No fields.
 | `card` | `CardPath` | yes |  |
 | `propagate` | `bool` |  |  |
 | `inputs` | `[PackedRunInput]` |  | Starting values of a packed debug run. |
-| `reuse_recorded` | `bool` |  | Explore the workflow using matching recorded Card outputs. |
+| `reuse_recorded` | `bool` |  | Override recorded output reuse for this run. When omitted, a propagating run from a root trigger follows the project's reuseWorkflowOutputs setting. |
 
 ### RunCancel
 

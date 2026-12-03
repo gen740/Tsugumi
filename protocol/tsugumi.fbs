@@ -604,8 +604,9 @@ table RunRequest {
   propagate:bool = null (id: 4);
   /// Starting values of a packed debug run.
   inputs:[PackedRunInput] (id: 5);
-  /// Explore the workflow using matching recorded Card outputs.
-  reuse_recorded:bool (id: 6);
+  /// Override recorded output reuse for this run. When omitted, a propagating
+  /// run from a root trigger follows the project's reuseWorkflowOutputs setting.
+  reuse_recorded:bool = null (id: 6);
 }
 
 table PackedRunInput {

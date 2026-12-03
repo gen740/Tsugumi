@@ -1,3 +1,4 @@
+import { get } from '../../shared/json'
 import { SessionViews } from './sessionViews'
 import { type CardRunState, executionActivityText, stageRecords, type TimelineEntry } from './cardRunState'
 import { H } from '../wire/hostLayout'
@@ -17,7 +18,10 @@ const ACTIVE = [D.RunState.queued, D.RunState.preparing, D.RunState.running, D.R
 // Card shows from run notifications (invocations, execution-list batches,
 // the timeline), with the core's clock. Also the run records and caches.
 export abstract class SessionRuns extends SessionViews {
-  reuseWorkflowOutputs = false
+  get reuseWorkflowOutputs(): boolean { return get(this.project, 'reuseWorkflowOutputs') === true }
+  set reuseWorkflowOutputs(value: boolean) {
+    this.edit(s => s.setProjectField('reuseWorkflowOutputs', value))
+  }
   private stopRunId?: string
   stopError?: string
   get stopRequested() { return this.stopRunId !== undefined }
@@ -249,7 +253,7 @@ export abstract class SessionRuns extends SessionViews {
 
   hostPathPrompt?: { scope: string; name: string }
 
-  async run(card: string[], propagate: boolean, reuseRecorded = this.reuseWorkflowOutputs && propagate && card.length === 1 && this.kind(key(card)) === 'trigger') {
+  async run(card: string[], propagate: boolean, reuseRecorded?: boolean) {
     await this.finishDraftEdit()
     if (this.inlineDraft) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: L('変更を保存できないため実行できません。') })
     const client = this.client

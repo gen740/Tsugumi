@@ -360,7 +360,7 @@ auto initial_project_json(const std::string& name,
     run_settings += std::format(R"("{}":{},)", setting, value);
   return parse_project_json(std::format(
              R"({{"name":{},"nixPath":[],"trackedPaths":[],"agentExclude":{},)"
-             R"("recordLogs":true,"recordIO":false,"recordViews":true,)"
+             R"("recordLogs":true,"recordIO":false,"recordViews":true,"reuseWorkflowOutputs":false,)"
              R"("pushOutputs":true,"logLimitBytes":{},"outputLimitBytes":{},)"
              R"("outputLimitEntries":{},{})"
              R"("canvas":{{"cards":[],"connections":[]}}}})",
@@ -809,6 +809,7 @@ auto execution_text(Schema schema, const std::string& buffer) -> std::string {
     auto fields = json::Object(document_text::print(schema, buffer));
     fields.erase("name");
     fields.erase("agentExclude");
+    fields.erase("reuseWorkflowOutputs");  // The run request selects the mode.
     fields.erase(
         "hostPaths");  // descriptions and declarations do not affect a run
     // A device's kind decides how a Card opens it; its description does not.

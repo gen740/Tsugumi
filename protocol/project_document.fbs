@@ -109,6 +109,9 @@ table Project {
   /// configuration. A run reads them when it starts.
   nixJobs:ulong = null;
   nixCores:ulong = null;
+  /// Optional. Reuse matching recorded outputs when starting a workflow from
+  /// a root trigger. The root project's setting defaults to false.
+  reuseWorkflowOutputs:bool = null;
 }
 
 root_type Project;

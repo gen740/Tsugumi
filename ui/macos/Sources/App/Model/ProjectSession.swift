@@ -142,7 +142,10 @@ final class ProjectSession {
   var versionNoteRequests: [String: UUID] = [:]
 
   // Runs
-  var reuseWorkflowOutputs = false
+  var reuseWorkflowOutputs: Bool {
+    get { project["reuseWorkflowOutputs"]?.bool == true }
+    set { edit { $0.setProjectField("reuseWorkflowOutputs", .bool(newValue)) } }
+  }
   var stopRunId: String?
   var stopError: String?
   var runStatus: Tsugumi_RPC_RunStatusT? {
