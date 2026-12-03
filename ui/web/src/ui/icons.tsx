@@ -160,12 +160,13 @@ export function Icon({ name, size = 14, style, className, title }: { name: strin
       </svg>
     )
   }
-  const d = P[name] ?? P.circle
+  const d = P[name === 'flask.fill' ? 'flask' : name] ?? P.circle
   const solid = name === 'play.fill' || name === 'stop.fill' || name === 'lock.fill' || name === 'square.stack.3d.up.fill' || name === 'bubble.left.and.bubble.right.fill' ||
     name === 'checkmark.square.fill'
   return (
     <svg {...common}>
       {title && <title>{title}</title>}
+      {name === 'flask.fill' && <path d="M4.6 9.8h6.8l2 3.3-.6 1H3.3l-.6-1z" fill="currentColor" />}
       <path d={d} fill={solid ? 'currentColor' : 'none'} fillOpacity={name === 'square.stack.3d.up.fill' || name === 'bubble.left.and.bubble.right.fill' || name === 'checkmark.square.fill' ? 0.35 : 1}
         stroke="currentColor" strokeWidth={1.35} strokeLinecap="round" strokeLinejoin="round" />
     </svg>

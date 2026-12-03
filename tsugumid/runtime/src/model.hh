@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
@@ -88,6 +89,14 @@ struct InvocationSummaryData {
   std::vector<StageTimeData> stages;
   std::vector<BuildActivityData> building;
   std::vector<std::string> outputs_sent;
+  std::set<std::string> recorded_inputs, recorded_outputs;
+  void add_recorded_port(bool output, const std::string& value_name) {
+    // Collect and failed preparation can record several members as port[n].
+    if (output)
+      recorded_outputs.insert(value_name);
+    else
+      recorded_inputs.insert(value_name.substr(0, value_name.find('[')));
+  }
   std::optional<int64_t> ready_at;
   // The invocation's parameters, captured from its immutable document.
   std::optional<std::vector<std::pair<std::string, std::string>>> params;

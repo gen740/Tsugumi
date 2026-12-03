@@ -4,6 +4,8 @@ import TsugumiRPC
 struct PortData: Hashable {
   var name: String
   var typeName: String?
+  var connected = false
+  var recorded = false
 }
 
 /// What the user and the Agent write about a Card (_comments.json), and the record
@@ -61,6 +63,17 @@ struct CardComment: Equatable, Identifiable {
   }
 }
 
+enum CardRecording {
+  case off, savedSources, liveSources, residentWorker
+}
+
+/// The visible wires at this Card, including wires from the graph boundary.
+struct CardWiring {
+  var inputs: Set<String> = []
+  var outputs: Set<String> = []
+  var hasUnrecordedSource = false
+}
+
 /// Everything a Card view needs, with no dependency on a session.
 struct CardNodeData: Equatable {
   var title: String
@@ -101,8 +114,8 @@ struct CardNodeData: Equatable {
   var untitled = false
   /// The canvas grid's spacing while the grid is on: the ports follow it.
   var portGrid: CGFloat?
+  var recording: CardRecording = .off
   /// Comments on the Card not resolved yet.
-  var recordsIO = false
   var openComments = 0
   /// Whether a running invocation is working (CPU time, last output), on hover.
   var liveness: String?

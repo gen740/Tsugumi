@@ -4,7 +4,7 @@ Run records and evidence links identify a Card by its definition folder ID, incl
 
 Open a run to see what its Cards received, produced and kept. A run can contain more than one invocation of a Card. The run record describes the execution, and the [version history](Versions.md) holds the saved project code and settings. Every run starts from a version (a project becomes a git repository when it opens), so a run's parameters, ports and secret names are read from its version; the run record does not copy them.
 
-An exploratory run (**部分実行**) can reuse recorded Card outputs. Enable **Record input and output values** for a Card or its project, then enable **Reuse Recorded I/O** beside the run clock and start the workflow. Each activation compares its current definition and arriving inputs with the latest recorded activation at that position. A match forwards its outputs without evaluating or executing the Card. A failed Card executes again. Cards using a resident worker execute normally so later invocations see the correct process state. Successful steps from a workflow that failed later are eligible. Missing recordings or unavailable output artifacts cause ordinary execution. Invocation Info identifies the original run and invocation. Use a normal whole run to settle a result.
+An exploratory run (**部分実行**) can reuse recorded Card outputs. Enable **Record input and output values** for a Card or its project, then click the workflow icon beside the run clock to enter **Experiment Mode** and start the workflow. Each activation compares its current definition and arriving inputs with the latest recorded activation at that position. A match forwards its outputs without evaluating or executing the Card. A failed Card executes again. Cards using a resident worker execute normally so later invocations see the correct process state. Successful steps from a workflow that failed later are eligible. Missing recordings or unavailable output artifacts cause ordinary execution. Invocation Info identifies the original run and invocation. Use a normal whole run to settle a result.
 
 The RPC exposes `RunStatus.partial_run` and `RunStatus.uses_partial_result` in status replies, `RunSummary.status` in run lists, and run events. These flags are stored with the run in the primary history, independently of whether input/output bytes or artifacts are kept.
 
@@ -45,10 +45,12 @@ A run records each checkpoint it reached: the time, the expanded title and body,
 
 ## Keep and open artifacts
 
-Open **Artifacts** for a Card and select a run. On Mac, the browser lists files
-under that run's artifact directory and lets you save a copy of each file.
-On Web, you can preview or export the files. Created artifacts are sealed at
-call completion.
+Open **Artifacts** for a Card and select a run. Search by file name or path,
+then select a file to preview it beside the list. The preview is read-only.
+Save a copy of one file, or choose **Download All** to download a ZIP of this
+Card’s available artifacts across all runs. The ZIP groups files by run ID and
+artifact UUID and keeps each member’s relative path. Artifacts already marked
+broken are excluded. Created artifacts are sealed at call completion.
 The UUID gives access to a sealed artifact within the project, including artifacts
 created in earlier runs. The label next to it shows the invocation sequence and
 artifact counter. The Artifacts view lists runs with at least one available artifact for the selected Card.

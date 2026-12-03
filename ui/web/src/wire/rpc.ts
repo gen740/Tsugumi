@@ -239,7 +239,7 @@ export class RPCClient {
     return out
   }
 
-  run(baseRev: bigint, opId: string, card: string[], propagate: boolean, origin = 'ui', reuseRecorded = false) {
+  run(baseRev: bigint, opId: string, card: string[], propagate: boolean, origin = 'ui', reuseRecorded: boolean | null = null) {
     return this.call<R.RunAcceptedT>(
       RequestPayload.RunRequest,
       Object.assign(new R.RunRequestT(), { baseRev, opId, origin, card: cardPath(card), propagate, reuseRecorded }),
@@ -295,23 +295,25 @@ export class RPCClient {
     }
     return out
   }
-  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number, openAnyway = false): Promise<Uint8Array> {
-    const parts: Uint8Array[] = []
+  async *artifactChunks(artifactId: string, member: string | null, openAnyway = false, prefixBytes?: number, expectedHash?: string) {
     let offset = 0n
-    let hash: string | undefined
+    let hash = expectedHash
     for (;;) {
       const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, openAnyway, offset, limitBytes: prefixBytes ?? null })
       const c = await this.call<R.FileContentT>(RequestPayload.ArtifactReadRequest, r)
-      if (prefixBytes !== undefined) return Uint8Array.from(c.bytes)
       if (hash !== undefined && hash !== s(c.hash))
         throw new RPCFailure({ kind: D.FailureKind.integrity_error, diagnostic: L('読み込み中に成果物が変更されました。') })
       hash = s(c.hash)
-      parts.push(Uint8Array.from(c.bytes))
-      offset = c.nextOffset ?? offset
-      if (c.eof) break
+      yield Uint8Array.from(c.bytes)
+      if (prefixBytes !== undefined || c.eof) return
+      if (c.nextOffset == null || c.nextOffset <= offset) throw new Error(L('成果物を最後まで読み込めませんでした。'))
+      offset = c.nextOffset
     }
-    const out = concat(parts)
-    return out
+  }
+  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number, openAnyway = false): Promise<Uint8Array> {
+    const parts: Uint8Array[] = []
+    for await (const bytes of this.artifactChunks(artifactId, member, openAnyway, prefixBytes)) parts.push(bytes)
+    return parts.length === 1 ? parts[0] : concat(parts)
   }
   async readCardView(session: string, signal: AbortSignal): Promise<string> {
     return new TextDecoder().decode(await this.readCardViewBytes(session, signal))

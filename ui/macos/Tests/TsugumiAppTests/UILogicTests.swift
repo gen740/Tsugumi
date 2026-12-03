@@ -867,15 +867,15 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
 
 @MainActor @Test func theHoverHasWhatTheFaceLeavesOut() {
   var d = CardNodeData(title: "x", kind: .code, summary: "what it does", inputs: [], outputs: [])
-  let idle = HoverBubble.Content.card(d, details: ["what it does"], runId: nil) {}
-  #expect(idle.lines == ["what it does"] && idle.stages.isEmpty && idle.openLog == nil)
+  let idle = HoverBubble.Content.card(d, details: ("what it does", []), runId: nil) {}
+  #expect(idle.description == "what it does" && idle.recording == .off && idle.stages.isEmpty && idle.openLog == nil)
   d.state = .failed
   d.invocation = 1
   d.failure = "error: no such file\n  at main.py:3"
   d.stage = StageProgress(items: [.init(stage: .build, status: .done, seconds: 1), .init(stage: .execute, status: .failed),
                                   .init(stage: .validate, status: .notRun)])
-  let failed = HoverBubble.Content.card(d, details: ["what it does"], runId: "0123456789") {}
-  #expect(failed.lines == ["what it does"])
+  let failed = HoverBubble.Content.card(d, details: ("what it does", []), runId: "0123456789") {}
+  #expect(failed.description == "what it does")
   #expect(failed.stages.map(\.stage) == [.build, .execute, .validate])
   #expect(failed.failure == d.failure && failed.openLog != nil)
   #expect(failed.problems.isEmpty)
@@ -893,7 +893,7 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   #expect(waits.statusLine().text == "waiting (worker slot)")
   #expect(CardGeometry(waits).size
     == CardGeometry(CardNodeData(title: "x", kind: .code, summary: nil, inputs: [], outputs: [])).size)
-  let hover = HoverBubble.Content.card(waits, details: [], runId: nil) {}
+  let hover = HoverBubble.Content.card(waits, details: (nil, []), runId: nil) {}
   #expect(hover.stages.contains { $0.stage == .execute && $0.waiting })
   #expect(hover.facts.contains("waiting for a free slot on the worker") && hover.facts.contains("CPU 00:00:01.00"))
   #expect(hover.facts.contains { $0.hasSuffix(": ttl") })

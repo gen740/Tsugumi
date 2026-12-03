@@ -151,34 +151,53 @@ struct CanvasCardPanel: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      Text(verbatim: "\(opening.card.joined(separator: "/")) / \(opening.name)")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.middle)
-        .padding(.horizontal, 8)
-        .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20, alignment: .leading)
-        .overlay {
-          CardViewDragHandle(onPress: onPress, onDrag: onDrag, onRelease: onRelease,
-                             onDoubleClick: { presentation.detachPanel(opening.id) })
-            .accessibilityHidden(true)
+      HStack(spacing: 0) {
+        Text(verbatim: "\(opening.card.joined(separator: "/")) / \(opening.name)")
+          .lineLimit(1)
+          .truncationMode(.middle)
+          .padding(.leading, 8)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+          .overlay {
+            CardViewDragHandle(onPress: onPress, onDrag: onDrag, onRelease: onRelease,
+                               onDoubleClick: detach)
+              .accessibilityHidden(true)
+          }
+          .help("ドラッグで移動、ダブルクリックで別ウインドウに表示")
+        Button(action: detach) {
+          Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .frame(width: 26, height: 20)
+            .contentShape(Rectangle())
         }
-        .help("ドラッグで移動、ダブルクリックで別ウインドウに表示")
+        .buttonStyle(.plain)
+        .accessibilityLabel("別ウインドウで開く")
+        .help("別ウインドウで開く")
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .frame(height: 20)
       CardViewPanelContent(presentation: presentation, id: opening.id)
+        .overlay {
+          if presentation.isPicture(opening.id) {
+            CardViewDragHandle(onDoubleClick: detach)
+              .accessibilityHidden(true)
+          }
+        }
     }
     .background(.regularMaterial)
     .clipShape(RoundedRectangle(cornerRadius: 9))
     .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.25)).allowsHitTesting(false) }
     .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
   }
+
+  private func detach() { presentation.detachPanel(opening.id) }
 }
 
 /// The title captures the mouse while moving. Window coordinates stay fixed
 /// even though the title itself changes position during the drag.
 private struct CardViewDragHandle: NSViewRepresentable {
-  let onPress: () -> Void
-  let onDrag: (CGSize) -> Void
-  let onRelease: (CGSize) -> Void
+  var onPress: (() -> Void)? = nil
+  var onDrag: ((CGSize) -> Void)? = nil
+  var onRelease: ((CGSize) -> Void)? = nil
   let onDoubleClick: () -> Void
 
   func makeNSView(context: Context) -> Handle { Handle() }
@@ -263,7 +282,6 @@ struct CanvasRunControl: View {
   @State private var activeSince = Date.distantPast
 
   var body: some View {
-    @Bindable var session = session
     let state = session.runStatus?.state ?? .idle
     let label = session.stopRequested ? String(localized: "停止を要求中")
       : (shownActive && !session.runActive ? Tsugumi_Data_RunState.running.label : state.label)
@@ -278,11 +296,37 @@ struct CanvasRunControl: View {
       .accessibilityElement(children: .combine)
       .accessibilityLabel(label)
       .accessibilityValue(elapsed)
-      Divider().frame(height: 14)
-      Toggle("入出力を再利用", isOn: $session.reuseWorkflowOutputs)
-        .toggleStyle(.switch).controlSize(.mini).tint(.teal).fixedSize()
-        .disabled(session.runActive)
-        .help("開始 Card から実行するとき、定義と入力が一致する Card の保存済み出力を使います。")
+      Button { session.reuseWorkflowOutputs.toggle() } label: {
+        Group {
+          if session.reuseWorkflowOutputs {
+            Image(systemName: "flask.fill")
+          } else {
+            Path { path in
+              for box in [CGRect(x: 1, y: 6, width: 4, height: 4),
+                          CGRect(x: 11, y: 2, width: 4, height: 4),
+                          CGRect(x: 11, y: 10, width: 4, height: 4)] {
+                path.addRoundedRect(in: box, cornerSize: CGSize(width: 1, height: 1))
+              }
+              path.move(to: CGPoint(x: 5, y: 8))
+              path.addLine(to: CGPoint(x: 8, y: 8))
+              path.move(to: CGPoint(x: 11, y: 4))
+              path.addLines([CGPoint(x: 8, y: 4), CGPoint(x: 8, y: 12), CGPoint(x: 11, y: 12)])
+            }
+            .stroke(lineWidth: 1.3)
+          }
+        }
+        .frame(width: 16, height: 16)
+        .foregroundStyle(session.reuseWorkflowOutputs ? .primary : .secondary)
+        .frame(width: 24, height: 24)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(session.runActive)
+      .accessibilityLabel("実験モード")
+      .accessibilityAddTraits(session.reuseWorkflowOutputs ? .isSelected : [])
+      .help(session.reuseWorkflowOutputs
+        ? Text("実験モード：定義と入力が一致する Card の保存済み出力を使います。")
+        : Text("通常モード：ワークフロー全体を実行します。"))
       // Saved while it runs: the run keeps the revision it started with.
       if session.runActive, let s = session.runStatus, let rev = s.rev, let executed = s.executionRev, executed != session.executionRev {
         Text("実行中の版: rev \(rev)（編集は次の実行に反映）").font(.caption).foregroundStyle(.secondary).fixedSize()

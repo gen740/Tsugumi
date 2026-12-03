@@ -28,8 +28,8 @@ runCommand "tsugumi-web-checks"
     nativeBuildInputs = [
       flatbuffers
       nodejs
-    ]
-    ++ lib.optional stdenv.hostPlatform.isDarwin unzip;
+      unzip
+    ];
     testSources = lib.fileset.toSource {
       root = ../.;
       fileset = lib.fileset.unions [

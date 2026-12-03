@@ -43,7 +43,7 @@ const session = () => {
   assert.equal(first.resolved, false)
   assert.equal(s.nodeData(k).openComments, 1)
   assert.deepEqual(s.cardsWithOpenComments([]), [k])
-  assert.ok(s.cardDetails(k).some((l) => l.includes('y 軸を対数に')), 'the hover says what is asked')
+  assert.ok(s.cardDetails(k).lines.some((l) => l.includes('y 軸を対数に')), 'the hover says what is asked')
 
   await s.addComment(k, '軸に名前を')
   assert.deepEqual(s.comments(k).map((c) => c.text), ['y 軸を対数に', '軸に名前を'])

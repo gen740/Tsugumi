@@ -213,6 +213,41 @@ private func onePixelPNG() throws -> Data {
   return try #require(bitmap.representation(using: .png, properties: [:]))
 }
 
+@MainActor @Test(arguments: [false, true])
+func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  let panel = opening(type: .picture)
+  presentation.showPicture(panel, png: try onePixelPNG(), run: "run-1")
+  defer { presentation.closeAll() }
+
+  let canvas = NSHostingView(rootView:
+    CanvasCardPanel(presentation: presentation, opening: panel, onPress: {}, onDrag: { _ in }, onRelease: { _ in })
+      .frame(width: 400, height: 280).scaleEffect(0.65))
+  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 280),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+  window.contentView = canvas
+  window.displayIfNeeded()
+  canvas.layoutSubtreeIfNeeded()
+  // Window coordinates start at the bottom. The scaled title is 13 points tall.
+  let point = CGPoint(x: 200, y: clickTitle ? 224.5 : 140)
+  let parent = try #require(canvas.superview)
+  for count in 1...2 {
+    let target = try #require(canvas.hitTest(parent.convert(point, from: nil)))
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: count, clickCount: count, pressure: 1))
+      if type == .leftMouseDown { target.mouseDown(with: event) } else { target.mouseUp(with: event) }
+    }
+    if count == 1 { #expect(presentation.window(of: panel.id) == nil) }
+  }
+  let detached = try #require(presentation.window(of: panel.id))
+  #expect(presentation.panelOpenings.isEmpty)
+  #expect(presentation.isPicture(panel.id))
+  detached.performClose(nil)
+  #expect(presentation.panelOpenings.map(\.id) == [panel.id])
+}
+
 @MainActor @Test func aRunsPicturesStandInTheirViewsPlacesUntilALiveViewReplacesThem() async throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()

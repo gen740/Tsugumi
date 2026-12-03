@@ -404,7 +404,8 @@ struct GraphCanvas: View {
   @ViewBuilder private func panned(_ routed: [RoutedWire]) -> some View {
     if let b = boundary { boundaryBars(b) }
     ForEach(junctionPoints()) { j in junctionView(j, style: junctionStyle(j, routed)) }
-    ForEach(cardKeys, id: \.self) { k in cardView(k) }
+    let wiring = session.canvasWiring(in: tab.scope)
+    ForEach(cardKeys, id: \.self) { k in cardView(k, wiring: wiring[k] ?? CardWiring()) }
     ForEach(noteIds, id: \.self) { id in noteView(id) }
     canvasCardViews
     // The Agent at work: threads being drawn and the tsugumi.
@@ -526,7 +527,7 @@ struct GraphCanvas: View {
     }
     let cards = cardKeys.map { k in
       let o = origin(k).applying(transform)
-      return CardNodeView.hitShape(session.nodeData(k), zoom: camera.zoom, newPorts: session.isEditable)
+      return CardNodeView.hitShape(session.nodeData(k, wiring: CardWiring()), zoom: camera.zoom, newPorts: session.isEditable)
         .applying(CGAffineTransform(translationX: o.x, y: o.y))
     }
     return Canvas { ctx, _ in
@@ -738,7 +739,7 @@ struct GraphCanvas: View {
   /// is on its way to a Card that has not finished with it yet.
   private func style(from: CardKey, port: String, to: CardKey?) -> WireDraw.Style {
     // A Card in Card sends what the inner Card behind that output sent.
-    if session.kind(from) == .subgraph, let (inner, p) = session.boundarySource(from, output: port) {
+    if session.kind(from) == .subgraph, let (inner, p) = session.boundaryEndpoint(from, port: port, output: true) {
       return style(from: inner, port: p, to: to)
     }
     if let batch = session.executionBatch(from), batch.executionList {
@@ -764,6 +765,7 @@ struct GraphCanvas: View {
     var point: CGPoint          // world units, on the bar
     var inner: (CardKey, String)?
     var type: String?
+    var recorded: Bool
   }
 
   struct Boundary {
@@ -800,7 +802,8 @@ struct GraphCanvas: View {
         let px = bar.minX + bar.width * CGFloat(i + 1) / CGFloat(list.count + 1)
         let inner = e.1["card"]?.string.flatMap { c in e.1["port"]?.string.map { (key(tab.scope + [c]), $0) } }
         let t = (output ? resolved?.outputs : resolved?.inputs)?.first { $0.name == e.0 }?.typeName
-        return BoundaryPort(name: e.0, point: CGPoint(x: px, y: output ? bar.minY : bar.maxY), inner: inner, type: t)
+        return BoundaryPort(name: e.0, point: CGPoint(x: px, y: output ? bar.minY : bar.maxY), inner: inner, type: t,
+                            recorded: inner.map { session.hasRecordedValue($0.0, port: $0.1, output: output) } ?? false)
       }
     }
     return Boundary(top: top, bottom: bottom, inputs: ports(ins, bar: top, output: false), outputs: ports(outs, bar: bottom, output: true))
@@ -945,8 +948,8 @@ struct GraphCanvas: View {
     let presence: ObjectIdentifier
   }
 
-  private func cardView(_ k: CardKey) -> some View {
-    let data = session.nodeData(k)
+  private func cardView(_ k: CardKey, wiring: CardWiring) -> some View {
+    let data = session.nodeData(k, wiring: wiring)
     let g = CardGeometry(data)
     let zoom = camera.zoom, selected = tab.selection.contains(k)
     let presence = session.presence(forCard: k)
@@ -1285,10 +1288,10 @@ struct GraphCanvas: View {
     switch t {
     case .card(let k):
       let d = session.nodeData(k)
-      var lines = session.cardDetails(k)
-      if debug.showKeys { lines.append("key: \(k)") }
+      var details = session.cardDetails(k)
+      if debug.showKeys { details.lines.append("key: \(k)") }
       let stage = d.stage?.failed?.stage ?? session.cardStates[k]?.stage ?? .execute
-      return .card(d, details: lines, runId: session.currentRunId) { [workspace, session] in
+      return .card(d, details: details, runId: session.currentRunId) { [workspace, session] in
         workspace.showLog(for: k, stage: stage, invocation: session.cardStates[k]?.invocation, runId: session.currentRunId)
       }
     case .wire(let i):
@@ -1436,7 +1439,7 @@ struct GraphCanvas: View {
     return cardKeys.reversed().first { k in
       guard cardRect(k).insetBy(dx: -14, dy: -14).contains(w) else { return false }
       let o = origin(k)
-      return CardNodeView.hitShape(session.nodeData(k), zoom: z, newPorts: session.isEditable)
+      return CardNodeView.hitShape(session.nodeData(k, wiring: CardWiring()), zoom: z, newPorts: session.isEditable)
         .contains(CGPoint(x: (w.x - o.x) * z, y: (w.y - o.y) * z))
     }
   }
@@ -1694,13 +1697,8 @@ struct BoundaryBarView: View {
         .position(x: x, y: rect.height * zoom / 2 + 5 * zoom)
         .help(p.inner.map { String(localized: "内部の接続先: \(cardTitle($0.0)).\($0.1)") }
               ?? String(localized: "内部の接続先が未設定です"))
-        Group {
-          if input { Circle().fill(Color.accentColor) } else {
-            RoundedRectangle(cornerRadius: 1.5 * zoom).fill(Color(nsColor: .controlBackgroundColor))
-              .overlay(RoundedRectangle(cornerRadius: 1.5 * zoom).strokeBorder(Color.secondary, lineWidth: 1.4 * zoom))
-          }
-        }
-        .frame(width: 8 * zoom, height: 8 * zoom)
+        CanvasPortMark(port: PortData(name: p.name, connected: p.inner != nil, recorded: p.recorded),
+                       output: input, zoom: zoom)
         .position(x: x, y: input ? rect.height * zoom : 0)
       }
     }
@@ -1715,6 +1713,8 @@ struct HoverBubble: View {
     var title: String
     var subtitle: String
     var symbol: String
+    var description: String?
+    var recording: CardRecording?
     var lines: [String] = []
     /// A Card's stages with their state and time.
     var stages: [StageProgress.Item] = []
@@ -1730,7 +1730,7 @@ struct HoverBubble: View {
 
     /// What a Card's face leaves out: its description, its stages with their
     /// times, its run and the whole failure with a way to the log.
-    @MainActor static func card(_ d: CardNodeData, details: [String], runId: String?, openLog: @escaping () -> Void) -> Content {
+    @MainActor static func card(_ d: CardNodeData, details: (description: String?, lines: [String]), runId: String?, openLog: @escaping () -> Void) -> Content {
       var status = d.runText ?? d.idleText
       if let runId, d.invocation > 0 {
         status += String(localized: "（Run \(String(runId.prefix(8))) の中でこの Card の \(d.invocation) 回目の実行）")
@@ -1741,7 +1741,9 @@ struct HoverBubble: View {
       if let a = d.activityDetail { facts.append(a) }
       if let l = d.liveness { facts.append(l) }
       let failed = d.state == .failed || d.state == .blocked
-      return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon", lines: details,
+      return .init(title: d.title, subtitle: d.kind.label, symbol: d.symbol ?? "xmark.octagon",
+                   description: details.description,
+                   recording: [.draft, .invalid, .subgraph].contains(d.kind) ? nil : d.recording, lines: details.lines,
                    stages: d.invocation > 0 ? d.stage?.marked(d.state).items ?? [] : [], facts: facts,
                    status: status, statusColor: failed ? StagePalette.failed : .secondary,
                    problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : nil,
@@ -1755,7 +1757,7 @@ struct HoverBubble: View {
   @State private var detailHeight: CGFloat = 0
 
   private var wraps: Bool {
-    !content.stages.isEmpty || content.failure != nil ||
+    !content.stages.isEmpty || content.failure != nil || (content.description?.count ?? 0) > 28 ||
       (content.lines + content.facts + content.problems + content.warnings + [content.status ?? ""]).contains { $0.count > 28 }
   }
 
@@ -1793,6 +1795,23 @@ struct HoverBubble: View {
         Image(systemName: content.symbol).foregroundStyle(.secondary)
         Text(content.title).font(.callout.weight(.semibold)).lineLimit(1)
         if !content.subtitle.isEmpty { Text(content.subtitle).font(.caption).foregroundStyle(.secondary) }
+      }
+      if let description = content.description {
+        Text(description).font(.caption).fixedSize(horizontal: false, vertical: true)
+      }
+      if let recording = content.recording {
+        HStack(spacing: 6) {
+          Text("入出力保存")
+          Text(recording == .off ? String(localized: "オフ") : String(localized: "オン")).fontWeight(.semibold)
+          if recording == .liveSources {
+            Rectangle().fill(.primary.opacity(0.25)).frame(width: 1, height: 10).accessibilityHidden(true)
+            Text("上流オフ")
+          }
+        }
+        .font(.caption)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4))
+        .accessibilityElement(children: .combine)
       }
       ForEach(Array(content.lines.enumerated()), id: \.offset) { _, l in
         Text(l).font(.caption).fixedSize(horizontal: false, vertical: true)

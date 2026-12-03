@@ -142,7 +142,10 @@ final class ProjectSession {
   var versionNoteRequests: [String: UUID] = [:]
 
   // Runs
-  var reuseWorkflowOutputs = false
+  var reuseWorkflowOutputs: Bool {
+    get { project["reuseWorkflowOutputs"]?.bool == true }
+    set { edit { $0.setProjectField("reuseWorkflowOutputs", .bool(newValue)) } }
+  }
   var stopRunId: String?
   var stopError: String?
   var runStatus: Tsugumi_RPC_RunStatusT? {
@@ -166,6 +169,7 @@ final class ProjectSession {
   var lastFinished: Date?
   var remoteHistoryRevision = 0
   private(set) var recordingRevision = 0
+  private(set) var runValuesRevision = 0
   var batchHistoryRevision = 0
   var runBatches: [CardKey: Tsugumi_RPC_RunBatchT] = [:]
   /// Invocations of the current (or last) run, for the timeline.
@@ -220,10 +224,24 @@ final class ProjectSession {
     case .viewopened, .viewrecipientchanged, .viewclosed, .displayupdated, .viewpicturerecorded:
       applyViewNotification(e.payload)
     case .runcategorydeleteresult:
-      if let deleted = e.payload.value as? Tsugumi_RPC_RunCategoryDeleteResultT, deleted.category == .views {
-        cardViews.removePictures { $0 == deleted.runId }
+      if let deleted = e.payload.value as? Tsugumi_RPC_RunCategoryDeleteResultT {
+        if deleted.category == .views { cardViews.removePictures { $0 == deleted.runId } }
+        if deleted.category == .values, deleted.runId == currentRunId {
+          runValuesRevision += 1
+          for k in cardStates.keys {
+            cardStates[k]?.recordedInputs.removeAll()
+            cardStates[k]?.recordedOutputs.removeAll()
+          }
+        }
       }
       recordingRevision += 1
+    case .runhistorydeleted:
+      if let deletion = e.payload.value as? Tsugumi_RPC_RunHistoryDeletedT {
+        let removed = Set(deletion.runIds.compactMap { $0 })
+        if let run = currentRunId, removed.contains(run) { runStatus = nil }
+        cardViews.removePictures { $0.map(removed.contains) == true }
+        recordingRevision += 1
+      }
     case .logavailable:
       if let log = e.payload.value as? Tsugumi_RPC_LogAvailableT {
         for listener in logListeners.values { listener(log) }

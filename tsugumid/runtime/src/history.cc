@@ -624,6 +624,13 @@ auto invocation_rows(sql::Db& db, const std::string& where,
 
 constexpr int kTruncationColumn = 14;
 
+// invocations.record: how far the invocation's record got.
+enum class Record : int {
+  started = 0,       // its final record has not committed
+  finished = 1,      // finished, without recorded values
+  with_values = 2,   // finished, with its input and output values
+};
+
 auto inv_row(sql::Db& db, RunCards& cards, const sql::Stmt& st,
              const std::string& run_id,
              std::vector<InputSourceData>* sources = nullptr)
@@ -647,6 +654,16 @@ auto inv_row(sql::Db& db, RunCards& cards, const sql::Stmt& st,
   if (!st.is_null(9)) s.build_cached = st.i64(9) != 0;
   s.batch_activation = st.opt_u64(13);
   if (!st.is_null(10)) detail_into(cards, run, card, st.blob(10), s, sources);
+  if (st.i64(8) == static_cast<int>(Record::with_values)) {
+    auto ports = db.prepare(
+        "SELECT side, port FROM ivalues WHERE run=? AND card=? AND invocation=?");
+    ports.bind(1, run).bind(2, card).bind(3, s.invocation);
+    while (ports.step()) {
+      const bool output = ports.i64(0) != 0;
+      const auto port = static_cast<uint32_t>(ports.i64(1));
+      s.add_recorded_port(output, cards.port_name(run, card, output, port));
+    }
+  }
   return s;
 }
 
@@ -1061,13 +1078,6 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
 }
 
 namespace {
-
-// invocations.record: how far the invocation's record got.
-enum class Record : int {
-  started = 0,       // its final record has not committed
-  finished = 1,      // finished, without recorded values
-  with_values = 2,   // finished, with its input and output values
-};
 
 // A skipped Card or a preparation failure can have just a final record.
 auto put_invocation(sql::Db& db, const InvocationSummaryData& s,

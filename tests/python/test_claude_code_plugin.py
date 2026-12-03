@@ -479,6 +479,43 @@ def test_file_read_names_the_unknown_argument(plugin):
     assert failure["diagnostic"] == "Unknown field: id"
 
 
+def test_project_reuse_mode_is_shared_and_can_be_overridden_for_one_run(plugin):
+    mcp, root = plugin
+    project = root / "proj"
+    write_project(project, {"canvas": {"cards": [{"id": "start"}], "connections": []}})
+    write_card(project / "definitions/start", "trigger")
+
+    def call(tool, **arguments):
+        result, error = mcp.call(tool, arguments)
+        assert not error, result
+        return result
+
+    call("tsugumi_open", folder=str(project), browser=False)
+    def run(**options):
+        result = call("run", base_rev=revision, card="start", wait_seconds=10, **options)
+        status = json.loads(result)["value"]["run"]
+        assert status["state"] == "succeeded", status
+        return status.get("partial_run", False)
+
+    revision = json.loads(call("project_inspect"))["value"]["rev"]
+    assert not run()
+    saved = json.loads(call("edit", path="tsugumi.json", old_string='"recordIO": false',
+                            new_string='"recordIO": false, "reuseWorkflowOutputs": true'))["value"]
+    revision = saved["rev"]
+    assert json.loads((project / "tsugumi.json").read_text())["reuseWorkflowOutputs"]
+    assert run()
+    assert not run(reuse_recorded=False)
+    assert not run(propagate=False)
+    assert run()
+
+    saved = json.loads(call("edit", path="tsugumi.json", old_string='"reuseWorkflowOutputs": true',
+                            new_string='"reuseWorkflowOutputs": false'))["value"]
+    revision = saved["rev"]
+    assert not run()
+    assert run(reuse_recorded=True)
+    assert not run()
+
+
 def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     mcp, root = plugin
     mcp.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})

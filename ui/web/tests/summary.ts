@@ -35,7 +35,7 @@ const session = () => {
   assert.ok(await editor.apply())
   assert.equal(str(get(s.cardMeta(code), 'description')), 'logs the value')
   assert.equal(s.nodeData(code).summary, 'logs the value')
-  assert.deepEqual(s.cardDetails(code), ['logs the value'])
+  assert.equal(s.cardDetails(code).description, 'logs the value')
   const g = new CardGeometry(s.nodeData(code))
   assert.ok(g.face && !g.summary)
 }
@@ -48,7 +48,7 @@ const session = () => {
     s.updateMeta(k, (m) => m.set('description', 'what it does'))
     await s.save()
     assert.ok(!new CardGeometry(s.nodeData(k)).summary, kind)
-    assert.deepEqual(s.cardDetails(k), ['what it does'], kind)
+    assert.equal(s.cardDetails(k).description, 'what it does', kind)
   }
 }
 

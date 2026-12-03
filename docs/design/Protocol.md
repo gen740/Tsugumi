@@ -264,6 +264,7 @@ No fields.
 | `card` | `CardPath` | yes |  |
 | `propagate` | `bool` |  |  |
 | `inputs` | `[PackedRunInput]` |  | Starting values of a packed debug run. |
+| `reuse_recorded` | `bool` |  | Override recorded output reuse for this run. When omitted, a propagating run from a root trigger follows the project's reuseWorkflowOutputs setting. |
 
 ### RunCancel
 
@@ -555,6 +556,7 @@ Sent from `tsugumid` to connected clients.
 - `ViewClosed`
 - `ViewPictureRecorded`
 - `VersionRunRecorded`
+- `RunHistoryDeleted`
 
 Card views open through the Card ABI. Every UI subscription of the project
 presents a session from its first `view_open` after the subscription began.

@@ -236,6 +236,10 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   }
   auto sv = b.CreateVector(stages);
   auto ov = b.CreateVectorOfStrings(s.outputs_sent.begin(), s.outputs_sent.end());
+  const auto inputs = b.CreateVectorOfStrings(s.recorded_inputs.begin(),
+                                              s.recorded_inputs.end());
+  const auto outputs = b.CreateVectorOfStrings(s.recorded_outputs.begin(),
+                                               s.recorded_outputs.end());
   auto execution = s.execution_service.empty()
                        ? Off<flatbuffers::String>()
                        : b.CreateString(s.execution_service);
@@ -275,6 +279,8 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   if (s.build_cached) ib.add_build_cached(*s.build_cached);
   ib.add_stages(sv);
   ib.add_outputs_sent(ov);
+  ib.add_recorded_inputs(inputs);
+  ib.add_recorded_outputs(outputs);
   if (s.ready_at) ib.add_ready_at(*s.ready_at);
   if (!execution.IsNull()) ib.add_execution_service(execution);
   if (!job.IsNull()) ib.add_execution_job_id(job);

@@ -1,5 +1,6 @@
 // Run history and artifacts.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { cardArtifactArchive } from '../model/artifactArchive'
 import { artifactHTML, canPreviewArtifactHTML } from '../model/artifactHTML'
 import { useObserve } from '../model/observable'
 import { CardKey, key, path } from '../model/documentValues'
@@ -348,6 +349,38 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
   const [loaded, setLoaded] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [approved, setApproved] = useState<R.ArtifactInfoT>()
+  const archive = useRef<AbortController>()
+  const [archiving, setArchiving] = useState(false)
+  const [archiveMessage, setArchiveMessage] = useState('')
+  useEffect(() => {
+    setArchiving(false)
+    setArchiveMessage('')
+    return () => { archive.current?.abort(); archive.current = undefined }
+  }, [cardKey, session.rpc])
+
+  async function downloadAll() {
+    if (!session.rpc || archive.current) return
+    const controller = new AbortController()
+    archive.current = controller
+    setArchiving(true)
+    setArchiveMessage('')
+    try {
+      const { blob, skipped } = await cardArtifactArchive(session.rpc, path(cardKey), controller.signal)
+      if (blob) {
+        download(session.displayName(cardKey) + '-artifacts.zip', blob)
+        if (skipped) setArchiveMessage(L('ZIP を保存しました。破損した成果物 {0} 件を除外しました。', skipped))
+      } else {
+        setArchiveMessage(L('ダウンロードできる成果物はありません。'))
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) setArchiveMessage(rpcErrorText(cause))
+    } finally {
+      if (archive.current === controller) {
+        archive.current = undefined
+        setArchiving(false)
+      }
+    }
+  }
   const selected = artifacts.find((a) => s(a.artifactId) === artifactId)
 
   const openAnyway = selected !== undefined && selected === approved
@@ -451,10 +484,13 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
           options={runs.map((r) => ({ value: s(r.status!.runId), label: `${formatMillis(r.status!.acceptedAt)} · ${runState(r.status!.state).label}${runMark(r) ? ` · ${runMark(r)}` : ''}` }))} />
         <span className="spacer" />
         {mark && <span className="caption">{mark}</span>}
+        <Button icon="arrow.down.to.line" help={L('この Card のすべての実行')} disabled={archiving || !session.rpc}
+          onClick={() => void downloadAll()}>{archiving ? L('成果物をまとめています…') : L('すべてダウンロード…')}</Button>
         {selected && member && !needsChoice && (
           <Button onClick={() => void session.rpc!.readArtifact(s(selected.artifactId), member, undefined, openAnyway).then((d) => download(member.split('/').pop() ?? 'artifact', d)).catch((e) => readFailed(e, selected))}>{L('書き出す…')}</Button>
         )}
       </div>
+      {archiveMessage && <div role="status" className="caption pad6 selectable">{archiveMessage}</div>}
       <div className="flex1 min0">
         <HSplit sizes={[220, 280, null]} min={[180, 220, 260]}>
           {[

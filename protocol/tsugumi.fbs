@@ -604,8 +604,9 @@ table RunRequest {
   propagate:bool = null (id: 4);
   /// Starting values of a packed debug run.
   inputs:[PackedRunInput] (id: 5);
-  /// Explore the workflow using matching recorded Card outputs.
-  reuse_recorded:bool (id: 6);
+  /// Override recorded output reuse for this run. When omitted, a propagating
+  /// run from a root trigger follows the project's reuseWorkflowOutputs setting.
+  reuse_recorded:bool = null (id: 6);
 }
 
 table PackedRunInput {
@@ -1138,6 +1139,10 @@ table InvocationSummary {
   execution_last_activity:Tsugumi.Data.ExecutionActivity (id: 31);
   reused_run:string (id: 32);
   reused_invocation:uint64 (id: 33);
+  /// Ports with values in this invocation's history, independent of current settings.
+  /// Several list members recorded on one input name that port once.
+  recorded_inputs:[string] (id: 34);
+  recorded_outputs:[string] (id: 35);
 }
 
 table StageTime {
@@ -1430,6 +1435,9 @@ table LogAvailable {
 /// The completed run is now readable in its version graph.
 table VersionRunRecorded { run_id:string (required); }
 
+/// These runs and their records have been removed from history.
+table RunHistoryDeleted { run_ids:[string] (required); }
+
 union NotificationPayload {
   DocPatched = 1,
   RunEvent = 2,
@@ -1442,6 +1450,7 @@ union NotificationPayload {
   ViewClosed = 9,
   ViewPictureRecorded = 10,
   VersionRunRecorded = 11,
+  RunHistoryDeleted = 12,
 }
 
 // ---- Frame -------------------------------------------------------------------

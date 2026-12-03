@@ -189,7 +189,6 @@ void Service::run(RequestIn& req) {
     p.op_id = op_id;
     p.digest = digest;
     p.card = wire::card_arg(r->card());
-    p.reuse_recorded = r->reuse_recorded();
     p.propagate = r->propagate().value_or(true);
     auto doc = store_->current();
     if (*r->base_rev() != doc->rev) {
@@ -202,6 +201,13 @@ void Service::run(RequestIn& req) {
     // requires them and checks maxConcurrency (1..64); how many CPUs Nix may
     // use depends on this environment.
     const auto& project = doc->project();
+    if (const auto reuse = r->reuse_recorded()) {
+      p.reuse_recorded = *reuse;
+    } else if (!packed_builds() && project.reuseWorkflowOutputs().value_or(false) &&
+               p.propagate && p.card.size() == 1) {
+      const auto* start = doc->resolution->find(p.card);
+      p.reuse_recorded = start && start->kind == CardType::Trigger;
+    }
     p.max_concurrency = static_cast<uint32_t>(*project.maxConcurrency());
     const auto nix_setting = [&](uint64_t value, const char* name)
         -> std::optional<uint32_t> {

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
-import { projectFixture } from './documentFixture'
+import { cardFixture, projectFixture } from './documentFixture'
 import { addCodeCard, cardIds } from './cardIds'
 
 const page = globalThis as Record<string, unknown>
@@ -54,6 +54,42 @@ const long = card('a long name of a Card '.repeat(6))
 }
 
 {
+  const s = new ProjectSession('/p', 'k', 'p')
+  const canvas = { cards: [{ id: 'source' }, { id: 'sink' }], connections: [
+    { from: { card: 'source', port: 'out' }, to: { card: 'sink', port: 'wired' } },
+  ] }
+  s.project = parse(projectFixture({ recordIO: true, canvas }))
+  s.confirmedDefinitions.set('source', parse(cardFixture('code', { recordIO: 'off' })))
+  s.confirmedDefinitions.set('sink', parse(cardFixture('code')))
+  s.resolution.set('sink', { path: ['sink'], diagnostics: [],
+    inputs: [{ name: 'wired' }, { name: 'loose' }], outputs: [{ name: 'unused' }] })
+  const bubble = (id: string) => renderToStaticMarkup(<HoverBubble content={cardHoverContent(s.nodeData(id),
+    { description: 'description first', lines: ['comment last'] })} />)
+  assert.match(bubble('source'), /入出力保存.*?オフ/)
+  assert.match(bubble('sink'), /description first.*?入出力保存.*?オン.*?上流オフ.*?comment last/)
+  assert.equal(s.nodeData('source').recordingSurface, 'normal')
+  assert.equal(s.nodeData('sink').recordingSurface, 'unrecordedUpstream')
+  s.confirmedDefinitions.set('source', parse(cardFixture('code', { recordIO: 'on' })))
+  assert.equal(s.nodeData('sink').recordingSurface, 'recordedUpstream')
+  assert.doesNotMatch(bubble('sink'), /上流オフ/)
+  s.confirmedDefinitions.set('sink', parse(cardFixture('code', { reuseWorker: true })))
+  assert.equal(s.nodeData('sink').recordingSurface, 'residentWorker')
+  assert.doesNotMatch(bubble('sink'), /上流オフ/)
+
+  // Actual saved values are independent of both wiring and today's recording policy.
+  s.cardStates.set('sink', { state: D.CardState.succeeded, invocation: 1n, phase: D.Phase.execute, stages: [], cached: false,
+    sent: new Set(['unused']), sentInRun: new Set(['unused']), recordedInputs: new Set(['loose']), recordedOutputs: new Set() })
+  s.confirmedDefinitions.set('sink', parse(cardFixture('code', { recordIO: 'off' })))
+  const node = s.nodeData('sink')
+  assert.equal(node.recordingSurface, 'normal')
+  assert.deepEqual(node.inputs.map(p => [p.name, p.connected, p.recorded]), [['wired', true, false], ['loose', false, true]])
+  assert.equal(node.outputs[0].recorded, false)
+  const html = renderToStaticMarkup(<CardNodeView data={node} />)
+  assert.equal(html.match(/class="cv-port-dot"/g)?.length, 1)
+  assert.equal(html.match(/data-connected="true"/g)?.length, 1)
+}
+
+{
   // One status line per state.
   assert.equal(statusLine(card()).text, '未実行')
   assert.equal(statusLine(running).text, STAGE_INFO[Stage.execute].active)
@@ -90,17 +126,17 @@ const long = card('a long name of a Card '.repeat(6))
   s.updateMeta(k, (m) => m.set('description', 'what it does'))
   await s.save()
   const idle = hoverContent(s, [], { kind: 'card', k })
-  assert.deepEqual(idle.lines, ['what it does'])
+  assert.equal(idle.description, 'what it does')
   assert.equal(idle.openLog, undefined)
   assert.equal(idle.failure, undefined)
-  const hover = cardHoverContent(failed, ['what it does'], '0123456789', () => {})
-  assert.deepEqual(hover.lines, ['what it does'])
+  const hover = cardHoverContent(failed, { description: 'what it does', lines: [] }, '0123456789', () => {})
+  assert.equal(hover.description, 'what it does')
   assert.deepEqual(hover.stages?.map((i) => i.stage), [Stage.build, Stage.execute, Stage.validate])
   assert.equal(hover.failure, failed.failure)
   assert.ok(hover.openLog)
   assert.deepEqual(hover.problems, [])
   for (const state of [D.CardState.failed, D.CardState.blocked]) {
-    const html = renderToStaticMarkup(<HoverBubble content={cardHoverContent({ ...failed, state }, [])} />)
+    const html = renderToStaticMarkup(<HoverBubble content={cardHoverContent({ ...failed, state }, { description: undefined, lines: [] })} />)
     assert.match(html, /class="secondary cv-ellipsis" style="color:var\(--stage-failed\)"/)
     assert.match(html, /class="caption secondary" style="color:var\(--stage-failed\)"/)
     assert.match(html, /class="[^"]*cv-bubble-failure" style="color:var\(--stage-failed\)"/)
@@ -116,7 +152,7 @@ const long = card('a long name of a Card '.repeat(6))
   assert.equal(statusLine(waits).text, 'waiting (worker slot)')
   assert.deepEqual(new CardGeometry(waits).size, new CardGeometry(card()).size)
   assert.ok(renderToStaticMarkup(<CardNodeView data={waits} />).includes('cv-dot-waiting'))
-  const live = cardHoverContent(waits, [])
+  const live = cardHoverContent(waits, { description: undefined, lines: [] })
   assert.ok(live.stages?.some((i) => i.stage === Stage.execute && i.waiting))
   assert.ok(live.facts?.includes('waiting for a free slot on the worker') && live.facts.includes('CPU 00:00:01.00'))
   assert.ok(live.facts?.some((f) => f.endsWith(': ttl')))

@@ -39,13 +39,13 @@ extension ProjectSession {
   }
 
   /// What a Card says about itself on hover: a Draft's summary and content.
-  func cardDetails(_ k: CardKey) -> [String] {
-    var lines = cardDescription(k).map { [$0] } ?? []
+  func cardDetails(_ k: CardKey) -> (description: String?, lines: [String]) {
+    var lines: [String] = []
     if kind(k) == .draft, let c = cardMeta(k)?["content"]?.string, !c.isEmpty { lines.append(c) }
     lines += openComments(k).map {
       $0.author == "agent" ? String(localized: "コメント（Agent）: \($0.text)") : String(localized: "コメント: \($0.text)")
     }
-    return lines
+    return (cardDescription(k), lines)
   }
 
   /// Whether a wire is drawn dotted: either end is a Draft, with no code
@@ -107,9 +107,10 @@ extension ProjectSession {
     return .succeeded
   }
 
-  /// The inner Card and port an outer output of a Card in Card comes from.
-  func boundarySource(_ k: CardKey, output port: String) -> (CardKey, String)? {
-    guard let ep = boundary(k)?["outputs"]?[port], let c = ep["card"]?.string, let p = ep["port"]?.string else { return nil }
+  /// The inner Card and port exposed by a Card in Card.
+  func boundaryEndpoint(_ k: CardKey, port: String, output: Bool) -> (CardKey, String)? {
+    guard let ep = boundary(k)?[output ? "outputs" : "inputs"]?[port],
+          let c = ep["card"]?.string, let p = ep["port"]?.string else { return nil }
     return (key(path(k) + [c]), p)
   }
 
@@ -121,8 +122,74 @@ extension ProjectSession {
     return (key(parent + [from]), output)
   }
 
+  private func recordsIO(_ card: CardKey, definition: JSONValue? = nil) -> Bool {
+    let def = definition ?? cardDefinition(card)
+    guard ![.draft, .invalid, .subgraph].contains(definitionKind(def)) else { return false }
+    if let policy = def?["recordIO"]?.string, policy != "project" { return policy == "on" }
+    guard let prefix = projectPrefix(Array(path(card).dropLast())) else { return false }
+    return (prefix.isEmpty ? project : externals[prefix]?.project)?["recordIO"]?.bool == true
+  }
+
+  /// Follow a subgraph's output through its boundary to the producer.
+  private func recordsOutput(_ card: CardKey, _ port: String) -> Bool {
+    if kind(card) == .subgraph {
+      guard let (inner, output) = boundaryEndpoint(card, port: port, output: true) else { return false }
+      return recordsOutput(inner, output)
+    }
+    return recordsIO(card)
+  }
+
+  /// An input to a nested project can come from its parent's input boundary.
+  private func recordedBoundarySource(_ scope: [String], _ port: String) -> Bool {
+    if let (source, output) = boundaryInputSource(scope, port: port) { return recordsOutput(source, output) }
+    let parent = Array(scope.dropLast())
+    guard let container = scope.last, !parent.isEmpty,
+          let entry = boundary(key(parent))?["inputs"]?.object?.first(where: {
+            $0.1["card"]?.string == container && $0.1["port"]?.string == port
+          }) else { return false }
+    return recordedBoundarySource(parent, entry.0)
+  }
+
+  func canvasWiring(in scope: [String]) -> [CardKey: CardWiring] {
+    var result: [CardKey: CardWiring] = [:]
+    for wire in connections(in: scope) {
+      guard let source = wire["from"]?["card"]?.string, let dest = wire["to"]?["card"]?.string else { continue }
+      let from = key(scope + [source]), to = key(scope + [dest])
+      let output = wire["from"]?["port"]?.string ?? ""
+      result[from, default: CardWiring()].outputs.insert(output)
+      result[to, default: CardWiring()].inputs.insert(wire["to"]?["port"]?.string ?? "")
+      if !recordsOutput(from, output) { result[to]?.hasUnrecordedSource = true }
+    }
+    if !scope.isEmpty, let ports = boundary(key(scope)) {
+      for (name, ep) in ports["inputs"]?.object ?? [] {
+        guard let id = ep["card"]?.string, let port = ep["port"]?.string else { continue }
+        let card = key(scope + [id])
+        result[card, default: CardWiring()].inputs.insert(port)
+        if !recordedBoundarySource(scope, name) { result[card]?.hasUnrecordedSource = true }
+      }
+      for (_, ep) in ports["outputs"]?.object ?? [] {
+        guard let id = ep["card"]?.string, let port = ep["port"]?.string else { continue }
+        result[key(scope + [id]), default: CardWiring()].outputs.insert(port)
+      }
+    }
+    return result
+  }
+
+  /// A subgraph exposes the actual recorded value of its inner port.
+  func hasRecordedValue(_ card: CardKey, port: String, output: Bool) -> Bool {
+    if kind(card) == .subgraph {
+      guard let (inner, name) = boundaryEndpoint(card, port: port, output: output) else { return false }
+      return hasRecordedValue(inner, port: name, output: output)
+    }
+    if let batch = executionBatch(card), batch.executionList && batch.complete && !batch.failed && batch.invocationCount == 0 {
+      return false
+    }
+    let state = cardStates[card]
+    return (output ? state?.recordedOutputs : state?.recordedInputs)?.contains(port) == true
+  }
+
   func nodeData(_ k: CardKey, definition: JSONValue? = nil, notes: JSONValue? = nil,
-                outputs: [PortData]? = nil) -> CardNodeData {
+                outputs: [PortData]? = nil, wiring: CardWiring? = nil) -> CardNodeData {
     let kind = definition.map(definitionKind) ?? self.kind(k)
     let state = cardStates[k]
     let batch = executionBatch(k)
@@ -141,14 +208,23 @@ extension ProjectSession {
     let invalid = kind == .invalid && errors.isEmpty ? [String(localized: "Card の定義を読めません")] : []
     if summary?.isEmpty ?? true { summary = nil }
     let editing = kind == .draft && inlineDraft?.card == k
-    let prefix = projectPrefix(Array(path(k).dropLast())) ?? ""
-    let owner = prefix.isEmpty ? project : externals[prefix]?.project
-    let setting = def?["recordIO"]?.string
-    let recordsIO = setting == "on" || (setting != "off" && owner?["recordIO"]?.bool == true)
+    let wires = wiring ?? canvasWiring(in: Array(path(k).dropLast()))[k] ?? CardWiring()
+    func marks(_ ports: [PortData], output: Bool) -> [PortData] {
+      let connected = output ? wires.outputs : wires.inputs
+      return visualPorts(k, ports, output: output).map { port in
+        PortData(name: port.name, typeName: port.typeName, connected: connected.contains(port.name),
+                 recorded: hasRecordedValue(k, port: port.name, output: output))
+      }
+    }
+    let recording: CardRecording
+    if !recordsIO(k, definition: def) { recording = .off }
+    else if wires.hasUnrecordedSource { recording = .liveSources }
+    else if def?["reuseWorker"]?.bool == true { recording = .residentWorker }
+    else { recording = .savedSources }
     return CardNodeData(
       title: title, kind: kind,
       symbol: kind.displaySymbol(def?["symbol"]?.string),
-      summary: summary, inputs: visualPorts(k, ports.inputs, output: false), outputs: visualPorts(k, outputs ?? ports.outputs, output: true),
+      summary: summary, inputs: marks(ports.inputs, output: false), outputs: marks(outputs ?? ports.outputs, output: true),
       result: state == nil && kind != .draft && waitsOnDraft(k) ? String(localized: "Draft のため実行しない") : nil,
       activity: state?.transfer ?? state.flatMap(ExecutionActivityText.init)?.short ?? state?.executionState?.pendingLabel,
       state: kind == .subgraph ? compositeState(k) : canvasCardState(k), executionList: executionList, stage: empty ? nil : stageProgress(k),
@@ -162,7 +238,7 @@ extension ProjectSession {
       permissions: CardPermission.of(def),
       draftEditing: editing,
       portGrid: AppPreferences.shared.showGrid ? AppPreferences.shared.gridSize : nil,
-      recordsIO: recordsIO && ![.draft, .invalid, .subgraph].contains(kind),
+      recording: recording,
       openComments: CardComment.list(in: m).filter { !$0.resolved }.count,
       liveness: state.flatMap { $0.livenessText(now: coreNow()) },
       activityDetail: state?.reusedRun.map { String(localized: "Run \($0) の出力を再利用") } ?? state.flatMap(ExecutionActivityText.init)?.text,
@@ -185,7 +261,7 @@ extension ProjectSession {
     return orderedPorts(ports, saved: saved)
   }
 
-  func geometry(_ k: CardKey) -> CardGeometry { CardGeometry(nodeData(k)) }
+  func geometry(_ k: CardKey) -> CardGeometry { CardGeometry(nodeData(k, wiring: CardWiring())) }
 }
 
 func orderedPorts(_ ports: [PortData], saved: [String]) -> [PortData] {

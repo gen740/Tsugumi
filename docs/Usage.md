@@ -76,7 +76,7 @@ A project made before the run settings became required does not open: the page s
 | Place a Card | Right-click the Canvas and choose "Add Card" |
 | Connect | Drag from an output port or a Draft’s outgoing edge; drop on an input port or anywhere on a Draft |
 | See or fix what is inside a Card | `s`, or "Settings" in the context menu (source, ports, Nix definition, run history) |
-| Explore using recorded outputs | Turn on **Reuse Recorded I/O** beside the run clock, then start the workflow |
+| Explore using recorded outputs | Click the workflow icon beside the run clock to enter **Experiment Mode**, then start the workflow |
 | Run from this Card downstream | "Run from Here Downstream" in the context menu |
 | Leave implementation to the Agent | "Generate Cards", at the top right when there are Drafts |
 | Go inside a child Workflow | Double-click |
@@ -102,9 +102,9 @@ Select several Cards and choose **Group Selection** to keep them together on the
 
 ## Run from a Card
 
-Enable **Record input and output values** on the Cards whose outputs you want to reuse. Their archive symbol appears on the Canvas. Run the Workflow, change a Card, then turn on **Reuse Recorded I/O** beside the run clock and start the workflow again. The switch starts off for each project session. The trigger’s context menu also offers **Run Reusing Recorded Inputs and Outputs** for a single run. The scheduler checks each step as its inputs arrive. An unchanged downstream step can reuse its result even if its producer ran again and delivered the same input. Sources made available through upstream Nix exports are part of the downstream definition.
+Enable **Record input and output values** on the Cards whose outputs you want to reuse. On the Canvas, a cool gray face shows that the Card and its input sources record values. A warm gray face shows that the Card records values and has an input source with recording off, or uses a resident worker. A connected port is filled, and a dot inside a port means the displayed invocation has a recorded value there. Run the Workflow, change a Card, then click the workflow icon beside the run clock to enter **Experiment Mode**, then start the workflow again. The icon changes to a flask. Click the flask to return to normal mode. The project saves this mode in `tsugumi.json` as `reuseWorkflowOutputs`. An Agent can edit it before a run, and open clients follow the change. The trigger’s context menu also offers **Run Reusing Recorded Inputs and Outputs** for a single run. The scheduler checks each step as its inputs arrive. An unchanged downstream step can reuse its result even if its producer ran again and delivered the same input. Sources made available through upstream Nix exports are part of the downstream definition.
 
-To confirm the result, switch off **Reuse Recorded I/O** and run the workflow again. [Version History](Versions.md#the-version-tree) counts exploratory runs separately.
+To confirm the result, click the flask to return to normal mode and run the workflow again. [Version History](Versions.md#the-version-tree) counts exploratory runs separately.
 
 You can keep editing while a run is in progress. The run keeps the revision it started with, and the run control shows **Running rev N (edits apply to the next run)** once a later revision is saved. Files of a Card the run has yet to evaluate stay as they are until it ends: a save that changes them is refused with that reason.
 

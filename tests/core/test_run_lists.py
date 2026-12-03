@@ -462,6 +462,8 @@ def test_collect_keeps_input_order_when_members_finish_in_reverse(core_factory, 
                         lambda row: row.batchIndex == index + 1 and row.state == CardState.succeeded)
     assert wait_run(client, run_id).state == RunState.succeeded
     assert collected(client, tmp_path / "decode", run_id) == [{"value": 0}, {"value": 1}, {"value": 2}]
+    collect, = invocation_page(client, run_id, "collect").records
+    assert collect.recordedInputs == [b"in"]
 
 
 @pytest.mark.parametrize("limit,slots", [(64, 8), (2, 2)])
