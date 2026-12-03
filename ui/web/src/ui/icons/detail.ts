@@ -84,6 +84,7 @@ export const ICONS: Record<string, string> = {
   'doc.badge.gearshape': 'M8.5 14.2h-5V1.8h6l3 3v3.7M9.5 1.8v3h3' + dot(12, 11.5, 1.5) + 'M12 8.6v.6M12 13.8v.6M9.7 11.5h.6M13.7 11.5h.6',
   'lock.doc': 'M3.5 1.8h6l3 3v9.4h-9zM9.5 1.8v3h3M6 9h4v3H6zM6.8 9V8a1.2 1.2 0 0 1 2.4 0v1',
   'folder.fill': 'M1.8 3.5h4.4l1.4 1.6h6.6v7.9H1.8zM1.8 6.6h12.4',
+  workflow: 'M1 6h4v4H1zM11 2h4v4h-4zM11 10h4v4h-4zM5 8h3M11 4H8v8h3',
   flask: 'M6 1.8h4M6.7 1.8v4.4L2.6 12.6c-.6 1 .1 1.8 1.2 1.8h8.4c1.1 0 1.8-.8 1.2-1.8L9.3 6.2V1.8M4.5 9.8h7',
   'plus.circle': CIRCLE + 'M8 5v6M5 8h6',
   'questionmark.square.dashed': 'M2.5 4.5v-2h2M6.5 2.5h3M11.5 2.5h2v2M13.5 6.5v3M13.5 11.5v2h-2M9.5 13.5h-3M4.5 13.5h-2v-2M2.5 9.5v-3M6.4 6.4a1.6 1.6 0 1 1 2.2 1.5c-.4.2-.6.5-.6.9M8 10.8v.1',

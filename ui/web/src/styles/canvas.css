@@ -12,6 +12,8 @@
 .cv-crumb { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .cv-crumb .link { font-size: 12px; max-width: 140px; }
 .cv-run { gap: 8px; padding: 4px 8px !important; }
+.cv-run-mode { width: 24px; height: 24px; padding: 0; color: var(--secondary); border-radius: 50%; }
+.cv-run-mode[aria-pressed="true"] { color: inherit; }
 .cv-run-button { min-width: 72px; justify-content: center; }
 .cv-run-state { display: inline-flex; align-items: center; gap: 4px; width: 172px; overflow: hidden; white-space: nowrap; }
 .cv-stop-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--red); white-space: normal; overflow-wrap: anywhere; }

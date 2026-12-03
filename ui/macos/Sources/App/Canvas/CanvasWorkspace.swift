@@ -263,7 +263,6 @@ struct CanvasRunControl: View {
   @State private var activeSince = Date.distantPast
 
   var body: some View {
-    @Bindable var session = session
     let state = session.runStatus?.state ?? .idle
     let label = session.stopRequested ? String(localized: "停止を要求中")
       : (shownActive && !session.runActive ? Tsugumi_Data_RunState.running.label : state.label)
@@ -278,11 +277,37 @@ struct CanvasRunControl: View {
       .accessibilityElement(children: .combine)
       .accessibilityLabel(label)
       .accessibilityValue(elapsed)
-      Divider().frame(height: 14)
-      Toggle("入出力を再利用", isOn: $session.reuseWorkflowOutputs)
-        .toggleStyle(.switch).controlSize(.mini).tint(.teal).fixedSize()
-        .disabled(session.runActive)
-        .help("開始 Card から実行するとき、定義と入力が一致する Card の保存済み出力を使います。")
+      Button { session.reuseWorkflowOutputs.toggle() } label: {
+        Group {
+          if session.reuseWorkflowOutputs {
+            Image(systemName: "flask.fill")
+          } else {
+            Path { path in
+              for box in [CGRect(x: 1, y: 6, width: 4, height: 4),
+                          CGRect(x: 11, y: 2, width: 4, height: 4),
+                          CGRect(x: 11, y: 10, width: 4, height: 4)] {
+                path.addRoundedRect(in: box, cornerSize: CGSize(width: 1, height: 1))
+              }
+              path.move(to: CGPoint(x: 5, y: 8))
+              path.addLine(to: CGPoint(x: 8, y: 8))
+              path.move(to: CGPoint(x: 11, y: 4))
+              path.addLines([CGPoint(x: 8, y: 4), CGPoint(x: 8, y: 12), CGPoint(x: 11, y: 12)])
+            }
+            .stroke(lineWidth: 1.3)
+          }
+        }
+        .frame(width: 16, height: 16)
+        .foregroundStyle(session.reuseWorkflowOutputs ? .primary : .secondary)
+        .frame(width: 24, height: 24)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(session.runActive)
+      .accessibilityLabel("実験モード")
+      .accessibilityAddTraits(session.reuseWorkflowOutputs ? .isSelected : [])
+      .help(session.reuseWorkflowOutputs
+        ? Text("実験モード：定義と入力が一致する Card の保存済み出力を使います。")
+        : Text("通常モード：ワークフロー全体を実行します。"))
       // Saved while it runs: the run keeps the revision it started with.
       if session.runActive, let s = session.runStatus, let rev = s.rev, let executed = s.executionRev, executed != session.executionRev {
         Text("実行中の版: rev \(rev)（編集は次の実行に反映）").font(.caption).foregroundStyle(.secondary).fixedSize()

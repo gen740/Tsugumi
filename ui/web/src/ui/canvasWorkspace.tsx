@@ -19,7 +19,7 @@ import { GraphCanvas } from './canvas'
 import { RunGear } from './cardNode'
 import { newCardItems, TemplatePicker, type TemplatePlacement } from './cardTemplates'
 import { GuideNest } from './guide'
-import { Button, Divider, MenuButton, Popover, Toggle } from './controls'
+import { Button, Divider, MenuButton, Popover } from './controls'
 import { Icon } from './icons'
 import { IssueList } from './workbench'
 import { L } from '../i18n'
@@ -178,10 +178,12 @@ export function CanvasRunControl({ workspace, session, tab }: { workspace: Works
             <span className="caption secondary nowrap">{L('実行中の版: rev {0}（編集は次の実行に反映）', String(rs.rev))}</span>}
         </span>
       )}
-      <Divider vertical />
-      <Toggle small label={L('入出力を再利用')} checked={session.reuseWorkflowOutputs} disabled={session.runActive}
-        help={L('開始 Card から実行するとき、定義と入力が一致する Card の保存済み出力を使います。')}
-        onChange={(on) => { session.reuseWorkflowOutputs = on; session.changed() }} />
+      <button type="button" className="btn btn-borderless btn-icon cv-run-mode" disabled={session.runActive}
+        aria-label={L('実験モード')} aria-pressed={session.reuseWorkflowOutputs}
+        title={session.reuseWorkflowOutputs ? L('実験モード：定義と入力が一致する Card の保存済み出力を使います。') : L('通常モード：ワークフロー全体を実行します。')}
+        onClick={() => { session.reuseWorkflowOutputs = !session.reuseWorkflowOutputs; session.changed() }}>
+        <Icon name={session.reuseWorkflowOutputs ? 'flask.fill' : 'workflow'} size={16} />
+      </button>
       <span ref={issues}>
         <Button kind="borderless" small icon={problems > 0 ? 'exclamationmark.triangle.fill' : 'checkmark.seal'}
           style={{ color: problems > 0 ? 'var(--orange)' : 'var(--secondary)' }}
