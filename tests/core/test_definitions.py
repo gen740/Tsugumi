@@ -78,7 +78,7 @@ def test_description_edit_preserves_every_past_record_and_saved_input(tmp_path, 
     put(root / "definitions" / "out" / "_card.json", json.dumps(card_document(dict(SINK, recordIO="on"))))
     put(root / "definitions" / "src" / "notes.txt", "kept")
     c = core_factory(project_root=root).connect()
-    run_id, st = run_and_wait(c, "src")
+    run_id, st = run_and_wait(c, "start")
     assert st.state == RunState.succeeded
     snap = c.call("ProjectInspectRequest")
     before = recorded_invocations(c, run_id, "src")
@@ -92,7 +92,7 @@ def test_description_edit_preserves_every_past_record_and_saved_input(tmp_path, 
     assert bytes(c.call("ProjectFileReadRequest", path="definitions/src/notes.txt").bytes) == b"kept"
     assert c.call("RunRecordRequest", runId=run_id, card=path("src")).record
     assert c.call("RunInvocationsRequest", runId=run_id, card=path("src")).records
-    run2, st2 = run_and_wait(c, "src", reuse_recorded=True)
+    run2, st2 = run_and_wait(c, "start", reuse_recorded=True)
     assert st2.state == RunState.succeeded
     assert recorded_input_json(c, tmp_path / "decode", run2, "out")["text"] == "hi"
 

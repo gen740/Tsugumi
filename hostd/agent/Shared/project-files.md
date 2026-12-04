@@ -31,8 +31,8 @@ A new tsugumi.json carries name, nixPath ([] or declared sources),
 trackedPaths ([]), agentExclude (the host's defaults), recordLogs (true), recordIO (false), logLimitBytes
 (134217728), outputLimitBytes (68719476736), outputLimitEntries (1000), runWorkerLimit (4096), maxConcurrency (4), nixJobs (0), nixCores (0) and canvas (cards and connections).
 All of these are required.
-Set reuseWorkflowOutputs in the root tsugumi.json to change the project's workflow mode before running.
-true reuses matching recorded outputs on workflow starts; false (the default) runs normally.
+The UI uses reuseWorkflowOutputs in the root tsugumi.json as its default Run mode:
+true selects experiment and false (the default) selects workflow. The Agent chooses the mode on each run call.
 The optional pushOutputs defaults to true. trackedPaths adds files or folders to Tsugumi's project versions;
 read reads them and project_shell sees them read-only.
 
@@ -83,7 +83,7 @@ save result lists what it did to the comments. Inside a Card in Card, _comments.
 
 ## Runs
 
-run {"base_rev": ..., "card": "<trigger id>"} runs the workflow from its trigger Card. A run builds
-and runs every Card upstream of what it reaches. Edits saved while a run is active reach the next run; files of a Card
+Use run with base_rev and mode. Both modes start at the root trigger and follow its wires.
+Choose workflow to execute each reached step afresh or experiment to reuse matching recorded outputs. Edits saved while a run is active reach the next run; files of a Card
 the run still evaluates are refused (busy) until it ends. read run:<id>/<card>.build reads Nix evaluation and
 build output, run:<id>/<card>.log the Card process's stdout and stderr, run:<id>.log the run's own log.

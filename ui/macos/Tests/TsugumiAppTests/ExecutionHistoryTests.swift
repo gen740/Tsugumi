@@ -211,7 +211,7 @@ extension ChatResumeTests {
   #expect(session.runStatus?.partialRun == false)
 
   session.reuseWorkflowOutputs = true
-  RunActions.run(session, card: "start", propagate: true)
+  RunActions.runAll(session)
   try await waitForModel { session.currentRunId != after.runId && session.runStatus?.state == .succeeded }
   #expect(session.runStatus?.partialRun == true)
 

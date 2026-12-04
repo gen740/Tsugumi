@@ -686,12 +686,13 @@ def test_a_run_record_is_independent_of_the_connection(tmp_path, core_factory):
     independent = [f"more{i}" for i in range(7)]
     write_nix_project(root,
           defs={"trigger": {"type": "trigger"},
-                "source": {"type": "code", "params": {"text": "first", "value": True},
+                "source": {"type": "code", "inputs": [{"name": "go"}], "params": {"text": "first", "value": True},
                            "_outputs": MSG_FBS, "_nix": MSG_SOURCE_NIX},
                 "merge": {"type": "merge", "inputs": [{"name": "a"}, {"name": "b"}], "maxRuns": 4},
                 "sink": dict(SINK, maxRuns=4)},
           cards=[card("start", "trigger"), card("src", "source"), card("both", "merge"), card("sink", "sink")] + [card(name, "source") for name in independent],
-          conns=[conn("src", "msg", "both", "a"), conn("src", "msg", "both", "b"), conn("both", "out", "sink", "in")])
+          conns=[conn("start", "out", name, "go") for name in ["src", *independent]]
+                + [conn("src", "msg", "both", "a"), conn("src", "msg", "both", "b"), conn("both", "out", "sink", "in")])
     daemon = core_factory(project_root=root)
     c = daemon.connect()
     created = graph(c).commits[0]
@@ -789,7 +790,7 @@ def test_a_version_has_its_canvas_and_neutral_change_record(tmp_path, core_facto
     canvas = c.call("VersionCanvasRequest", commit=first)
     at = {text(k.id): None for k in canvas.cards}
     assert set(at) == {"start", "src", "out", "later"}
-    assert [(text(w.from_), text(w.to)) for w in canvas.wires] == [("src", "out")]
+    assert {(text(w.from_), text(w.to)) for w in canvas.wires} == {("start", "src"), ("src", "out")}
     # A later version: its diff is what it changed, and the older version
     # keeps its own Cards.
     set_text(c, "second")

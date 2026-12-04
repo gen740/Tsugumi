@@ -105,7 +105,7 @@ def test_nested_cards_keep_their_types_and_run_boundaries(core_factory, project)
     assert not resolved["child/inner"].nixReferences
     assert text(resolved["sink"].inputs[0].rootType) == "t.Number"
     for target, propagate, expected in [
-        ("start", True, {"start", "source", "child/inner", "sink"}),
+        ("start", True, {"start"}),
         ("sink", False, {"sink"}), ("child", False, {"child/inner"}),
         ("child", True, {"child/inner", "sink"}),
     ]:

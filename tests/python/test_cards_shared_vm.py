@@ -55,11 +55,14 @@ def reload(c):
             time.sleep(0.05)
 
 
-def load(env, defs, cards, conns, *, host_paths=()):
+def load(env, defs, cards, conns, *, starts=(), host_paths=()):
     """Replaces the project's documents and takes them in with Reload."""
     root = env.project
     shutil.rmtree(root / "definitions", ignore_errors=True)
-    write(root, defs, cards, conns, host_paths=host_paths)
+    for placed in cards:
+        if placed["id"] in starts:
+            placed["inputs"] = [*defs[placed["definition"]].get("inputs", []), {"name": "go"}]
+    write(root, defs, cards, [*conns, *(conn("start", "out", name, "go") for name in starts)], host_paths=host_paths)
     c = env.client()
     reload(c)
     return c
@@ -141,7 +144,7 @@ def test_backpressure_stall_ends_the_run(env):
              + [card("start", "trigger")],
              [conn("seed", "out", "loop", "init"), conn("loop", "out", "step", "x"),
               conn("step", "out", "loop", "again"), conn("step", "out", "wait", "value"),
-              conn("wait", "out", "gate", "x"), conn("gate", "out", "wait", "condition")])
+              conn("wait", "out", "gate", "x"), conn("gate", "out", "wait", "condition")], starts=["seed"])
     run_id, st = run_and_wait(c, "start")
     assert st.state == RunState.failed
     assert st.failure.kind == FailureKind.execution_limit
@@ -178,7 +181,7 @@ def run(input):
 def test_cancel_ends_every_descendant(env, sandbox):
     defs = {"trigger": {"type": "trigger"},
             "hang": python_card(HANG_MAIN, tools="[ pkgs.coreutils ]", sandbox={"filesystem": sandbox})}
-    c = load(env, defs, [card("start", "trigger"), card("hang", "hang")], [])
+    c = load(env, defs, [card("start", "trigger"), card("hang", "hang")], [], starts=["hang"])
     run_id = start_run(c, "start")
     try:
         wait_for_log(c, run_id, "hang", 1, lambda log: "descendants-ready" in text(log.text or b""))
@@ -230,7 +233,7 @@ def test_isolation(env):
     opened = python_card(txt_main(ISOLATION_BODY.replace("CHECKS", OPEN)), outputs=TXT, recordIO="on",
                          sandbox={"filesystem": False, "pid": False, "ipc": False, "identity": False})
     defs = {"trigger": {"type": "trigger"}, "probe": probe, "open": opened}
-    c = load(env, defs, [card("start", "trigger"), card("probe", "probe"), card("open", "open")], [])
+    c = load(env, defs, [card("start", "trigger"), card("probe", "probe"), card("open", "open")], [], starts=["probe", "open"])
     run_id, st = run_and_wait(c, "start")
     assert st.state == RunState.succeeded, {k: log(c, run_id, k, 2)[-600:] for k in ("probe", "open")}
     assert shown(c, run_id, "probe") == "" and shown(c, run_id, "open") == ""
@@ -301,14 +304,14 @@ def test_nix_connected_exports(env):
     a = python_card(ONE_MAIN, extra='exports = { greet = name: "hello ${name}"; }; ')
     b = python_card(GREETING_MAIN, inputs=["x"], values={"GREETING": 'inputs.a.greet "b"'})
     defs = {"trigger": {"type": "trigger"}, "a": a, "b": b}
-    c = load(env, defs, [card("start", "trigger"), card("a", "a"), card("b", "b")], [conn("a", "out", "b", "x")])
+    c = load(env, defs, [card("start", "trigger"), card("a", "a"), card("b", "b")], [conn("a", "out", "b", "x")], starts=["a"])
     run_id, st = run_and_wait(c, "start")
     assert st.state == RunState.succeeded, log(c, run_id, "b", 2)
 
 
 def test_stages_and_cache(env):
     defs = {"trigger": {"type": "trigger"}, "one": python_card(ONE_MAIN)}
-    c = load(env, defs, [card("start", "trigger"), card("one", "one")], [])
+    c = load(env, defs, [card("start", "trigger"), card("one", "one")], [], starts=["one"])
     c.open()
     def collect_phases():
         run_id = start_run(c, "start")
@@ -355,7 +358,7 @@ def run(input):
 
 def test_python_card_has_a_home_and_a_directory_while_it_loads(env):
     defs = {"trigger": {"type": "trigger"}, "show": python_card(LOAD_MAIN, outputs=TXT, recordIO="on")}
-    c = load(env, defs, [card("start", "trigger"), card("show", "show")], [])
+    c = load(env, defs, [card("start", "trigger"), card("show", "show")], [], starts=["show"])
     run_id, st = run_and_wait(c, "start")
     assert st.state == RunState.succeeded, log(c, run_id, "show", 2)
     seen = json.loads(shown(c, run_id))
@@ -384,7 +387,7 @@ def test_skipped_card_is_not_evaluated(env):
     defs = {"trigger": {"type": "trigger"}, "omit": omit, "broken": broken}
     c = load(env, defs,
              [card("start", "trigger"), card("omit", "omit"), card("never", "broken")],
-             [conn("omit", "out", "never", "in")])
+             [conn("omit", "out", "never", "in")], starts=["omit"])
     set_max_concurrency(c, 2)
     snap = c.call("ProjectInspectRequest")
     acc = c.call("RunRequest", baseRev=snap.rev, opId=new_id(), origin="t", card=path("start"))
@@ -403,12 +406,12 @@ def run(input):
 
 def test_worker_crash_then_edit_and_rerun(env):
     defs = {"trigger": {"type": "trigger"}, "crash": python_card(CRASH_MAIN)}
-    c = load(env, defs, [card("start", "trigger"), card("crash", "crash")], [])
+    c = load(env, defs, [card("start", "trigger"), card("crash", "crash")], [], starts=["crash"])
     run_id, st = run_and_wait(c, "start")
     rec = c.call("RunRecordRequest", runId=run_id, card=path("crash")).status
     assert st.state == RunState.failed and rec.state == CardState.failed
     assert rec.failure.kind == FailureKind.worker_failed
     # After the crash the environment keeps working: fix the source and run again.
-    c = load(env, {**defs, "crash": python_card(ONE_MAIN)}, [card("start", "trigger"), card("crash", "crash")], [])
+    c = load(env, {**defs, "crash": python_card(ONE_MAIN)}, [card("start", "trigger"), card("crash", "crash")], [], starts=["crash"])
     _, st2 = run_and_wait(c, "start")
     assert st2.state == RunState.succeeded, st2.failure and text(st2.failure.diagnostic)

@@ -53,11 +53,12 @@ def diagnostics(c, card):
 def test_a_reached_checkpoint_records_and_announces_the_expanded_text(core_factory, project, tmp_path):
     c = core_factory(mocked_builds=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    add_code(graph, tmp_path, "train", outputs=METRICS,
+    add_code(graph, tmp_path, "train", inputs=["go"], outputs=METRICS,
              values=[("out", metrics("resnet", 3, 0.25))])
     graph.card("done", checkpoint("${input.name} done",
                                   "loss ${input.metrics.loss} at ${input.epoch}; ${input.missing}|"))
     add_code(graph, tmp_path, "after", inputs=["in"])
+    graph.connect("start", "out", "train", "go")
     graph.connect("train", "out", "done", "in").connect("done", "out", "after", "in").save(c)
     c.ensure_subscription()
 
@@ -89,8 +90,9 @@ def test_a_reached_checkpoint_records_and_announces_the_expanded_text(core_facto
 def test_whole_input_and_title_fallback(core_factory, project, tmp_path):
     c = core_factory(mocked_builds=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    add_code(graph, tmp_path, "train", outputs=METRICS, values=[("out", metrics("a", 1, 0.5))])
+    add_code(graph, tmp_path, "train", inputs=["go"], outputs=METRICS, values=[("out", metrics("a", 1, 0.5))])
     graph.card("mark", checkpoint(body="got ${input} ${not.a.field} ${input.}", sound=""))
+    graph.connect("start", "out", "train", "go")
     graph.connect("train", "out", "mark", "in").save(c)
 
     run, status = run_and_wait(c, "start")
@@ -104,8 +106,9 @@ def test_whole_input_and_title_fallback(core_factory, project, tmp_path):
 def test_a_checkpoint_after_a_failure_sends_and_records_nothing(core_factory, project, tmp_path):
     c = core_factory(mocked_builds=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    add_code(graph, tmp_path, "broken", outputs=METRICS, values=[("unknown", b"bad")])
+    add_code(graph, tmp_path, "broken", inputs=["go"], outputs=METRICS, values=[("unknown", b"bad")])
     graph.card("done", checkpoint("never"))
+    graph.connect("start", "out", "broken", "go")
     graph.connect("broken", "out", "done", "in").save(c)
     c.ensure_subscription()
 

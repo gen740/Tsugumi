@@ -11,7 +11,7 @@ export interface SlashCommand {
 export function slashCommands(): SlashCommand[] {
   return [
     { name: 'compact', usage: L('/compact [焦点]'), description: L('会話を要約して短くする。焦点を書くと、要約で重く扱う点になる') },
-    { name: 'run', usage: L('/run [Card]'), description: L('実行ボタンと同じく全体を実行する。Card を書くとその Card から実行する') },
+    { name: 'run', usage: L('/run [workflow|experiment]'), description: L('開始 Card から実行する。experiment は保存済みの入出力を再利用する') },
     { name: 'model', usage: L('/model [名前]'), description: L('モデルの一覧を出す。名前を書くとこの会話のモデルに切り替える') },
   ]
 }

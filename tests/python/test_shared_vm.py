@@ -14,7 +14,7 @@ import pytest
 from conftest import SharedVM, VMEnv, write_project
 from harness.control import read_host_ready
 from harness.host import HostConnection
-from projects import card
+from projects import card, conn
 from projects import run_and_wait, start_run, wait_for_log, wait_run, write_nix_project as write
 from harness.real_cards import ONE_MAIN, log, python_card
 from tsugumi_client import RpcFailure, new_id, path, text
@@ -39,7 +39,7 @@ def run(input):
 
 
 def project(root, main, name):
-    write(root, {"trigger": {"type": "trigger"}, "step": python_card(main)}, [card("start", "trigger"), card("step", "step")], [])
+    write(root, {"trigger": {"type": "trigger"}, "step": python_card(main)}, [card("start", "trigger"), card("step", "step", inputs=[{"name": "go"}])], [conn("start", "out", "step", "go")])
     return VMEnv(root).start()
 
 
@@ -153,7 +153,7 @@ def test_build_cpu_time_counts_the_shared_daemon(tmp_path):
            "    end=$((SECONDS + 4))\n    while [ \"$SECONDS\" -lt \"$end\" ]; do :; done\n    touch \"$out\"\n  '';")
     write(root, {"trigger": {"type": "trigger"},
                  "step": python_card(main, let=let, values={"PROBE": "\"${probe}\""}, buildTimeoutSeconds=300)},
-          [card("start", "trigger"), card("step", "step")], [])
+          [card("start", "trigger"), card("step", "step", inputs=[{"name": "go"}])], [conn("start", "out", "step", "go")])
     env = VMEnv(root).start()
     try:
         c = env.client()
@@ -180,7 +180,7 @@ def test_build_roots_across_reopen_store_cleanup_and_copies(tmp_path):
     from projects import card as c_
     root = tmp_path / "P"
     write(root, {"trigger": {"type": "trigger"}, "one": python_card(ONE_MAIN)},
-         [c_("start", "trigger"), c_("one", "one")], [])
+         [c_("start", "trigger"), c_("one", "one", inputs=[{"name": "go"}])], [conn("start", "out", "one", "go")])
     p = VMEnv(root).start()
     copy = None
     try:

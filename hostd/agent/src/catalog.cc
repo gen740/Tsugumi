@@ -754,17 +754,18 @@ Catalog::Catalog() {
         auto properties = json::Object(json::Get(schema, "properties"));
         properties["wait_seconds"] = SharedToolSchema("wait_seconds");
         if (tool.spec.name == "run") {
-          properties["card"] =
-              R"({"type":"string","description":"Card path (outer/inner)."})";
-          // Tools::Run starts only from the revision the caller names.
-          schema["required"] = R"(["card","base_rev"])";
+          properties.erase("card");
+          properties.erase("propagate");
+          properties.erase("reuse_recorded");
+          properties["mode"] = R"({"type":"string","enum":["workflow","experiment"]})";
+          schema["required"] = R"(["mode","base_rev"])";
         }
         schema["properties"] = json::Encode(properties);
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "Start a run from a trigger or source Card. Set "
-                   "reuse_recorded to explore with matching recorded outputs."
+                 ? "Start at the root trigger. workflow runs every reached step fresh; "
+                   "experiment reuses matching recorded outputs."
                  : "Get status of run_id, active run, or latest run.") +
             std::string(" ") + settings.runWait()->description()->str();
       }
@@ -1011,19 +1012,13 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
             json::Encode(json::Members{
                 {"edits", json::Encode(std::vector{json::Encode(edit)})}})};
   }
-  if (call.name == "run") {
-    auto args = json::Object(call.arguments);
-    if (const auto card = json::Get(args, "card"); card.starts_with('"'))
-      args["card"] = CardPathObject(json::String(card));
-    return {call.id, call.name, json::Encode(args)};
-  }
   if (call.name != "tools") return call;
   const auto args = json::Object(call.arguments);
   const auto action = json::Text(args, "action");
   if (action.empty()) return call;
   const auto tool = FamilyTool(json::Text(args, "family"), action, role);
   auto arguments = json::Get(args, "arguments", "{}");
-  // A Card path written as "outer/inner", as run takes it, where the action
+  // A Card path written as "outer/inner" where the action
   // takes the CardPath object.
   if (const auto* found = Find(tool); found && arguments.starts_with('{')) {
     auto object = json::Object(arguments);

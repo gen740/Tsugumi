@@ -13,8 +13,8 @@ struct SlashCommand: Identifiable, Equatable {
     [
       SlashCommand(name: .compact, usage: String(localized: "/compact [焦点]"),
                    description: String(localized: "会話を要約して短くする。焦点を書くと、要約で重く扱う点になる")),
-      SlashCommand(name: .run, usage: String(localized: "/run [Card]"),
-                   description: String(localized: "実行ボタンと同じく全体を実行する。Card を書くとその Card から実行する")),
+      SlashCommand(name: .run, usage: String(localized: "/run [workflow|experiment]"),
+                   description: String(localized: "開始 Card から実行する。experiment は保存済みの入出力を再利用する")),
       SlashCommand(name: .model, usage: String(localized: "/model [名前]"),
                    description: String(localized: "モデルの一覧を出す。名前を書くとこの会話のモデルに切り替える")),
     ]

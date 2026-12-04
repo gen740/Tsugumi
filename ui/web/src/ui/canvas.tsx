@@ -22,7 +22,7 @@ import { formatDuration } from '../model/format'
 import { Workspace, WorkflowTab } from '../model/workspace'
 import { arr, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
 import {
-  DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openCard, openWorkflowWindow, runAll, runCard, showLog,
+  DEFINITION_DRAG, EXTERNAL_DEFINITION_DRAG, EXTERNAL_DRAG, openCard, openWorkflowWindow, runAll, showLog,
 } from './actions'
 import { BoundaryBarView, CardNodeView, drive, gridStyle, idleText, runText, StageDot, WireLayer } from './cardNode'
 import { BatchInvocations } from './batchInvocations'
@@ -55,18 +55,17 @@ const isTyping = (t: EventTarget | null) => !!(t as HTMLElement | null)?.closest
 /** A start Card's button: runs the workflow from it, and stops the run while
  *  one is on. The root start Card's is what ⌘R does, and the guide's "run". */
 function startButton(session: ProjectSession, k: CardKey, trigger: boolean) {
-  if (!trigger) return {}
-  const rootStart = !k.includes('/')
+  if (!trigger || k.includes('/')) return {}
   const run = L('ここから Workflow を実行')
   const stop = session.runActive
   return {
-    rootStart,
+    rootStart: true,
     start: {
       stop,
       enabled: stop ? session.canStopRun : session.connected,
-      help: stop ? tip(L('Workflow の実行を停止（チャットの回答停止とは別の操作です）'), 'stop') : rootStart ? tip(run, 'run') : run,
+      help: stop ? tip(L('Workflow の実行を停止（チャットの回答停止とは別の操作です）'), 'stop') : tip(run, 'run'),
     },
-    onRun: () => runCard(session, k, true),
+    onRun: () => runAll(session),
     onStop: () => void session.cancelRun(),
   }
 }
@@ -839,9 +838,7 @@ export function cardMenu(workspace: Workspace, session: ProjectSession, tab: Wor
         workspace.set('showChat', true)
       },
     },
-    'divider',
-    { label: L('ここから下流を実行'), disabled: cannotRun, action: () => runCard(session, k, true) },
-    session.kind(k) === 'trigger' && { label: L('記録済みの入出力を再利用して実行'), disabled: cannotRun, action: () => runAll(session, true) },
+    session.kind(k) === 'trigger' && !k.includes('/') && { label: L('記録済みの入出力を再利用して実行'), disabled: cannotRun, action: () => runAll(session, true) },
     'divider',
     { label: L('複製'), disabled: !editable, action: () => void session.duplicate(targets, tab.scope).then((s) => tab.setSelection(s)) },
     [...targets].some((t) => session.hasPortOrder(t)) && {

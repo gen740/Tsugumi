@@ -77,7 +77,6 @@ A project made before the run settings became required does not open: the page s
 | Connect | Drag from an output port or a Draft’s outgoing edge; drop on an input port or anywhere on a Draft |
 | See or fix what is inside a Card | `s`, or "Settings" in the context menu (source, ports, Nix definition, run history) |
 | Explore using recorded outputs | Click the workflow icon beside the run clock to enter **Experiment Mode**, then start the workflow |
-| Run from this Card downstream | "Run from Here Downstream" in the context menu |
 | Leave implementation to the Agent | "Generate Cards", at the top right when there are Drafts |
 | Go inside a child Workflow | Double-click |
 | Move and zoom | Drag to pan; pinch or `⌘` + scroll to zoom |
@@ -100,9 +99,11 @@ Use **Arrange** to place Cards and reduce wire crossings. Use **Untangle Wires**
 
 Select several Cards and choose **Group Selection** to keep them together on the Canvas. To reuse another Workflow, use the import button by **Add Card** in the sidebar. It copies the selected project into `externals` as a Card in Card. Its boundary maps the outer ports to steps inside, which you can open by double-clicking the Card.
 
-## Run from a Card
+## Workflow and experiment modes
 
-Enable **Record input and output values** on the Cards whose outputs you want to reuse. On the Canvas, a cool gray face shows that the Card and its input sources record values. A warm gray face shows that the Card records values and has an input source with recording off, or uses a resident worker. A connected port is filled, and a dot inside a port means the displayed invocation has a recorded value there. Run the Workflow, change a Card, then click the workflow icon beside the run clock to enter **Experiment Mode**, then start the workflow again. The icon changes to a flask. Click the flask to return to normal mode. The project saves this mode in `tsugumi.json` as `reuseWorkflowOutputs`. An Agent can edit it before a run, and open clients follow the change. The trigger’s context menu also offers **Run Reusing Recorded Inputs and Outputs** for a single run. The scheduler checks each step as its inputs arrive. An unchanged downstream step can reuse its result even if its producer ran again and delivered the same input. Sources made available through upstream Nix exports are part of the downstream definition.
+Both modes start at the root trigger. Connect each branch you want to run to that trigger. A disconnected branch stays idle.
+
+Enable **Record input and output values** on the Cards whose outputs you want to reuse. On the Canvas, a cool gray face shows that the Card and its input sources record values. A warm gray face shows that the Card records values and has an input source with recording off, or uses a resident worker. A connected port is filled, and a dot inside a port means the displayed invocation has a recorded value there. Run the Workflow, change a Card, then click the workflow icon beside the run clock to enter **Experiment Mode**, then start the workflow again. The icon changes to a flask. Click the flask to return to normal mode. The project saves this mode in `tsugumi.json` as `reuseWorkflowOutputs`. The Agent chooses `workflow` or `experiment` for each call to `run`. The trigger’s context menu also offers **Run Reusing Recorded Inputs and Outputs** for a single run. The scheduler checks each step as its inputs arrive. An unchanged downstream step can reuse its result even if its producer ran again and delivered the same input. Sources made available through upstream Nix exports are part of the downstream definition.
 
 To confirm the result, click the flask to return to normal mode and run the workflow again. [Version History](Versions.md#the-version-tree) counts exploratory runs separately.
 

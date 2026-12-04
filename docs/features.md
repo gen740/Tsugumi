@@ -12,7 +12,7 @@ Tsugumi connects small, typed steps called Cards into a Workflow. Run the whole 
 
 ### Run and inspect
 
-- **Try one change.** Run the Workflow once, change a Card parameter, then choose **Run from Here Downstream**. Use **Run Only This Card (Last Inputs)** to try the step by itself with inputs saved from a previous run. [Run from a Card](Usage.md#run-from-a-card)
+- **Try one change.** Record the relevant Cards’ inputs and outputs, run the Workflow, then change a parameter and run again in Experiment Mode to reuse matching results. [Workflow and experiment modes](Usage.md#workflow-and-experiment-modes)
 - **See what happened.** Use the bottom timeline or open **Card settings → Run History**. Pick an invocation and open **Ports**, **Log** or **Info** to see its inputs and outputs, its logs, and the stage at which it failed or stopped. [Inspect an invocation](RunHistory.md#inspect-an-invocation)
 - **Go back to an earlier version.** Open **Version History**, pick a version in the tree and choose **Start from This Version**. [The version tree](Versions.md#the-version-tree)
 - **Follow evidence.** Open a link from the Agent's chat to inspect a cited run, log or artifact. [Evidence links](RunHistory.md#follow-evidence-from-chat)
