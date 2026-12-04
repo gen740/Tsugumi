@@ -370,10 +370,12 @@ TEST(AgentCatalog, EditAndRunTakeTheirShortForms) {
   EXPECT_EQ(edit.name, "project_edit");
   EXPECT_EQ(edit.arguments,
             R"({"edits":[{"file_path":"tsugumi.json","new_string":"b","old_string":"a"}]})");
-  const auto run = catalog.ResolveCall(
-      {"2", "run", R"({"card":"outer/inner","base_rev":"3"})"}, ModelRole::Main);
-  EXPECT_EQ(json::Get(json::Object(run.arguments), "card"),
-            R"({"segments":["outer","inner"]})");
+  const auto schema = json::Object(catalog.Find("run")->spec.input_schema);
+  const auto fields = json::Object(schema.at("properties"));
+  EXPECT_EQ(json::Get(json::Object(fields.at("mode")), "enum"), R"(["workflow","experiment"])");
+  EXPECT_TRUE(schema.at("required").contains(R"("mode")"));
+  for (const auto* field : {"card", "propagate", "inputs", "reuse_recorded"})
+    EXPECT_FALSE(fields.contains(field));
 }
 
 TEST(AgentCatalog, AttachedFoldersHaveNoProjectRPC) {

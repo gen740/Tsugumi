@@ -24,7 +24,7 @@ import { Markdown } from './markdown'
 import { findings } from '../model/evidence'
 import { EvidenceContext, evidenceLink } from './evidence'
 import { ChatChoices, GuideNest } from './guide'
-import { runAll, runCard } from './actions'
+import { runAll } from './actions'
 import { parseSlash, slashCandidates, SlashCommand } from '../model/slashCommands'
 import { guide } from '../model/guide'
 import { FolderPicker } from './sidebar'
@@ -392,12 +392,9 @@ function Composer({ session, chat, tab }: { session: ProjectSession; chat: ChatC
     if (name === 'compact') return chat.compact(argument)
     if (name === 'run') {
       if (!argument) return runAll(session)
-      const card = key(argument.split('/'))
-      if (!session.kind(card)) {
-        chat.status = L('Card {0} はありません', argument)
-        return chat.changed()
-      }
-      return runCard(session, card, true)
+      if (argument === 'workflow' || argument === 'experiment') return runAll(session, argument === 'experiment')
+      chat.status = L('/run [workflow|experiment]')
+      return chat.changed()
     }
     void loadConnections().then((list) => {
       const names = list.flatMap((c) => c.models.map((m) => ({ connection: c.id, model: m })))

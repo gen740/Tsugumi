@@ -283,7 +283,7 @@ function builtinSkillDescription(path: string): string | undefined {
     case 'builtin:demo': return L('ツグミが画面を飛び回って、デモや画面の使い方を案内します')
     case 'builtin:helpers': return L('依頼されたときの手分けの進め方')
     case 'builtin:review': return L('選択した Card と前提を読む')
-    case 'builtin:rerun-compare': return L('選択した Card を再実行して出力の内容を比較する')
+    case 'builtin:rerun-compare': return L('ワークフローを再実行して選択した Card の出力を比較する')
     default: return undefined
   }
 }

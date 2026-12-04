@@ -53,10 +53,8 @@ struct CardMenu: View {
       for k in targets.sorted() { AppModel.shared.chat(for: session).addReference(.card(k)) }
       workspace.showChat = true
     }
-    Divider()
-    Button("ここから下流を実行") { RunActions.run(session, card: cardKey, propagate: true) }
-      .disabled(!session.connected || session.runActive || kind == .invalid)
-    if kind == .trigger {
+    if kind == .trigger && !cardKey.contains("/") {
+      Divider()
       Button("記録済みの入出力を再利用して実行") { RunActions.runAll(session, reuseRecorded: true) }
         .disabled(!session.connected || session.runActive)
     }

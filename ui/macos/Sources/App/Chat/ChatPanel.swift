@@ -683,13 +683,12 @@ struct ChatPanel: View {
     case .compact:
       chat.compact(focus: argument)
     case .run:
-      if argument.isEmpty { return RunActions.runAll(session) }
-      let card = key(argument.split(separator: "/").map(String.init))
-      guard session.cardDefinitionDraft(card) != nil else {
-        session.notice = .error(String(localized: "Card \(argument) はありません"))
-        return
+      switch argument {
+      case "": RunActions.runAll(session)
+      case "workflow": RunActions.runAll(session, reuseRecorded: false)
+      case "experiment": RunActions.runAll(session, reuseRecorded: true)
+      default: session.notice = .info(String(localized: "/run [workflow|experiment]"))
       }
-      RunActions.run(session, card: card, propagate: true)
     case .model:
       let models = connections.flatMap { c in c.models.map { (c.id, $0) } }
       if argument.isEmpty {

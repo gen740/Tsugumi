@@ -2143,7 +2143,7 @@ TEST_F(AgentProjectFixture,
   Write(directory.path / "project/definitions/allowed/README.md",
         "---\ntitle: allowed\ndescription: VISIBLE_CARD_SENTINEL\n---\n");
   Write(directory.path / "project/definitions/secret/_card.json",
-        R"({"type":"draft","symbol":"pencil.and.outline"})");
+        R"({"type":"trigger","symbol":"play.circle"})");
   Write(directory.path / "project/definitions/writer/_card.json",
         R"({"type":"draft","symbol":"pencil.and.outline"})");
   Write(directory.path / "project/definitions/secret/README.md",
@@ -2171,7 +2171,7 @@ TEST_F(AgentProjectFixture,
        R"({"path":"externals/outer/definitions/other/_card.json"})"},
       {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"RemoveDefinition","value":{"id":"secret"}}]})")},
       {"run",
-       R"({"base_rev":0,"card":{"segments":["secret"]},"propagate":false})"},
+       R"({"base_rev":0,"mode":"workflow"})"},
       {"read", R"({"path":"run:not-a-run/secret"})"},
       {"read", R"({"path":"run:not-a-run/secret.log"})"},
       {"tools", Family("project", "save", R"({"base_rev":0,"changes":[{"value_type":"SetProject","value":{"json":"{}"}}]})")},

@@ -463,7 +463,7 @@ final class ChatController {
     switch path {
     case "builtin:helpers": return String(localized: "依頼されたときの手分けの進め方")
     case "builtin:review": return String(localized: "選択した Card と前提を読む")
-    case "builtin:rerun-compare": return String(localized: "選択した Card を再実行して出力の内容を比較する")
+    case "builtin:rerun-compare": return String(localized: "ワークフローを再実行して選択した Card の出力を比較する")
     default: return nil
     }
   }

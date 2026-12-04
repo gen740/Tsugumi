@@ -6,7 +6,7 @@ from harness.native_card import static_result_card
 from harness.scenario import Project
 from harness.values import reference_json
 from projects import run_and_wait, wait_run, wait_run_notification
-from tsugumi_client import make, new_id, path, text
+from tsugumi_client import RpcFailure, make, new_id, path, text
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
@@ -64,10 +64,11 @@ def test_single_output_fans_out_and_only_connected_inputs_are_passed(core_factor
     c = core_factory(mocked_builds=True).connect()
     payload = b"\xffopaque\0"
     graph = Project(project).card("start", {"type": "trigger"})
-    add_code(graph, tmp_path, "src", outputs=NUMBER, values=[("out", payload)])
+    add_code(graph, tmp_path, "src", inputs=["go"], outputs=NUMBER, values=[("out", payload)])
     add_code(graph, tmp_path, "left", inputs=["a", "unwired"])
     add_code(graph, tmp_path, "right", inputs=["b"])
     add_code(graph, tmp_path, "join", inputs=["a", "b"])
+    graph.connect("start", "out", "src", "go")
     graph.connect("src", "out", "left", "a").connect("src", "out", "right", "b")
     graph.connect("src", "out", "join", "a").connect("src", "out", "join", "b").save(c)
 
@@ -82,18 +83,21 @@ def test_single_output_fans_out_and_only_connected_inputs_are_passed(core_factor
     }
 
 
-@pytest.mark.parametrize("absent", ["optional", "empty-list", "failed"])
+@pytest.mark.parametrize("absent", ["optional", "empty-list", "failed", "disconnected"])
 def test_missing_output_skips_join_and_propagates(core_factory, project, tmp_path, absent):
     daemon = core_factory(mocked_builds=True)
     c = daemon.connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    add_code(graph, tmp_path, "arrives", outputs=NUMBER, values=[("out", b"arrived")])
-    add_code(graph, tmp_path, "absent", outputs=NUMBER, runs=[] if absent == "empty-list" else None,
+    add_code(graph, tmp_path, "arrives", inputs=["go"], outputs=NUMBER, values=[("out", b"arrived")])
+    add_code(graph, tmp_path, "absent", inputs=["go"], outputs=NUMBER, runs=[] if absent == "empty-list" else None,
              values=[("unknown", b"bad")] if absent == "failed" else [])
     add_code(graph, tmp_path, "join", inputs=["left", "right"], outputs=NUMBER)
     add_code(graph, tmp_path, "downstream", inputs=["in"])
     graph.card("merge", {"type": "merge", "inputs": [{"name": "in"}]})
     graph.card("collect", {"type": "collect", "recordIO": "on"})
+    graph.connect("start", "out", "arrives", "go")
+    if absent != "disconnected":
+        graph.connect("start", "out", "absent", "go")
     graph.connect("arrives", "out", "join", "left").connect("absent", "out", "join", "right")
     graph.connect("join", "out", "merge", "in").connect("merge", "out", "downstream", "in")
     graph.connect("merge", "out", "collect", "in").save(c)
@@ -121,11 +125,14 @@ def test_missing_output_skips_join_and_propagates(core_factory, project, tmp_pat
 def test_merge_forwards_heterogeneous_arrivals_unchanged(core_factory, project, tmp_path):
     c = core_factory(mocked_builds=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    add_code(graph, tmp_path, "first", outputs=NUMBER, values=[("out", b"opaque number")])
-    add_code(graph, tmp_path, "second", outputs=TEXT, values=[("out", b"opaque text")])
-    add_code(graph, tmp_path, "absent", outputs=NUMBER)
+    add_code(graph, tmp_path, "first", inputs=["go"], outputs=NUMBER, values=[("out", b"opaque number")])
+    add_code(graph, tmp_path, "second", inputs=["go"], outputs=TEXT, values=[("out", b"opaque text")])
+    add_code(graph, tmp_path, "absent", inputs=["go"], outputs=NUMBER)
     graph.card("merge", {"type": "merge", "recordIO": "on", "maxRuns": 3,
                          "inputs": [{"name": n} for n in ("a", "b", "c", "unwired")]})
+    graph.connect("start", "out", "first", "go")
+    graph.connect("start", "out", "second", "go")
+    graph.connect("start", "out", "absent", "go")
     graph.connect("first", "out", "merge", "a").connect("second", "out", "merge", "b")
     graph.connect("absent", "out", "merge", "c").save(c)
 
@@ -152,8 +159,9 @@ def test_collect_keeps_only_members_that_emit_the_port(core_factory, project, tm
         static_result_card(tmp_path / "empty"),
     ]
     graph.card("start", {"type": "trigger"})
-    add_code(graph, tmp_path, "batch", outputs=NUMBER, runs=packages)
+    add_code(graph, tmp_path, "batch", inputs=["go"], outputs=NUMBER, runs=packages)
     graph.card("collect", {"type": "collect", "recordIO": "on"})
+    graph.connect("start", "out", "batch", "go")
     graph.connect("batch", "out", "collect", "in").save(c)
 
     run, status = run_and_wait(c, "start")
@@ -181,14 +189,20 @@ def test_merge_still_enforces_max_runs(core_factory, project):
     assert [row.state for row in records(c, run, "merge")] == [CardState.succeeded, CardState.failed]
 
 
-def test_unwired_merge_skips_and_collect_emits_an_empty_value(core_factory, project, tmp_path):
+@pytest.mark.parametrize("reuse", [False, True])
+def test_disconnected_branch_never_runs_from_the_trigger(core_factory, project, reuse):
     c = core_factory().connect()
     graph = Project(project).card("start", {"type": "trigger"})
     graph.card("merge", {"type": "merge", "inputs": [{"name": "unused"}]})
     graph.card("collect", {"type": "collect", "recordIO": "on"})
     graph.connect("merge", "out", "collect", "in").save(c)
 
-    run, status = run_and_wait(c, "start")
+    plan = c.call("RunPlanRequest", card=path("start"))
+    assert [card.segments for card in plan.starts] == [[b"start"]]
+    assert [card.segments for card in plan.targets] == [[b"start"]]
+    run, status = run_and_wait(c, "start", reuse_recorded=reuse)
     assert status.state == RunState.succeeded, status.failure
-    assert [row.state for row in records(c, run, "merge")] == [CardState.skipped]
-    assert collected(c, tmp_path / "decoded", run, "collect") == []
+    for card in ("merge", "collect"):
+        with pytest.raises(RpcFailure) as failure:
+            records(c, run, card)
+        assert failure.value.kind == "not_found"

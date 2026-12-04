@@ -563,15 +563,13 @@ struct EnvironmentProblemView: View {
 /// Run entry points shared by the canvas control, menus and shortcuts.
 @MainActor
 enum RunActions {
-  // RunRequest always names a Card; finding the root trigger is a UI convenience,
-  // so each UI does it itself rather than hostd.
   /// The whole document runs from its root trigger, whichever scope is shown.
   static func runAll(_ s: ProjectSession, reuseRecorded: Bool? = nil) {
     let trigger = s.cards(in: []).first { c in
       c["id"]?.string.map { s.kind(key([$0])) } == .trigger
     }
     guard let id = trigger?["id"]?.string else {
-      s.notice = .info(String(localized: "全体を実行するには最上位の Workflow に開始 Card（trigger）を置いてください。Card を選んで個別に実行もできます。"))
+      s.notice = .info(String(localized: "全体を実行するには最上位の Workflow に開始 Card（trigger）を置いてください。"))
       return
     }
     Task {
@@ -580,12 +578,6 @@ enum RunActions {
     }
   }
 
-  static func run(_ s: ProjectSession, card: CardKey, propagate: Bool) {
-    Task {
-      if s.dirty { await s.save() }
-      do { try await s.run(card: path(card), propagate: propagate) } catch { s.notice = .error(error.localizedDescription) }
-    }
-  }
 }
 
 /// Human-readable run and Card states with an icon (never color alone).

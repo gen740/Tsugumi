@@ -52,8 +52,9 @@ def numeric_implementations(directory, values):
 
 def producer(graph, name, values):
     runs = numeric_implementations(graph.directory.parent / ("runs-" + name), values)
-    graph.card(name, {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
-               plan=mock_plan(runs, execution_list=True))
+    graph.card(name, {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "inputs": [{"name": "go"}]},
+               outputs=NUMBER, plan=mock_plan(runs, execution_list=True))
+    graph.connect("start", "out", name, "go")
 
 
 def consumer(graph, *, implementations=None):
@@ -191,8 +192,9 @@ def test_empty_batch_is_delivered_to_collect_without_starting_a_worker(core_fact
     diagnostic = "the evaluation selected no implementations"
     client = core_factory(mocked_builds=True, mocked_worker=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
-    graph.card("left", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX}, outputs=NUMBER,
-               plan=mock_plan([], execution_list=True, log=diagnostic))
+    graph.card("left", {"type": "code", "sandbox": SCRIPTED_WORKER_SANDBOX, "inputs": [{"name": "go"}]},
+               outputs=NUMBER, plan=mock_plan([], execution_list=True, log=diagnostic))
+    graph.connect("start", "out", "left", "go")
     producer(graph, "right", [1])
     consumer(graph)
     connect_collect(graph)

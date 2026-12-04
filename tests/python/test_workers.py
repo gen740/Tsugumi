@@ -70,7 +70,7 @@ def loop_project(env, *, reuse):
                       "step": python_card(FRESH_MAIN, inputs=["x"], outputs=out, maxRuns=10, reuseWorker=reuse)},
                 [card("start", "trigger"), card("seed", "seed"), card("loop", "loop"), card("fresh", "step")],
                 [conn("seed", "out", "loop", "init"), conn("loop", "out", "fresh", "x"),
-                 conn("fresh", "again", "loop", "again")])
+                 conn("fresh", "again", "loop", "again")], starts=["seed"])
 
 
 def calls_of(c, run_id):
@@ -127,7 +127,7 @@ let pkgs = import <nixpkgs> { }; in
                    "loop": {"type": "code", "_outputs": NUM, "_nix": loop_nix},
                    "slow": {"type": "code", "buildTimeoutSeconds": 3, "_outputs": NUM, "_nix": slow_nix},
                    "ok": python_card(ONE_MAIN)},
-             [card("start", "trigger"), card("loop", "loop"), card("slow", "slow"), card("ok", "ok")], [])
+             [card("start", "trigger"), card("loop", "loop"), card("slow", "slow"), card("ok", "ok")], [], starts=["loop", "slow", "ok"])
     run_id, st = run_and_wait(c, "start")
     rec = {k: c.call("RunRecordRequest", runId=run_id, card=path(k)).status for k in ("loop", "slow", "ok")}
     assert rec["loop"].state == CardState.failed
@@ -137,7 +137,7 @@ let pkgs = import <nixpkgs> { }; in
     assert rec["ok"].state == CardState.succeeded
     # tsugumid and its evaluator still work.
     c.call("ProjectInspectRequest")
-    run_id, st = run_and_wait(c, "ok")
+    run_id, st = run_and_wait(c, "start")
     assert c.call("RunRecordRequest", runId=run_id, card=path("ok")).status.state == CardState.succeeded
 
 

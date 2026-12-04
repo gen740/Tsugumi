@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 from harness.control import read_host_ready
+from projects import conn
 from harness.document import NATIVE_SYSTEM
 from harness.file_events import TIMEOUT, terminate_process, wait_for_file
 from conftest import BUILD, CLI, HOSTD, TSUGUMID, WEB_ROOT, write_project, write_card
@@ -256,12 +257,14 @@ def waiting_plugin(tmp_path):
                        "\nexec " + shlex.quote(str(mock)) + ' "$@"\n')
     wrapper.chmod(0o700)
     write_project(tmp_path / "proj", {"name": "wait", "nixPath": [],
-                                      "canvas": {"cards": [{"id": "work"}], "connections": []}})
+                                      "canvas": {"cards": [{"id": "start"}, {"id": "work"}],
+                                                 "connections": [conn("start", "out", "work", "go")]}})
+    write_card(tmp_path / "proj/definitions/start", "trigger")
     definition = tmp_path / "proj/definitions/work"
     definition.mkdir(parents=True)
     # The mock evaluates in this process: a Linux Card on a Mac would fail
     # for want of the VM before reaching the gate.
-    write_card(definition, systems=[NATIVE_SYSTEM])
+    write_card(definition, systems=[NATIVE_SYSTEM], inputs=[{"name": "go"}])
     for name, text in {"default.nix": "{}",
                        "_outputs.fbs": "table Outputs {} root_type Outputs;",
                        "mock-build.json": '{"gate":"web-wait","error":"fixture completion"}'}.items():
@@ -272,7 +275,7 @@ def waiting_plugin(tmp_path):
 def test_inspect_card_dependencies_without_running_it(waiting_plugin):
     mcp, root = waiting_plugin
     definition = root / "proj/definitions/work"
-    write_card(definition, systems=[NATIVE_SYSTEM])
+    write_card(definition, systems=[NATIVE_SYSTEM], inputs=[{"name": "go"}])
     plan = definition / "mock-build.json"
     plan.write_text(json.dumps({"product": {"runs": ["/mock/package"], "views": []}}))
     message, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
@@ -319,7 +322,7 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
     text, error = mcp.call("project_inspect", {})
     assert not error, text
     revision = json.loads(text)["value"]["rev"]
-    start = {"base_rev": str(revision), "card": {"segments": ["work"]}}
+    start = {"base_rev": str(revision), "mode": "workflow"}
     conversation = external_conversation(user)
 
     def events():
@@ -479,7 +482,7 @@ def test_file_read_names_the_unknown_argument(plugin):
     assert failure["diagnostic"] == "Unknown field: id"
 
 
-def test_project_reuse_mode_is_shared_and_can_be_overridden_for_one_run(plugin):
+def test_agent_selects_its_run_mode_independently_of_the_ui(plugin):
     mcp, root = plugin
     project = root / "proj"
     write_project(project, {"canvas": {"cards": [{"id": "start"}], "connections": []}})
@@ -491,29 +494,26 @@ def test_project_reuse_mode_is_shared_and_can_be_overridden_for_one_run(plugin):
         return result
 
     call("tsugumi_open", folder=str(project), browser=False)
-    def run(**options):
-        result = call("run", base_rev=revision, card="start", wait_seconds=10, **options)
+    def run(mode):
+        result = call("run", base_rev=revision, mode=mode, wait_seconds=10)
         status = json.loads(result)["value"]["run"]
         assert status["state"] == "succeeded", status
         return status.get("partial_run", False)
 
     revision = json.loads(call("project_inspect"))["value"]["rev"]
-    assert not run()
+    assert not run("workflow")
     saved = json.loads(call("edit", path="tsugumi.json", old_string='"recordIO": false',
                             new_string='"recordIO": false, "reuseWorkflowOutputs": true'))["value"]
     revision = saved["rev"]
     assert json.loads((project / "tsugumi.json").read_text())["reuseWorkflowOutputs"]
-    assert run()
-    assert not run(reuse_recorded=False)
-    assert not run(propagate=False)
-    assert run()
+    assert run("experiment")
+    assert not run("workflow")
 
     saved = json.loads(call("edit", path="tsugumi.json", old_string='"reuseWorkflowOutputs": true',
                             new_string='"reuseWorkflowOutputs": false'))["value"]
     revision = saved["rev"]
-    assert not run()
-    assert run(reuse_recorded=True)
-    assert not run()
+    assert not run("workflow")
+    assert run("experiment")
 
 
 def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):

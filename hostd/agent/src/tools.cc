@@ -517,6 +517,23 @@ auto UsesRecordedDefinitions(const std::string& name) -> bool {
          name.starts_with("artifact_") || name == "log_range";
 }
 
+// The root canvas owns the workflow entry point. Resolve it from the same
+// accepted document used to check the run revision and the helper's scope.
+auto WorkflowTrigger(const host::SaveBase& base) -> std::string {
+  const auto project = json::Object(base.files.at("tsugumi.json"));
+  const auto canvas = json::Object(json::Get(project, "canvas", "{}"));
+  for (const auto& raw : json::Array(json::Get(canvas, "cards", "[]"))) {
+    const auto id = json::Text(json::Object(raw), "id");
+    const auto def = base.files.find("definitions/" + id + "/_card.json");
+    if (def != base.files.end() &&
+        json::Text(json::Object(def->second), "type") == "trigger")
+      return json::Encode(json::Members{
+          {"segments", json::Encode(std::vector{json::Quote(id)})}});
+  }
+  throw Failure(FailureCode::invalid_request,
+                "Add a trigger to the root workflow before running it");
+}
+
 // The evaluator can read every source staged for the Card and its exports
 // producers. Walk the confirmed wiring before returning an expression's value.
 auto EvaluationCards(const json::Members& snapshot, const std::string& card)
@@ -588,6 +605,7 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
   const auto& inspected = confirmed ? base.tool_view : snapshot;
   const auto policy = ExclusionsFor(project, base);
   auto args = json::Object(arguments);
+  if (name == "run" && !args.contains("card")) args["card"] = WorkflowTrigger(base);
   if (name == "log_range") args.erase("live");
   const bool recorded = UsesRecordedDefinitions(name);
   policy.CheckRequest(name, args, recorded);
@@ -1390,6 +1408,20 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                         HelperReader(project, stop, revision));
   };
   std::optional<host::SaveBase> inspected;
+  if (call.name == "run") {
+    const auto mode = json::Text(args, "mode");
+    if (mode != "workflow" && mode != "experiment")
+      throw Failure(FailureCode::invalid_request, "Choose workflow or experiment mode");
+    for (const auto* field : {"card", "propagate", "reuse_recorded", "inputs"})
+      if (args.contains(field))
+        throw Failure(FailureCode::invalid_request, "run starts at the root trigger; unexpected field: " + std::string(field));
+    args.erase("mode");
+    args["reuse_recorded"] = mode == "experiment" ? "true" : "false";
+    if (boundary && boundary->scoped()) {
+      inspected = host::CaptureSaveBase(InspectProject(project, stop));
+      args["card"] = WorkflowTrigger(*inspected);
+    }
+  }
   const bool evaluates_card =
       call.name == "evaluate_nix" || call.name == "card_dependencies";
   if (boundary) {

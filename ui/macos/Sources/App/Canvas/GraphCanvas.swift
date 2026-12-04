@@ -987,12 +987,10 @@ struct GraphCanvas: View {
     let data = card.data, g = card.geometry
     let zoom = camera.zoom, selected = tab.selection.contains(k)
     let presence = session.presence(forCard: k)
-    // A start Card's button runs from it, and stops the run while one is on.
-    let start: CardNodeView.StartButton? = data.kind != .trigger ? nil
+    let rootStart = data.kind == .trigger && !k.contains("/")
+    let start: CardNodeView.StartButton? = !rootStart ? nil
       : session.runActive ? .stop(enabled: session.canStopRun)
       : .run(enabled: session.connected)
-    // The root start Card's button is what ⌘R presses, and what the guide calls "run".
-    let rootStart = start != nil && !k.contains("/")
     // A Draft being written is drawn every time: what is typed is read from the session as it changes.
     let key = data.draftEditing ? nil : CardSlot(
       session: ObjectIdentifier(session), tab: ObjectIdentifier(tab), card: k, data: data, camera: cam,
@@ -1007,7 +1005,7 @@ struct GraphCanvas: View {
                    onStageTap: { st in workspace.showLog(for: k, stage: st, invocation: session.cardStates[k]?.invocation, runId: session.currentRunId) },
                    onComments: { openWindow(id: "card", value: CardRef(path: session.identity.url.path, card: k, category: .notes)) },
                    start: start, rootStart: rootStart,
-                   onRun: { RunActions.run(session, card: k, propagate: true) },
+                   onRun: { RunActions.runAll(session) },
                    onStop: { Task { await session.cancelRun() } },
                    draftEdit: draftEdit(k))
         .modifier(CardWriting(presence: presence, card: k, title: data.title, zoom: zoom))

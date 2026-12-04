@@ -5,7 +5,7 @@
 namespace tsugumi::test {
 namespace {
 TEST_F(AgentProjectFixture,
-       MissingInputsNamesTheTriggersForRecordedOutputReuse) {
+       RunModesUseTheRootTriggerAndReuseOnlyInExperiment) {
   const auto root = directory.path / "project";
   Write(root / "definitions/load/_card.json",
         R"({"type":"trigger","symbol":"play.circle"})");
@@ -24,28 +24,16 @@ TEST_F(AgentProjectFixture,
   const auto conversation = Conversation("missing-inputs");
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
-  auto run = [&](const std::string& card, const std::string& id,
-                 bool reuse = false) {
-    const auto reply =
-        Tool(conversation, "run",
-             "{\"base_rev\":" + Quote(revision) + ",\"card\":{\"segments\":[" +
-                 Quote(card) +
-                 "]},\"propagate\":" + (card == "load" ? "true" : "false") +
-                 ",\"reuse_recorded\":" + (reuse ? "true" : "false") +
-                 ",\"wait_seconds\":10}",
-             id);
-    EXPECT_TRUE(reply.Code().empty());
+  auto run = [&](const std::string& mode, const std::string& id) {
+    const auto reply = Tool(conversation, "run",
+        "{\"base_rev\":" + Quote(revision) + ",\"mode\":" + Quote(mode) + ",\"wait_seconds\":10}", id);
+    EXPECT_TRUE(reply.Code().empty()) << reply.View();
     return JsonString(reply.View(), "/text");
   };
-  const auto refused = run("knn", "without-inputs");
-  EXPECT_EQ(JsonString(refused, "/value/run/state"), "failed") << refused;
-  EXPECT_EQ(JsonString(refused, "/value/run/failure/kind"), "input_missing")
-      << refused;
-  EXPECT_TRUE(refused.contains("load")) << refused;
-  EXPECT_TRUE(refused.contains("nested/inner_load")) << refused;
-  const auto whole = run("load", "trigger");
+  const auto whole = run("workflow", "trigger");
   EXPECT_EQ(JsonString(whole, "/value/run/state"), "succeeded") << whole;
-  const auto replay = run("load", "reuse", true);
+  EXPECT_FALSE(JsonBool(whole, "/value/run/partial_run"));
+  const auto replay = run("experiment", "reuse");
   ASSERT_EQ(JsonString(replay, "/value/run/state"), "succeeded") << replay;
   EXPECT_TRUE(JsonBool(replay, "/value/run/partial_run"));
   const auto recorded =
@@ -57,9 +45,10 @@ TEST_F(AgentProjectFixture,
   EXPECT_EQ(JsonString(record, "/value/record/summary/reused_run"),
             JsonString(whole, "/value/run/run_id"))
       << record;
-  const auto single = run("knn", "still-needs-inputs");
-  EXPECT_EQ(JsonString(single, "/value/run/failure/kind"), "input_missing")
-      << single;
+  EXPECT_EQ(Tool(conversation, "run",
+      "{\"base_rev\":" + Quote(revision) + R"(,"mode":"experiment","card":"knn"})").Code(), "invalid_request");
+  EXPECT_EQ(Tool(conversation, "run",
+      "{\"base_rev\":" + Quote(revision) + R"(,"mode":"other"})").Code(), "invalid_request");
 }
 
 class AgentRunWaitFixture : public AgentProjectFixture {
@@ -67,7 +56,7 @@ class AgentRunWaitFixture : public AgentProjectFixture {
   auto Prepare() -> std::string {
     const auto dir = directory.path / "project/definitions/work";
     Write(dir / "_card.json",
-          FixtureCodeCard("{\"systems\":[" + json::Quote(native_system()) +
+          FixtureCodeCard("{\"inputs\":[{\"name\":\"go\"}],\"systems\":[" + json::Quote(native_system()) +
                           "]}"));
     Write(dir / "README.md",
           "---\ntitle: work\ndescription: Wait fixture\n---\n\nRun completion");
@@ -75,7 +64,8 @@ class AgentRunWaitFixture : public AgentProjectFixture {
     Write(dir / "default.nix", "{}");
     Write(dir / "mock-build.json",
           R"({"gate":"run-wait","error":"fixture completion"})");
-    StartProject();
+    Write(directory.path / "project/definitions/start/_card.json", R"({"type":"trigger","symbol":"play.circle"})");
+    StartProject(false, R"({"canvas":{"cards":[{"id":"start"},{"id":"work"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"work","port":"go"}}]}})");
     const auto conversation = Conversation("run-wait");
     return conversation;
   }
@@ -87,7 +77,7 @@ class AgentRunWaitFixture : public AgentProjectFixture {
         JsonString(JsonString(snapshot, "/text"), "/value/rev");
     return Tool(conversation, "run",
                 "{\"base_rev\":" + Quote(revision) +
-                    ",\"card\":{\"segments\":[\"work\"]},\"wait_seconds\":" +
+                    ",\"mode\":\"workflow\",\"wait_seconds\":" +
                     std::to_string(wait) + "}",
                 operation);
   }
@@ -415,13 +405,13 @@ TEST_F(AgentRunWaitFixture, HelperCanStartAndWaitWithinItsRunScope) {
   model.Queue(AnthropicTool(
       "helper-run", "run",
       "{\"base_rev\":" + Quote(revision) +
-          ",\"card\":{\"segments\":[\"work\"]},\"wait_seconds\":300}"));
+          ",\"mode\":\"workflow\",\"wait_seconds\":300}"));
   model.Queue(AnthropicText("The run ended."));
   Configure(model);
   auto pending = std::async(std::launch::async, [&] {
     return Tool(
         conversation, "delegate",
-        R"({"tasks":[{"name":"runner","instruction":"Run work and wait for its result.","read_cards":["work"],"write_cards":[],"run_cards":["work"]}]})");
+        R"({"tasks":[{"name":"runner","instruction":"Run work and wait for its result.","read_cards":["start","work"],"write_cards":[],"run_cards":["start","work"]}]})");
   });
   Entered();
   Release();
@@ -446,7 +436,7 @@ class AgentRunWakeFixture : public AgentRunWaitFixture {
     model.Queue(AnthropicTool(
         "start-run", "run",
         "{\"base_rev\":" + Quote(revision) +
-            ",\"card\":{\"segments\":[\"work\"]},\"wait_seconds\":0}"));
+            ",\"mode\":\"workflow\",\"wait_seconds\":0}"));
     model.Queue(AnthropicText("Run started."), hold_reply);
   }
   auto RunEnded(const std::string& conversation) -> void {
@@ -633,7 +623,7 @@ TEST_F(AgentRunWaitFixture, HelperCannotWaitOnAnUnownedRun) {
   Configure(model);
   const auto delegated = Tool(
       conversation, "delegate",
-      R"({"tasks":[{"name":"scoped","instruction":"Wait for the given run.","read_cards":["work"],"write_cards":[],"run_cards":["work"]}]})");
+      R"({"tasks":[{"name":"scoped","instruction":"Wait for the given run.","read_cards":["start","work"],"write_cards":[],"run_cards":["start","work"]}]})");
   ASSERT_TRUE(delegated.Code().empty()) << delegated.View();
   ASSERT_EQ(model.Requests().size(), 2u);
   EXPECT_TRUE(JsonBool(model.Requests()[1], "/messages/2/content/0/is_error"));

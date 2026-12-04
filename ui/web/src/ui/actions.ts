@@ -19,7 +19,7 @@ export function runAll(s: ProjectSession, reuseRecorded?: boolean) {
   })
   const id = str(get(trigger, 'id'))
   if (!id) {
-    s.notice = L('全体を実行するには最上位の Workflow に開始 Card（trigger）を置いてください。Card を選んで個別に実行もできます。')
+    s.notice = L('全体を実行するには最上位の Workflow に開始 Card（trigger）を置いてください。')
     s.changed()
     return
   }
@@ -27,18 +27,6 @@ export function runAll(s: ProjectSession, reuseRecorded?: boolean) {
     if (s.dirty) await s.save()
     try {
       await s.run([id], true, reuseRecorded)
-    } catch (e) {
-      s.notice = rpcErrorText(e)
-      s.changed()
-    }
-  })()
-}
-
-export function runCard(s: ProjectSession, card: CardKey, propagate: boolean) {
-  void (async () => {
-    if (s.dirty) await s.save()
-    try {
-      await s.run(path(card), propagate)
     } catch (e) {
       s.notice = rpcErrorText(e)
       s.changed()

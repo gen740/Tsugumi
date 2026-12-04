@@ -81,7 +81,8 @@ def test_failed_workflow_reuses_only_matching_recorded_steps(core_factory, proje
     graph = Project(project).card("start", {"type": "trigger"})
     add_worker(graph, "producer", tmp_path / "producer", [
         {"op": "output", "port": "out", "type": "string", "value": "one"},
-    ])
+    ], inputs=[{"name": "go"}])
+    graph.connect("start", "out", "producer", "go")
     add_worker(graph, "consumer", tmp_path / "consumer", [
         {"op": "failure", "message": "unfinished step"},
     ], inputs=[{"name": "in"}])
@@ -128,9 +129,10 @@ def test_reuse_matches_arriving_artifacts_by_content_and_checks_retained_outputs
     def producer(contents):
         add_worker(graph, "source", tmp_path / "source", [
             {"op": "file", "port": "doc", "path": "in.txt", "text": contents},
-        ], outputs=FILE_OUTPUT, recordIO="off")
+        ], inputs=[{"name": "go"}], outputs=FILE_OUTPUT, recordIO="off")
 
     producer("original")
+    graph.connect("start", "out", "source", "go")
     add_worker(graph, "work", tmp_path / "work", [
         {"op": "file", "port": "doc", "path": "out.txt", "text": "result"},
     ], inputs=[{"name": "in"}], outputs=FILE_OUTPUT)
@@ -168,7 +170,8 @@ def test_changed_definition_executes_and_equal_outputs_still_match_downstream(co
     graph = Project(project).card("start", {"type": "trigger"})
     add_worker(graph, "source", tmp_path / "source", [
         {"op": "output", "port": "out", "type": "string", "value": "same"},
-    ])
+    ], inputs=[{"name": "go"}])
+    graph.connect("start", "out", "source", "go")
     add_worker(graph, "sink", tmp_path / "sink", [
         {"op": "echo", "input": "in", "port": "out"},
     ], inputs=[{"name": "in"}])

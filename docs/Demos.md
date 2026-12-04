@@ -106,15 +106,12 @@ seeds, spend them on skills, then buy Bloom after the third replant.
 `title/page` opens a Dawn window and sends its session with the game state.
 Each screen is a subgraph. The grow, skills, replant and ending pages take turns
 drawing to the same window.
-After playing, open `replant/apply` or `skills/validate` and choose **Run Only This
-Card (Last Inputs)** to try a rule with the saved state. Adjust the game's
-balance in the Cards' `params.nix` files.
+After playing, inspect the saved inputs of `replant/apply` or `skills/validate`. Adjust the game’s balance in the Cards’ `params.nix` files and start another run from the trigger.
 
 **Try**
 - Open the grow, skills and replant Workflows to follow how the state changes
   between screens. Each screen passes the state through its boundary ports.
-- Inspect the saved inputs of a purchase or replant rule and rerun it with a
-  different price or reward.
+- Inspect the saved inputs of a purchase or replant rule and try a different price or reward in the next run.
 
 ### Cas A · Chandra RGB (`casa`)
 

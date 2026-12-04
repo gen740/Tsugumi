@@ -202,7 +202,7 @@ def test_a_client_opening_later_gets_each_cards_latest_invocation(core_factory, 
     builtin_project(project)
     daemon = core_factory()
     client = daemon.connect()
-    run_id, status = run_and_wait(client, "src")
+    run_id, status = run_and_wait(client, "start")
     assert status.state == RunState.succeeded
 
     later = daemon.connect()

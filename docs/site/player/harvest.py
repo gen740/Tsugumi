@@ -164,8 +164,6 @@ def start_card(snapshot):
     triggers = [text(d.id) for d in snapshot.definitions if d.card.type == CardType.trigger]
     if len(triggers) == 1:
         return triggers[0]
-    if len(snapshot.definitions) == 1 and snapshot.definitions[0].card.type == CardType.code:
-        return text(snapshot.definitions[0].id)
     raise ValueError("the demo needs an unambiguous starting Card")
 
 

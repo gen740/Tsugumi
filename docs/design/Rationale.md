@@ -76,7 +76,7 @@ Analysis software can require complex environments. Tsugumi uses Nix to pin each
 
 While you build an analysis, you often want to fix just this Card's processing or change just the conditions of a plot. Running everything from upstream each time makes the back-and-forth slow.
 
-An exploratory run can use matching recorded outputs and execute the steps that changed. [Run from a Card](../Usage.md#run-from-a-card) explains the controls. Only a whole run settles a result.
+An exploratory run can use matching recorded outputs and execute the steps that changed. [Workflow and experiment modes](../Usage.md#workflow-and-experiment-modes) explains the controls. Only a whole run settles a result.
 
 ## Unpublished data
 

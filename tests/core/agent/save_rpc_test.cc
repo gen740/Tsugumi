@@ -120,19 +120,20 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
             R"({"canvas":{"cards":[{"id":"leaf"}],"connections":[]}})"));
   Write(root / "externals/private/definitions/leaf/_card.json",
         R"({"type":"trigger","symbol":"play.circle"})");
+  Write(root / "definitions/start/_card.json", R"({"type":"trigger","symbol":"play.circle"})");
   StartProject(
       false,
-      R"({"nixPath": [],"agentExclude":["externals/private/definitions/leaf/_card.json"],"canvas":{"cards":[{"id":"private"}],"connections":[]}})");
+      R"({"nixPath": [],"agentExclude":["definitions/start/_card.json","externals/private/definitions/leaf/_card.json"],"canvas":{"cards":[{"id":"start"},{"id":"private"}],"connections":[]}})");
   const auto conversation = Conversation("confirmed-exclusions");
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
   const auto request =
       "{\"base_rev\":" + Quote(revision) +
-      R"(,"card":{"segments":["private","leaf"]},"propagate":false})";
+      R"(,"mode":"workflow"})";
   const auto run = Tool(conversation, "run", request);
   EXPECT_EQ(run.Code(), "not_found");
 
-  // A human can run the same Card. The run's commit keeps the accepted
+  // A human can run the excluded nested Card. The run's commit keeps the accepted
   // physical path, even after the subgraph is renamed and reloaded and the
   // current path is public.
   namespace R = Tsugumi::RPC;
@@ -200,7 +201,7 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
   ASSERT_EQ(completion.wait_for(5s), std::future_status::ready);
   EXPECT_EQ(completion.get(), run_id);
   auto edited = json::Object(Read(root / "tsugumi.json"));
-  edited["canvas"] = R"({"cards":[{"id":"public"}],"connections":[]})";
+  edited["canvas"] = R"({"cards":[{"id":"start"},{"id":"public"}],"connections":[]})";
   std::filesystem::rename(root / "definitions/private",
                           root / "definitions/public");
   std::filesystem::rename(root / "externals/private",

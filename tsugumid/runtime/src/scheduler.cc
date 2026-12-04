@@ -2342,15 +2342,6 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
   } else if (!propagate) {
     targets.insert(t);
     starts.push_back(t);
-  } else if (target->kind == CardType::Trigger) {
-    // Whole run: every executable Card; Start Cards are the trigger and all
-    // sources without connected inputs.
-    for (size_t i = 0; i < res.nodes.size(); ++i) {
-      if (res.nodes[i].is_virtual || res.nodes[i].kind == CardType::Draft)
-        continue;
-      targets.insert(i);
-      if (edges.incoming[i].empty()) starts.push_back(i);
-    }
   } else {
     std::vector<size_t> stack = {t};
     while (!stack.empty()) {
@@ -2388,6 +2379,8 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
     out.seeds.push_back(res.nodes[s].path);
     out.starts.push_back(res.nodes[s].path);
   }
+  // Only partial starts can require inputs from outside their plan.
+  if (target->kind == CardType::Trigger) return out;
   // A Card further down that waits for all its inputs would never run without
   // the ports nothing in this run feeds; a port something in this run feeds
   // gets that value alone. Merge runs on what arrives.

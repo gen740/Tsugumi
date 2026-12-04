@@ -145,9 +145,9 @@ def builtin_project(root: Path, text: str = "hello", extra_cards=(), extra_conns
         "sink": SINK,
         "merge": {"type": "merge", "inputs": [{"name": "a"}, {"name": "b"}]},
     }
-    write(root, defs, [card("start", "trigger"), card("src", "source", params={"text": text}), card("out", "sink"),
+    write(root, defs, [card("start", "trigger"), card("src", "source", inputs=[{"name": "go"}], params={"text": text}), card("out", "sink"),
                        *extra_cards],
-          [conn("src", "msg", "out", "in"), *extra_conns], name="builtin",
+          [conn("start", "out", "src", "go"), conn("src", "msg", "out", "in"), *extra_conns], name="builtin",
           locked=test_lock_entries())
 
 

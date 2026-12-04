@@ -99,7 +99,7 @@
   },
   {
     "name": "run",
-    "description": "Start a run from a trigger or source Card. Set reuse_recorded to explore with matching recorded outputs. Returns state, active/finished Cards, and failed Card log tails.",
+    "description": "Start at the root trigger. workflow runs every reached step fresh; experiment reuses matching recorded outputs. Returns state, active/finished Cards, and failed Card log tails.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -107,15 +107,12 @@
           "pattern": "^-?[0-9]+$",
           "type": "string"
         },
-        "card": {
+        "mode": {
           "type": "string",
-          "description": "Card path (outer/inner)."
-        },
-        "propagate": {
-          "type": "boolean"
-        },
-        "reuse_recorded": {
-          "type": "boolean"
+          "enum": [
+            "workflow",
+            "experiment"
+          ]
         },
         "wait_seconds": {
           "type": "integer",
@@ -124,7 +121,7 @@
         }
       },
       "required": [
-        "card",
+        "mode",
         "base_rev"
       ],
       "type": "object"
