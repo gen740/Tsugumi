@@ -47,6 +47,7 @@ enum DiagnosticCode : ubyte {
   invalid_setting = 15,
   sandbox_effective_settings = 16,
   syntax_error = 17,
+  unreachable_card = 18,
 }
 
 table Diagnostic {

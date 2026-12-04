@@ -8,6 +8,8 @@ from harness.values import reference_json
 from projects import run_and_wait, wait_run, wait_run_notification
 from tsugumi_client import RpcFailure, make, new_id, path, text
 from Tsugumi.Data.CardState import CardState
+from Tsugumi.Data.DiagnosticCode import DiagnosticCode
+from Tsugumi.Data.Severity import Severity
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 
@@ -198,6 +200,9 @@ def test_disconnected_branch_never_runs_from_the_trigger(core_factory, project, 
     graph.connect("merge", "out", "collect", "in").save(c)
 
     plan = c.call("RunPlanRequest", card=path("start"))
+    warnings = [d for d in plan.diagnostics if d.code == DiagnosticCode.unreachable_card]
+    assert {tuple(d.card.segments) for d in warnings} == {(b"merge",), (b"collect",)}
+    assert all(d.severity == Severity.warning for d in warnings)
     assert [card.segments for card in plan.starts] == [[b"start"]]
     assert [card.segments for card in plan.targets] == [[b"start"]]
     run, status = run_and_wait(c, "start", reuse_recorded=reuse)

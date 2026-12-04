@@ -216,7 +216,7 @@ struct IssueList: View {
       }
     }
     for d in session.diagnostics {
-      out.append(Issue(error: d.error, title: d.message,
+      out.append(Issue(error: d.error, title: d.code == .unreachableCard ? String(localized: "Trigger からこの Card に到達する経路がありません。") : d.message,
                        detail: [d.card.map { session.displayPath($0) }, d.path, d.codeName].compactMap { $0 }.joined(separator: " · "),
                        card: d.card, isRunFailure: false))
     }

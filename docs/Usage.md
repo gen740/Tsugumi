@@ -101,7 +101,7 @@ Select several Cards and choose **Group Selection** to keep them together on the
 
 ## Workflow and experiment modes
 
-Both modes start at the root trigger. Connect each branch you want to run to that trigger. A disconnected branch stays idle.
+Both modes start at the root trigger. Connect each branch you want to run to that trigger. The Issues list and run journal warn about Cards unreachable from a root trigger. A conditional branch can stay idle in a particular run without a warning.
 
 Enable **Record input and output values** on the Cards whose outputs you want to reuse. On the Canvas, a cool gray face shows that the Card and its input sources record values. A warm gray face shows that the Card records values and has an input source with recording off, or uses a resident worker. A connected port is filled, and a dot inside a port means the displayed invocation has a recorded value there. Run the Workflow, change a Card, then click the workflow icon beside the run clock to enter **Experiment Mode**, then start the workflow again. The icon changes to a flask. Click the flask to return to normal mode. The project saves this mode in `tsugumi.json` as `reuseWorkflowOutputs`. The Agent chooses `workflow` or `experiment` for each call to `run`. The trigger’s context menu also offers **Run Reusing Recorded Inputs and Outputs** for a single run. The scheduler checks each step as its inputs arrive. An unchanged downstream step can reuse its result even if its producer ran again and delivered the same input. Sources made available through upstream Nix exports are part of the downstream definition.
 

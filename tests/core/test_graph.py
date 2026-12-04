@@ -31,6 +31,16 @@ def codes(node):
     return {enum_name(DiagnosticCode, diagnostic.code) for diagnostic in node.diagnostics}
 
 
+def test_unreachable_warning_excludes_every_connected_branch_output(core_factory, project):
+    _, resolved = inspect_graph(core_factory, project, {
+        "start": {"type": "trigger"},
+        "branch": code(["go"], outputs="table Item {} table Outputs { yes:Item; no:Item; } root_type Outputs;"),
+        "yes": code(["in"]), "no": code(["in"]), "alone": code(),
+    }, [conn("start", "out", "branch", "go"), conn("branch", "yes", "yes", "in"),
+        conn("branch", "no", "no", "in")])
+    assert {name for name, node in resolved.items() if "unreachable_card" in codes(node)} == {"alone"}
+
+
 @pytest.mark.parametrize("destination", ["right", "left"], ids=["distinct-input", "duplicate-wire"])
 def test_one_output_feeds_distinct_inputs_once(core_factory, project, destination):
     """One output can feed several ports; the same endpoints cannot be wired twice."""

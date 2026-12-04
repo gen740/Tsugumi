@@ -225,6 +225,7 @@ class Builder {
       res_->incoming[edge.to].emplace(edge.to_port, edge.from);
     resolve_types();
     check_checkpoints();
+    check_trigger_paths();
     resolve_boundary_types();
     resolve_nix_exports();
     for (auto& node : res_->nodes) {
@@ -665,6 +666,36 @@ class Builder {
       if (!from || !to) continue;
       to->type = from->type;
       to->merge_member_types = from->merge_member_types;
+    }
+  }
+
+  // Traverse all possible outputs, including every arm of a branch. Boundary
+  // connections have already been resolved to the executable Cards they feed.
+  void check_trigger_paths() {
+    std::vector<bool> reached(res_->nodes.size());
+    std::vector<size_t> queue;
+    for (size_t i = 0; i < res_->nodes.size(); ++i) {
+      const auto& node = res_->nodes[i];
+      if (node.kind == CardType::Trigger && node.path.size() == 1) {
+        reached[i] = true;
+        queue.push_back(i);
+      }
+    }
+    if (queue.empty()) return;
+    std::vector<std::vector<size_t>> next(reached.size());
+    for (const auto& edge : res_->edges) next[edge.from].push_back(edge.to);
+    for (size_t head = 0; head < queue.size(); ++head)
+      for (const auto to : next[queue[head]])
+        if (!reached[to]) {
+          reached[to] = true;
+          queue.push_back(to);
+        }
+    for (size_t i = 0; i < reached.size(); ++i) {
+      auto& node = res_->nodes[i];
+      if (!reached[i] && !node.is_virtual && node.kind != CardType::Draft)
+        node.diags.push_back(
+            diag(node.path, Code::unreachable_card,
+                 "No path from a workflow trigger reaches this Card.", false));
     }
   }
 
