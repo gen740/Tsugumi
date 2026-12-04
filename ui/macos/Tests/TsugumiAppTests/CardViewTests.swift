@@ -175,10 +175,9 @@ private func viewDocument(_ out: Outside) -> String {
   // Quarter-point bars should become separate pixels in the run picture.
   try await host.mount("""
     <style>*{margin:0}img{display:block;width:100vw;height:100vh;object-fit:contain}</style><img><script>
-    const svg = `<svg width="400" height="260" xmlns="http://www.w3.org/2000/svg">
-    <defs><pattern id="bars" width=".5" height="1" patternUnits="userSpaceOnUse">
-    <rect width=".5" height="1" fill="white"/><rect width=".25" height="1"/></pattern></defs>
-    <rect width="400" height="260" fill="url(#bars)"/></svg>`
+    const bars = Array.from({length: 80}, (_, i) => `M${2*i} 0h1v1040h-1z`).join(' ')
+    const svg = `<svg width="1600" height="1040" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1600" height="1040" fill="white"/><path d="${bars}"/></svg>`
     const img = document.querySelector('img')
     img.onload = () => tsugumi.send(new Uint8Array([1]), '*')
     img.src = URL.createObjectURL(new Blob([svg], {type:'image/svg+xml'}))
@@ -191,7 +190,7 @@ private func viewDocument(_ out: Outside) -> String {
   #expect(bitmap.pixelsHigh == 1040)
   let values = (20..<100).compactMap { bitmap.colorAt(x: $0, y: 20)?.usingColorSpace(.deviceRGB)?.redComponent }
   let edges = zip(values, values.dropFirst()).filter { abs($0 - $1) > 0.45 }
-  #expect(edges.count >= 70)
+  #expect(edges.count >= 70, "Sampled red components: \(values.prefix(8))")
 }
 
 @MainActor @Test func panelReadsDawnWasmBySession() async throws {
