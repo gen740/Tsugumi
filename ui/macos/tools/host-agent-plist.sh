@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Prints the launch agent of the app's host service (build-app.sh puts it in
-# Contents/Library/LaunchAgents/<label>.plist, the label being <bundle id>.hostd).
+# Contents/Library/LaunchAgents/<label>.plist, the label being <bundle id>.hostd.<CDHash>).
 #
-#   ui/macos/tools/host-agent-plist.sh <bundle id> <support folder> <app name>
+#   ui/macos/tools/host-agent-plist.sh <bundle id> <support folder> <app name> <host CDHash>
 #
 # The app registers it with SMAppService.agent(plistName:) and the app and its
 # tsugumi command start it with `launchctl kickstart` (HostAgent.swift,
@@ -15,16 +15,19 @@
 # --launch-agent). ExitTimeOut leaves the guest time to sync its disks when
 # launchd stops the job (logout, the update's unregistering).
 set -euo pipefail
-[ $# = 3 ] || { sed -n '5s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[ $# = 4 ] || { sed -n '5s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 bundle_id=$1 folder=$2 name=$3
+[[ $4 =~ ^[[:xdigit:]]{40}$ ]] || { echo "Expected a 20-byte host CDHash" >&2; exit 2; }
+digest=$(python3 -c 'import base64, sys; print(base64.b64encode(bytes.fromhex(sys.argv[1])).decode("ascii"))' "$4")
 escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 cat <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>$(escape "$bundle_id").hostd</string>
+  <key>Label</key><string>$(escape "$bundle_id").hostd.$4</string>
   <key>BundleProgram</key><string>Contents/MacOS/tsugumi-hostd</string>
+  <key>SpawnConstraint</key><dict><key>cdhash</key><data>$digest</data></dict>
   <key>ProgramArguments</key>
   <array>
     <string>tsugumi-hostd</string>

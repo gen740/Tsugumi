@@ -34,8 +34,6 @@ else
   name="Tsugumi Dev"
   support_folder=Tsugumi-dev
 fi
-# The launch agent that runs the app's hostd (tools/host-agent-plist.sh).
-host_agent="$bundle_id.hostd"
 dist="$repo/dist"
 # The version (VERSION, see RELEASING.md) and a build number that only grows.
 version="$(cat "$repo/VERSION")"
@@ -101,8 +99,6 @@ cp "$repo/build-host/cli/tsugumi" "$app/Contents/Helpers/tsugumi"
 # launchd, not the app, starts hostd: the app is one of its clients and must
 # not be the responsible process of hostd and the VM (VMStoreHealth.md).
 mkdir -p "$app/Contents/Library/LaunchAgents"
-"$repo/ui/macos/tools/host-agent-plist.sh" "$bundle_id" "$support_folder" "$name" \
-  > "$app/Contents/Library/LaunchAgents/$host_agent.plist"
 cp "$repo/build-host/generated/bfbs/"{agent,host}.bfbs "$app/Contents/Resources/"
 
 # Nothing may look for files where this machine built them (that only works here).
@@ -152,29 +148,6 @@ cp "$repo/ui/macos/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns
 # Checkpoint preset sounds: linear PCM WAV, which UNNotificationSound plays
 # from the bundle as it is (ui/shared/sounds/README.md).
 cp "$repo"/ui/shared/sounds/*.wav "$app/Contents/Resources/"
-cat > "$app/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>$name</string>
-  <key>CFBundleDisplayName</key><string>$name</string>
-  <key>CFBundleIdentifier</key><string>$bundle_id</string>
-  <key>TsugumiChannel</key><string>$channel</string>
-  <key>TsugumiHostAgent</key><string>$host_agent</string>
-  <key>CFBundleExecutable</key><string>Tsugumi</string>
-  <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$build</string>
-  <key>CFBundleDevelopmentRegion</key><string>ja</string>
-  <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
-  <key>LSMinimumSystemVersion</key><string>26.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>NSPrincipalClass</key><string>NSApplication</string>
-</dict>
-</plist>
-PLIST
 # Signing, with the virtualization entitlement the shared VM needs. Ad-hoc by
 # default (no Developer ID, no notarization). A dev build can take a certificate
 # of the machine's keychain in TSUGUMI_CODESIGN_IDENTITY (a name or a SHA-1,
@@ -198,6 +171,36 @@ for binary in "$app/Contents/MacOS/"* "$app/Contents/Helpers/tsugumi"; do
   /usr/bin/strip -S "$binary"
 done
 codesign --force --sign "$identity" "$app/Contents/MacOS/tsugumi-hostd" >/dev/null
+# Bind launchd to this copy of the signed helper, including in ad hoc releases.
+host_cdhash=$(codesign -d --verbose=4 "$app/Contents/MacOS/tsugumi-hostd" 2>&1 | sed -n 's/^CDHash=//p')
+# launchd can retain the old constraint for a previously registered label.
+host_agent="$bundle_id.hostd.$host_cdhash"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>$name</string>
+  <key>CFBundleDisplayName</key><string>$name</string>
+  <key>CFBundleIdentifier</key><string>$bundle_id</string>
+  <key>TsugumiChannel</key><string>$channel</string>
+  <key>TsugumiHostAgent</key><string>$host_agent</string>
+  <key>CFBundleExecutable</key><string>Tsugumi</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$build</string>
+  <key>CFBundleDevelopmentRegion</key><string>ja</string>
+  <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+
+"$repo/ui/macos/tools/host-agent-plist.sh" "$bundle_id" "$support_folder" "$name" "$host_cdhash" \
+  > "$app/Contents/Library/LaunchAgents/$host_agent.plist"
 codesign --force --sign "$identity" "$app/Contents/MacOS/tsugumi-agentd" >/dev/null
 codesign --force --sign "$identity" "$app/Contents/Helpers/tsugumi" >/dev/null
 codesign --force --sign "$identity" --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$app/Contents/MacOS/tsugumi-vmhost" >/dev/null

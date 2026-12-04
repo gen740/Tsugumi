@@ -248,6 +248,8 @@ enum MathImages {
           ctx.restoreGState()
           return true
         }
+        // Draw the glyphs into the destination context at its backing scale.
+        img.cacheMode = .never
         made = Typeset(image: img, descent: line.descent)
       }
     }

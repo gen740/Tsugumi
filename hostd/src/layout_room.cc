@@ -63,6 +63,15 @@ auto hits(const FlowRect& r, const FlowRect& o, double gap) -> bool {
          o.along < r.along + r.along_size + gap;
 }
 
+auto clear_box(const FlowRect& r, const std::vector<FlowRect>& obstacles,
+               const std::vector<Line>& lines) -> bool {
+  return std::ranges::none_of(
+             obstacles,
+             [&](const FlowRect& o) { return hits(r, o, kBoxGap - 1e-6); }) &&
+         std::ranges::none_of(
+             lines, [&](const Line& l) { return line_hits(l, r, kWireRoom); });
+}
+
 auto place_box(double across_size, double along_size, const FlowRect& near,
                const std::vector<FlowRect>& obstacles,
                const std::vector<Line>& lines, double grid) -> FlowRect {
@@ -94,14 +103,7 @@ auto place_box(double across_size, double along_size, const FlowRect& near,
   for (const double a : along) {
     for (const double c : across) {
       const FlowRect r{c, a, across_size, along_size};
-      if (std::any_of(
-              obstacles.begin(), obstacles.end(),
-              [&](const FlowRect& o) { return hits(r, o, kBoxGap - 1e-6); }))
-        continue;
-      if (std::any_of(lines.begin(), lines.end(), [&](const Line& l) {
-            return line_hits(l, r, kWireRoom);
-          }))
-        continue;
+      if (!clear_box(r, obstacles, lines)) continue;
       const double gap_across =
           std::max({0.0, near.across - (c + across_size),
                     c - (near.across + near.across_size)});

@@ -1030,7 +1030,13 @@ struct GraphCanvas: View {
       .accessibilityAction(named: Text("Card の設定を開く")) {
         openWindow(id: "card", value: CardRef(path: session.identity.url.path, card: k))
       }
-      .contextMenu { CardMenu(workspace: workspace, session: session, tab: tab, cardKey: k, onGroup: groupSelection) }
+      .contextMenu {
+        CardMenu(workspace: workspace, session: session, tab: tab, cardKey: k, onGroup: groupSelection)
+        Button("付箋を追加") {
+          let p = origin(k)
+          addNote(at: CGPoint(x: p.x + g.size.width + 20, y: p.y), card: k)
+        }
+      }
   }
 
   /// Writing this Card's Draft, when it is the one being written.
@@ -1089,7 +1095,9 @@ struct GraphCanvas: View {
     return StickyNoteView(note: n, selected: tab.selectedNotes.contains(id), onResize: { d in
       session.updateNote(id) { v in
         v["width"] = .real(max(120, r.width + d.width / camera.zoom).rounded())
-        v["height"] = .real(max(60, r.height + d.height / camera.zoom).rounded())
+        if abs(d.height / camera.zoom) >= 0.5 {
+          v["height"] = .real(max(60, r.height + d.height / camera.zoom).rounded())
+        }
       }
     })
     .place(at: screen(r.origin), size: r.size, zoom: camera.zoom)
@@ -1112,6 +1120,14 @@ struct GraphCanvas: View {
     .onTapGesture(count: 2) { editingNote = id }
     .contextMenu {
       Button("付箋を編集…") { editingNote = id }
+      Menu("関連する Card") {
+        Button("指定なし") { session.updateNote(id) { $0["card"] = nil } }
+        ForEach(cardKeys, id: \.self) { k in
+          Button(session.displayName(k)) {
+            session.updateNote(id) { $0["card"] = .string(session.layoutKey(k)) }
+          }
+        }
+      }
       Menu("色") {
         ForEach(NoteColor.all, id: \.id) { c in Button(c.label) { session.updateNote(id) { $0["color"] = .string(c.id) } } }
       }
@@ -1583,9 +1599,9 @@ struct GraphCanvas: View {
     }
   }
 
-  private func addNote(at w: CGPoint? = nil) {
+  private func addNote(at w: CGPoint? = nil, card: CardKey? = nil) {
     let center = w ?? world(CGPoint(x: size.width / 2 - 120, y: size.height / 2 - 60))
-    session.performCardEdit { editingNote = try await session.addNote(in: tab.scope, at: center) }
+    session.performCardEdit { editingNote = try await session.addNote(in: tab.scope, at: center, card: card) }
   }
 
   // MARK: - Camera

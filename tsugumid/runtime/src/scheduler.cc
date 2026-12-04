@@ -734,6 +734,10 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     } drop_secrets{secrets_};
     // Graph state is private to this thread until the worker pools start.
     prepare_graph();
+    for (const auto& diagnostic : plan_.diagnostics)
+      if (diagnostic.code == D::DiagnosticCode::unreachable_card)
+        journal("run", "warning", std::nullopt, std::nullopt,
+                path_key(*diagnostic.card) + ": " + diagnostic.message);
     set_state(RunState::preparing);
     // Every Card's secret values are read once, when the run starts, and
     // every invocation of the run uses them: a change in Settings reaches the
@@ -2380,7 +2384,15 @@ RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
     out.starts.push_back(res.nodes[s].path);
   }
   // Only partial starts can require inputs from outside their plan.
-  if (target->kind == CardType::Trigger) return out;
+  if (target->kind == CardType::Trigger) {
+    if (propagate && card.size() == 1)
+      for (size_t i = 0; i < res.nodes.size(); ++i)
+        if (!targets.contains(i))
+          for (const auto& diagnostic : res.nodes[i].diags)
+            if (diagnostic.code == D::DiagnosticCode::unreachable_card)
+              out.diagnostics.push_back(diagnostic);
+    return out;
+  }
   // A Card further down that waits for all its inputs would never run without
   // the ports nothing in this run feeds; a port something in this run feeds
   // gets that value alone. Merge runs on what arrives.

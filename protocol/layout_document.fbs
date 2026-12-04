@@ -58,6 +58,8 @@ table NotePlace {
   height:double = null;
   /// The text size of the note (default 13).
   fontSize:double = null;
+  /// The Card this note describes, in the same canvas.
+  card:string;
 }
 
 table GroupPort {

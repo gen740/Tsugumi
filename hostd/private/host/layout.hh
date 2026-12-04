@@ -55,6 +55,7 @@ struct Box {
   double y = 0;
   double width = 0;
   double height = 0;
+  std::string card{};
 };
 
 struct Point {
@@ -162,7 +163,7 @@ auto sorted_unique(std::vector<double> coordinates) -> std::vector<double>;
 // A layered drawing of the graph, the way a person lays one out by hand: wires
 // that can be straight are, what comes after a split in the graph stays in its
 // own column, gaps follow the real size of each Card, and notes go in free room
-// near what they belong to. Positions of the scene are not read.
+// near what they belong to. Free notes retain their position where possible.
 auto place(const Scene& scene) -> Proposal;
 
 // Fill only missing places. Scene cards with an id in missing have no saved

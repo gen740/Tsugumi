@@ -55,6 +55,7 @@ TEST_F(AgentProjectFixture, NotesAreAddedNearACardAndEditedAsTheLayoutView) {
   // text; edit matches that text.
   const auto view = JsonString(
       Tool(conversation, "read", R"({"path":"layout.bin"})").View(), "/text");
+  EXPECT_TRUE(view.contains("\"card\": \"a\"")) << view;
   EXPECT_TRUE(view.contains("\"text\": \"SEED_DIVERGES\"")) << view;
   const auto edited = Tool(
       conversation, "edit",

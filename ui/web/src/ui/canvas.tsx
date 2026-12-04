@@ -5,12 +5,13 @@ import { InlineParamEdit, RevisionEditNotice } from './revisionEdit'
 // with pan/zoom, selection, wiring and drag & drop.
 // Inside a Card in Card, the outer Card's inputs and outputs are drawn as
 // bars above and below the inner graph.
-import { CSSProperties, Fragment, ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { CSSProperties, Fragment, ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { app } from '../model/app'
 import { HelperBirds } from './helperBirds'
 import { WritingPanels } from './writingPanel'
-import { Boundary, canvasFor, midPoint, noteRect, pathToScreen, SceneDrag } from '../model/canvas'
+import { Boundary, canvasFor, midPoint, pathToScreen, SceneDrag } from '../model/canvas'
 import { CardNodeData, failedStage, markedStages, NEW_PORT, Pt, Rect, snapToGrid, Stage, STAGE_INFO, STAGE_STATUS_LABEL, StageItem } from '../model/canvasKit'
+import { measureNote, noteRect } from '../model/noteGeometry'
 import { useObserve } from '../model/observable'
 import { CANVAS_ONLY, prefs, ShortcutAction, tip } from '../model/prefs'
 import { CardKey, key, path, portTypeName } from '../model/documentValues'
@@ -74,6 +75,7 @@ function startButton(session: ProjectSession, k: CardKey, trigger: boolean) {
 
 export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   const cv = canvasFor(session, tab)
+  const noteMeasured = useCallback(() => cv.changed(), [cv])
   useObserve(session, tab, cv, prefs, agentAppearance)
   const root = useRef<HTMLDivElement>(null)
   const [templatePlacement, setTemplatePlacement] = useState<TemplatePlacement>()
@@ -649,7 +651,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
               e.stopPropagation()
               openCard(session, k, tab)
             }}
-            onContextMenu={(e) => showMenu(e, cardMenu(workspace, session, tab, k, () => cv.groupSelection()))} />
+            onContextMenu={(e) => showMenu(e, [...cardMenu(workspace, session, tab, k, () => cv.groupSelection()),
+              { label: L('付箋を追加'), action: () => {
+                const r = scene.cardRect(k)
+                cv.addNote({ x: r.x + r.width + 20, y: r.y }, path(k).at(-1))
+              } }])} />
           {batch?.executionList && <div style={{ position: 'absolute', left: origin.x + g.outlineRect.x * z + g.outlineRect.width * z - 4, top: origin.y + g.outlineRect.y * z - 9 }}>
             <BatchInvocations key={session.currentRunId} session={session} card={k} batch={batch} onLog={(invocation) => showLog(workspace, k, undefined, invocation, session.currentRunId)}
               onHistory={() => app.openWindow(session, { kind: 'card', card: k, category: 'executions' })} />
@@ -665,11 +671,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
         const d = noteDrag?.id === id ? noteDrag : cardDrag && tab.selectedNotes.has(id) ? { dx: cardDrag.dx * z, dy: cardDrag.dy * z } : undefined
         const p = screen(r)
         return (
-          <StickyNoteView key={id} note={n} zoom={z} selected={tab.selectedNotes.has(id)}
+          <StickyNoteView key={id} note={n} zoom={z} onMeasure={noteMeasured} selected={tab.selectedNotes.has(id)}
             style={placed({ x: p.x + (d?.dx ?? 0), y: p.y + (d?.dy ?? 0) }, r.width * z, r.height * z)}
             onResize={(dx, dy) => session.updateNote(id, (v) => {
               v.set('width', real(Math.round(Math.max(120, r.width + dx / z))))
-              v.set('height', real(Math.round(Math.max(60, r.height + dy / z))))
+              if (Math.abs(dy / z) >= 0.5) v.set('height', real(Math.round(Math.max(60, r.height + dy / z))))
             })}
             onPointerDown={(e) => {
               if (e.button !== 0) return
@@ -703,6 +709,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
               }
               showMenu(e, [
                 { label: L('付箋を編集…'), action: () => cv.set('editingNote', id) },
+                { label: L('関連する Card'), submenu: [
+                  { label: L('指定なし'), checked: !str(get(n, 'card')), action: () => session.updateNote(id, v => v.set('card', undefined)) },
+                  ...scene.cardKeys.map(k => ({ label: session.displayName(k), checked: str(get(n, 'card')) === path(k).at(-1),
+                    action: () => session.updateNote(id, v => v.set('card', path(k).at(-1))) })),
+                ] },
                 { label: L('色'), submenu: NOTE_COLORS.map((c) => ({ label: c.label, checked: (str(get(n, 'color')) ?? 'yellow') === c.id, action: () => session.updateNote(id, (x) => x.set('color', c.id)) })) },
                 {
                   label: L('文字の大きさ'), submenu: [
@@ -929,13 +940,26 @@ function GroupFrameView({ session, group, scope, zoom: z, ...ev }: { session: Pr
 const noteFontSize = (n: J | undefined) => dbl(get(n, 'fontSize')) ?? 13
 
 /** Markdown sticky note; it does not take part in runs. Its text size is its own (`fontSize` in layout.bin). */
-function StickyNoteView({ note, zoom: z, selected, onResize, ...ev }: { note: J; zoom: number; selected: boolean; onResize: (dx: number, dy: number) => void } & ItemEvents) {
+function StickyNoteView({ note, zoom: z, selected, onResize, onMeasure, ...ev }: { note: J; zoom: number; onMeasure: () => void; selected: boolean; onResize: (dx: number, dy: number) => void } & ItemEvents) {
+  const body = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = body.current
+    if (!el) return
+    const update = () => {
+      if (measureNote(note, el.offsetHeight + 22)) onMeasure()
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [note, onMeasure])
   const color = noteColor(get(note, 'color'))
   return (
     <div className={`cv-note${selected ? ' selected' : ''}`} {...ev} title={L('ダブルクリックで編集')}
-      style={{ ...ev.style, padding: 10 * z, borderRadius: 6 * z, background: tint(color, 0.28), borderColor: tint(color, 0.5) }}>
-      {/* Cut at the note's size (no scroll bar on the canvas; resize to see more). */}
-      <div className="cv-note-text" style={{ fontSize: noteFontSize(note) * z }}><Markdown text={str(get(note, 'text')) ?? ''} /></div>
+      style={{ ...ev.style, borderRadius: 6 * z, borderWidth: 0, boxShadow: `inset 0 0 0 ${z}px ${tint(color, 0.5)}${selected ? ', 0 0 0 2px var(--accent)' : ''}`, background: tint(color, 0.28) }}>
+      <div ref={body} className="cv-note-text" style={{ position: 'absolute', left: 11 * z, top: 11 * z,
+        width: Math.max(1, noteRect(note).width - 22), height: 'auto', fontSize: noteFontSize(note),
+        transformOrigin: 'top left', transform: `scale(${z})` }}><Markdown text={str(get(note, 'text')) ?? ''} /></div>
       <ResizeHandle onEnd={onResize} />
     </div>
   )

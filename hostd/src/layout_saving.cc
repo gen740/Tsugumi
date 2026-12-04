@@ -188,7 +188,7 @@ static auto TransformLayout(
     const auto b = json::Object(raw);
     scene.notes.push_back({json::Text(b, "id"), number(b, "x", 0),
                            number(b, "y", 0), number(b, "width", 240),
-                           number(b, "height", 160)});
+                           number(b, "height", 120), json::Text(b, "card")});
   }
   if (action == 1) {
     // Moves and port sorting use the same positions as the displayed canvas.

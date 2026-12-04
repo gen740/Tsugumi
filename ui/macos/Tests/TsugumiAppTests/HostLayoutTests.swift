@@ -4,19 +4,43 @@ import Testing
 import TsugumiRPC
 
 @MainActor struct HostLayoutTests {
-  @Test func longMarkdownStaysInsideTheSavedNoteAtCanvasZoom() throws {
-    let note = JSONValue.object([("text", .string(String(repeating: "長い付箋の本文です。", count: 160)))])
-    for zoom in [0.75, 1.1, 2] {
-      let view = Color.clear.overlay(alignment: .topLeading) {
-        StickyNoteView(note: note, onResize: { _ in })
-          .place(at: CGPoint(x: 20, y: 20), size: CGSize(width: 240, height: 120), zoom: zoom)
+  @Test func longMarkdownKeepsItsLinesAndRendersAtTheDisplayResolution() throws {
+    let note = JSONValue.object([("text", .string("## 比較\n\n" + String(repeating: "Markdown の長い付箋 $v^2$ です。", count: 12)))])
+    let size = StickyNoteView.size(note)
+    #expect(size.width == 240 && size.height > 120)
+    // Match output pixel dimensions while changing the canvas zoom. The body
+    // should have the same line breaks and sharp glyphs as a native 4x render.
+    func pixels(_ zoom: CGFloat) throws -> [UInt8] {
+      let view = StickyNoteView(note: note, onResize: { _ in })
+        .place(at: .zero, size: size, zoom: zoom)
+        .frame(width: size.width * zoom, height: size.height * zoom)
+        .environment(\.colorScheme, .light)
+      let renderer = ImageRenderer(content: view)
+      renderer.scale = 4 / zoom
+      let image = try #require(renderer.cgImage)
+      let w = image.width, h = image.height
+      var data = [UInt8](repeating: 255, count: w * h)
+      try data.withUnsafeMutableBytes { bytes in
+        let ctx = try #require(CGContext(data: bytes.baseAddress, width: w, height: h,
+          bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
       }
-      .frame(width: 540, height: 380)
-      let bitmap = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
-      let inside = try #require(bitmap.colorAt(x: 28, y: 38))
-      let beyond = try #require(bitmap.colorAt(x: 28, y: Int(20 + 120 * zoom) + 5))
-      #expect(inside.alphaComponent > 0)
-      #expect(beyond.alphaComponent == 0)
+      // Fractional frame sizes may leave one extra pixel at the right edge.
+      let innerWidth = Int(size.width * 4) - 80
+      return (40..<(Int(size.height * 4) - 40)).flatMap { row in
+        let i = row * w + 40
+        return data[i..<(i + innerWidth)]
+      }
+    }
+    let reference = try pixels(1)
+    let ink = reference.filter { $0 < 128 }.count
+    #expect(ink > 1000)
+    for zoom in [0.31, 0.52, 2.0, 4.0] {
+      let actual = try pixels(zoom)
+      let changed = zip(reference, actual).filter { abs(Int($0) - Int($1)) > 32 }.count
+      #expect(changed < ink / 10, "zoom \(zoom), changed \(changed) pixels out of \(ink) ink pixels")
     }
   }
 

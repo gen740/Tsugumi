@@ -8,7 +8,7 @@ import TsugumiRPC
 /// canvas itself (Canvas/CardNode.swift).
 extension ProjectSession {
   func noteRect(_ n: JSONValue) -> CGRect {
-    CGRect(x: n["x"]?.double ?? 0, y: n["y"]?.double ?? 0, width: n["width"]?.double ?? 240, height: n["height"]?.double ?? 120)
+    CGRect(origin: CGPoint(x: n["x"]?.double ?? 0, y: n["y"]?.double ?? 0), size: StickyNoteView.size(n))
   }
 
   /// What a marquee (world units) touches in a scope.
@@ -83,7 +83,8 @@ extension ProjectSession {
       guard let id = n["id"]?.string else { return nil }
       let b = Tsugumi_Host_LayoutBoxT()
       b.id = id; b.x = n["x"]?.double ?? 0; b.y = n["y"]?.double ?? 0
-      b.width = n["width"]?.double ?? 240; b.height = n["height"]?.double ?? 120
+      let size = noteRect(n).size
+      b.width = size.width; b.height = size.height
       return b
     }
     func bar(_ side: String) -> Tsugumi_Host_LayoutBarT? {

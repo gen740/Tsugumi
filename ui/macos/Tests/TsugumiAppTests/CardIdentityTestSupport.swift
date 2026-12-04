@@ -113,6 +113,7 @@ func fixtureLayout(_ text: String) -> [UInt8] {
     note.color = value["color"]?.string
     note.x = value["x"]?.double
     note.y = value["y"]?.double
+    note.card = value["card"]?.string
     note.width = value["width"]?.double
     note.height = value["height"]?.double
     note.fontSize = value["fontSize"]?.double

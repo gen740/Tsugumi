@@ -237,12 +237,14 @@ export abstract class SessionOperations extends SessionEditing {
     return s(result.id)
   }
 
-  async addNote(scope: string[], p: { x: number; y: number }): Promise<string> {
+  async addNote(scope: string[], p: { x: number; y: number }, card?: string): Promise<string> {
     const id = await this.reserveReference('note')
-    await this.operateLayoutEntity(scope, 'notes', id, undefined, obj([
+    const note = obj([
       ['id', id], ['scope', ''], ['text', L('メモ')], ['color', 'yellow'],
       ['x', real(p.x)], ['y', real(p.y)], ['width', real(240)], ['height', real(120)],
-    ]))
+    ])
+    if (card) note.set('card', card)
+    await this.operateLayoutEntity(scope, 'notes', id, undefined, note)
     return id
   }
 

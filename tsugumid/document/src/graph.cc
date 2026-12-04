@@ -554,6 +554,7 @@ class Builder {
                               "boundary", false))
             res_->endpoints[{path_key(node.path), port.name, output}] = *end;
     }
+    std::vector<std::vector<size_t>> next(res_->nodes.size());
     std::set<std::pair<size_t, std::string>> wired_inputs;
     for (const auto& e : raw_) {
       CardPath from = e.scope;
@@ -608,6 +609,9 @@ class Builder {
       check(sn, src->second, true);
       check(dn, dst->second, false);
       if (!ok) continue;
+      // A second wire still establishes a path on the canvas. Its conflicting
+      // input gets a wiring error and does not become an execution edge.
+      next[src->first].push_back(dst->first);
       if (dn.kind != CardType::Draft &&
           !wired_inputs.emplace(dst->first, dst->second).second) {
         dn.diags.push_back(diag(dn.path, Code::input_already_connected,
@@ -618,6 +622,7 @@ class Builder {
       }
       res_->edges.push_back({src->first, src->second, dst->first, dst->second});
     }
+    check_trigger_paths(next);
   }
 
   types::PortType* in_port(Node& n, const std::string& name) {
@@ -665,6 +670,34 @@ class Builder {
       if (!from || !to) continue;
       to->type = from->type;
       to->merge_member_types = from->merge_member_types;
+    }
+  }
+
+  // Traverse all possible outputs, including every arm of a branch. Boundary
+  // connections have already been resolved to the executable Cards they feed.
+  void check_trigger_paths(const std::vector<std::vector<size_t>>& next) {
+    std::vector<bool> reached(res_->nodes.size());
+    std::vector<size_t> queue;
+    for (size_t i = 0; i < res_->nodes.size(); ++i) {
+      const auto& node = res_->nodes[i];
+      if (node.kind == CardType::Trigger && node.path.size() == 1) {
+        reached[i] = true;
+        queue.push_back(i);
+      }
+    }
+    if (queue.empty()) return;
+    for (size_t head = 0; head < queue.size(); ++head)
+      for (const auto to : next[queue[head]])
+        if (!reached[to]) {
+          reached[to] = true;
+          queue.push_back(to);
+        }
+    for (size_t i = 0; i < reached.size(); ++i) {
+      auto& node = res_->nodes[i];
+      if (!reached[i] && !node.is_virtual && node.kind != CardType::Draft)
+        node.diags.push_back(
+            diag(node.path, Code::unreachable_card,
+                 "No path from a workflow trigger reaches this Card.", false));
     }
   }
 

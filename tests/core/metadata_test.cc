@@ -173,9 +173,9 @@ TEST_F(DocumentStorage, CheckedParamsPreserveLiteralTypes) {
   fs::write_atomic(
       root / "tsugumi.json",
       test::project_json(
-          R"({"canvas":{"cards":[{"id":"start"},{"id":"a"}],"connections":[]}})"));
+          R"({"canvas":{"cards":[{"id":"start"},{"id":"a"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"a","port":"in"}}]}})"));
   test::write_card(root / "definitions/a/_card.json",
-                   test::card_json(R"({"type":"code"})"));
+                   test::card_json(R"({"type":"code","inputs":[{"name":"in"}]})"));
   fs::write_atomic(root / "definitions/a/params.nix",
                    "{ z = 0.0; a = false; count = -5; preset = 5.0; }");
   Store store({root, ""});

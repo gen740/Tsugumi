@@ -1,8 +1,8 @@
 // Placing a scope's Cards and notes (see layout.hh).
 //
 // Each graph is drawn in layers along the flow (layout_layers.cc). Graphs that
-// have nothing to do with each other are laid out apart, then notes are packed in reading order
-// in the free room next to the graphs.
+// have nothing to do with each other are laid out apart, with room for the
+// notes attached to each Card. Free notes keep their place when it is clear.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -73,6 +73,31 @@ auto place(const Scene& scene) -> Proposal {
     for (const auto& p : c.inputs) n.inputs.push_back(p.x);
     for (const auto& p : c.outputs) n.outputs.push_back(p.x);
     nodes.push_back(std::move(n));
+  }
+
+  // Reserve space for each Card's notes before assigning columns and layers.
+  struct AttachedNote {
+    const Box* note;
+    double x, y;
+  };
+  std::vector<std::vector<AttachedNote>> attached(nodes.size());
+  std::vector<const Box*> free_notes;
+  for (const auto& note : scene.notes) {
+    const int i = card_index(note.card);
+    if (i < 0) {
+      free_notes.push_back(&note);
+      continue;
+    }
+    auto& column = attached[i];
+    const double x = ceil_to(scene.cards[i].width + kBoxGap, grid);
+    const double y =
+        column.empty()
+            ? 0
+            : ceil_to(column.back().y + column.back().note->height + kBoxGap,
+                      grid);
+    column.push_back({&note, x, y});
+    nodes[i].across = std::max(nodes[i].across, x + note.width);
+    nodes[i].along = std::max(nodes[i].along, y + note.height);
   }
 
   std::vector<Edge> edges;
@@ -203,36 +228,22 @@ auto place(const Scene& scene) -> Proposal {
     return Place{id, tenth(across), tenth(along)};
   };
   Proposal out;
-  // Keep the notes in document order, with a common left edge on each row.
-  // Find free room for the whole set once, so later notes do not fill holes
-  // between the Cards or separate the notes that precede them.
-  if (!scene.notes.empty()) {
-    double note_area = 0;
-    for (const auto& n : scene.notes)
-      note_area += (n.width + kBoxGap) * (n.height + kBoxGap);
-    const double wrap = ceil_to(std::sqrt(note_area) * 1.4, grid);
-    double x = 0, y = 0, right = 0, bottom = 0;
-    for (const auto& n : scene.notes) {
-      if (x > 0 && x + n.width > wrap) {
-        x = 0;
-        y = ceil_to(bottom + kBoxGap, grid);
-      }
-      out.notes.push_back({n.id, x, y});
-      right = std::max(right, x + n.width);
-      bottom = std::max(bottom, y + n.height);
-      x = ceil_to(x + n.width + kBoxGap, grid);
-    }
-    const auto block =
-        room.empty() ? FlowRect{}
-                     : place_box(right, bottom, cover(room), room, lines, grid);
-    for (auto& p : out.notes) {
-      p.x = tenth(p.x + block.across);
-      p.y = tenth(p.y + block.along);
-    }
+  // Free notes have a canvas position of their own. Keep that position when
+  // possible, and resolve collisions one note at a time at its measured size.
+  for (const auto* note : free_notes) {
+    FlowRect r{note->x, note->y, note->width, note->height};
+    if (!placement::clear_box(r, room, lines))
+      r = place_box(r.across_size, r.along_size, r, room, lines, grid);
+    room.push_back(r);
+    out.notes.push_back(at(note->id, r.across, r.along));
   }
-  for (const auto& n : nodes)
-    if (n.card >= 0)
-      out.cards.push_back(at(scene.cards[n.card].id, n.at, n.layer_at));
+  for (const auto& n : nodes) {
+    if (n.card < 0) continue;
+    out.cards.push_back(at(scene.cards[n.card].id, n.at, n.layer_at));
+    for (const auto& entry : attached[n.card])
+      out.notes.push_back(
+          at(entry.note->id, n.at + entry.x, n.layer_at + entry.y));
+  }
   return out;
 }
 
