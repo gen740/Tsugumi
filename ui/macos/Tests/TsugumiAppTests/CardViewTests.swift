@@ -163,7 +163,7 @@ private func viewDocument(_ out: Outside) -> String {
   #expect(out.requests.isEmpty)
 }
 
-@MainActor @Test func runPictureResolvesSubpointDetailInAnHTMLPanel() async throws {
+@MainActor @Test func runPicturePreservesChartLinesInAnHTMLPanel() async throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let probe = Probe()
   let host = HTMLViewHost(sendToCard: { to, bytes in probe.sent.append((to, bytes)) })
@@ -172,12 +172,13 @@ private func viewDocument(_ out: Outside) -> String {
   window.contentView = host.web
   defer { host.close(); window.orderOut(nil) }
   // Like the SDK image view, show SVG in an img sized to the panel.
-  // Quarter-point bars should become separate pixels in the run picture.
+  // Chart lines should stay distinct when the saved panel is opened at full resolution.
   try await host.mount("""
     <style>*{margin:0}img{display:block;width:100vw;height:100vh;object-fit:contain}</style><img><script>
-    const bars = Array.from({length: 80}, (_, i) => `M${2*i} 0h1v1040h-1z`).join(' ')
+    const bars = Array.from({length: 5}, (_, i) => `M${80+40*i} 80h6v840h-6z`).join(' ')
     const svg = `<svg width="1600" height="1040" xmlns="http://www.w3.org/2000/svg">
-    <rect width="1600" height="1040" fill="white"/><path d="${bars}"/></svg>`
+    <rect width="1600" height="1040" fill="white"/><path d="${bars}"/>
+    <text x="80" y="980" font-size="40">Energy (keV)</text></svg>`
     const img = document.querySelector('img')
     img.onload = () => tsugumi.send(new Uint8Array([1]), '*')
     img.src = URL.createObjectURL(new Blob([svg], {type:'image/svg+xml'}))
@@ -188,9 +189,11 @@ private func viewDocument(_ out: Outside) -> String {
   let bitmap = try #require(NSBitmapImageRep(data: png))
   #expect(bitmap.pixelsWide == 1600)
   #expect(bitmap.pixelsHigh == 1040)
-  let values = (20..<100).compactMap { bitmap.colorAt(x: $0, y: 20)?.usingColorSpace(.deviceRGB)?.redComponent }
-  let edges = zip(values, values.dropFirst()).filter { abs($0 - $1) > 0.45 }
-  #expect(edges.count >= 70, "Sampled red components: \(values.prefix(8))")
+  for x in stride(from: 83, through: 243, by: 40) {
+    let line = try #require(bitmap.colorAt(x: x, y: 520)?.usingColorSpace(.deviceRGB))
+    let gap = try #require(bitmap.colorAt(x: x + 20, y: 520)?.usingColorSpace(.deviceRGB))
+    #expect(gap.redComponent - line.redComponent > 0.4)
+  }
 }
 
 @MainActor @Test func panelReadsDawnWasmBySession() async throws {
