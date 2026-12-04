@@ -10,8 +10,11 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "ui/macos/tools/host-agent-plist.sh"
 
 
+CDHASH = "0123456789abcdef" * 2 + "01234567"
+
+
 def agent(*args):
-    out = subprocess.run([str(SCRIPT), *args], check=True, capture_output=True).stdout
+    out = subprocess.run([str(SCRIPT), *args, CDHASH], check=True, capture_output=True).stdout
     return plistlib.loads(out)
 
 
@@ -21,7 +24,8 @@ def agent(*args):
 ])
 def test_each_channel_has_its_own_agent_and_state(bundle_id, folder, name):
     plist = agent(bundle_id, folder, name)
-    assert plist["Label"] == bundle_id + ".hostd"
+    assert plist["Label"] == bundle_id + ".hostd." + CDHASH
+    assert plist["SpawnConstraint"] == {"cdhash": bytes.fromhex(CDHASH)}
     # launchd resolves the program inside the bundle that registered it.
     assert plist["BundleProgram"] == "Contents/MacOS/tsugumi-hostd"
     assert plist["ProgramArguments"] == ["tsugumi-hostd", "--launch-agent", folder, "--application-name", name]
@@ -39,6 +43,6 @@ def test_names_are_escaped():
 
 def test_the_app_carries_the_agent_and_names_it():
     build = (ROOT / "ui/macos/build-app.sh").read_text()
-    assert re.search(r'host_agent="\$bundle_id\.hostd"', build)
+    assert re.search(r'host_agent="\$bundle_id\.hostd\.\$host_cdhash"', build)
     assert 'Contents/Library/LaunchAgents/$host_agent.plist' in build
     assert "<key>TsugumiHostAgent</key><string>$host_agent</string>" in build

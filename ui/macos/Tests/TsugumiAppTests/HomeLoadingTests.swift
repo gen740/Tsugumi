@@ -23,10 +23,12 @@ import TsugumiRPC
   let replies = HomeReplies()
   let model = AppModel(refreshOnInit: false, requestHome: replies.request)
   #expect(!model.homeLoaded && !model.demosLoaded)
+  model.setupWait = .milliseconds(10)
   let first = Task { await model.refreshHome() }
   for method in ["HostRecentListRequest", "HostDemoListRequest", "HostProjectDefaultsRequest"] {
     try await waitForModel(method, timeout: .seconds(5)) { replies.pending[method] != nil }
   }
+  try await waitForModel("missing recent list response", timeout: .seconds(5)) { model.recentsError != nil }
   let answers = Task {
     let project = Tsugumi_Host_RecentProjectT()
     project.path = "/project"
@@ -41,6 +43,7 @@ import TsugumiRPC
       } catch { Issue.record(error) }
     }
     try await waitForModel("recent projects", timeout: .seconds(5)) { model.homeLoaded }
+    #expect(model.recentsError == nil)
     #expect(model.recents.first?.openedAt.timeIntervalSince1970 == 1_700_000_000.125)
     #expect(model.recents.first?.name == "Project" && !model.demosLoaded)
   }

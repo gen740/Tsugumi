@@ -12,7 +12,7 @@ spawned, were killed about three seconds into the guest's shutdown
 store check at the next start). A launchd job is its own responsible process,
 so Quit ends only the app.
 
-The app carries a launch agent, `Contents/Library/LaunchAgents/<bundle id>.hostd.plist`
+The app carries a launch agent, `Contents/Library/LaunchAgents/<bundle id>.hostd.<CDHash>.plist`
 (`ui/macos/tools/host-agent-plist.sh`), named in its Info.plist
 (`TsugumiHostAgent`). Its program is the bundled hostd with `--launch-agent <support folder>`:
 hostd derives the state folder (`~/Library/Application Support/<folder>/host-core`),

@@ -166,7 +166,14 @@ final class AppModel {
 
   private func refreshRecents() async {
     recentsError = nil
-    do { try await loadRecents(); homeLoaded = true }
+    let wait = setupWait
+    let noAnswer = Task {
+      try? await Task.sleep(for: wait)
+      guard !Task.isCancelled, !homeLoaded else { return }
+      recentsError = String(localized: "30 秒待っても応答がありません。応答があれば、ここに表示します。")
+    }
+    defer { noAnswer.cancel() }
+    do { try await loadRecents(); homeLoaded = true; recentsError = nil }
     catch { recentsError = "\(error)" }
   }
 
