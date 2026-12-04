@@ -82,7 +82,7 @@ export abstract class SessionViews extends SessionOperations {
     const run = this.currentRunId
     this.reportLiveView(view, true)
     // An html view's page cannot be captured reliably: it has no picture here.
-    const png = view.type === ViewType.dawn ? await view.snapshot().catch(() => undefined) : undefined
+    const png = view.type === ViewType.dawn ? await view.snapshot(true).catch(() => undefined) : undefined
     if (this.liveViews.get(session) !== view) return
     if (!png) {
       this.liveViews.close(session)

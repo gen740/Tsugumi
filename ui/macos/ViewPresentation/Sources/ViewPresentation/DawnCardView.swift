@@ -24,6 +24,7 @@ struct DawnViewRepresentable: NSViewRepresentable {
   @ObservationIgnored private var outbox = CardViewOutbox()
   @ObservationIgnored private var wasm: Data?
   @ObservationIgnored private var worker: DawnViewWorker?
+  @ObservationIgnored private var surfaceSize: (width: UInt32, height: UInt32, scale: Float)?
   @ObservationIgnored private var recipients: Set<String>
   @ObservationIgnored private var accepts: UInt32 = 0
   @ObservationIgnored private let testClock: DawnTestClock?
@@ -143,6 +144,7 @@ struct DawnViewRepresentable: NSViewRepresentable {
   func resize(in layer: CAMetalLayer, view: DawnLayerView, width: UInt32, height: UInt32, scale: Float) {
     guard !closed else { return }
     installDisplayLink(for: view)
+    surfaceSize = (width, height, scale)
     if worker != nil {
       let at = currentTime
       perform { tsugumi_view_host_resize($0, width, height, scale, at) }
@@ -339,12 +341,13 @@ struct DawnViewRepresentable: NSViewRepresentable {
     }
   }
 
-  func snapshot() async throws -> Data {
+  func snapshot(forRunPicture: Bool = false) async throws -> Data {
     guard let worker, !closed else { throw DawnViewError.unavailable }
+    let size = forRunPicture ? surfaceSize : nil
     let testTime = testClock?.seconds
     return try await withCheckedThrowingContinuation { reply in
       worker.submit { [weak self] worker in
-        let (png, diagnostic) = worker.snapshot(testTime: testTime)
+        let (png, diagnostic) = worker.snapshot(testTime: testTime, surfaceSize: size)
         DispatchQueue.main.async {
           guard let self, !self.closed, let png else {
             reply.resume(throwing: DawnViewError.snapshotFailed)

@@ -6,6 +6,16 @@ public enum CardViewMode: UInt32 {
   case panel, window, fullscreen
 }
 
+/// Run pictures can be opened in a window after their renderer has closed.
+enum RunPicture {
+  /// Pixels per logical point. Bound the additional render work and keep
+  /// even a noisy RGBA panel below the 12 MiB run-picture transport limit.
+  static func scale(for size: CGSize) -> CGFloat {
+    guard size.width > 0, size.height > 0 else { return 1 }
+    return min(4, 2048 / max(size.width, size.height), sqrt(2_500_000 / (size.width * size.height)))
+  }
+}
+
 /// What renders a view: html and dawn as Tsugumi.Data.ViewType names them;
 /// picture, a run's recorded picture of a view, which nothing renders live.
 public enum CardViewType: String, Sendable {
@@ -454,10 +464,10 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
     return testClock.milliseconds
   }
 
-  public func snapshot(session: UUID) async throws -> Data {
+  public func snapshot(session: UUID, forRunPicture: Bool = false) async throws -> Data {
     guard let view = views[session], view.live else { throw DawnViewError.unavailable }
-    if let dawn = view.dawn { return try await dawn.snapshot() }
-    if let html = view.html { return try await html.snapshot() }
+    if let dawn = view.dawn { return try await dawn.snapshot(forRunPicture: forRunPicture) }
+    if let html = view.html { return try await html.snapshot(forRunPicture: forRunPicture) }
     throw DawnViewError.unavailable
   }
 
@@ -466,7 +476,7 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   /// PNG.
   public func freeze(_ id: UUID, run: String?) async -> Data? {
     guard let view = views[id], view.live else { return nil }
-    let png = try? await snapshot(session: id)
+    let png = try? await snapshot(session: id, forRunPicture: true)
     guard views[id] === view, view.live else { return nil }
     guard let png, let image = NSImage(data: png) else {
       sessionClosed(id)

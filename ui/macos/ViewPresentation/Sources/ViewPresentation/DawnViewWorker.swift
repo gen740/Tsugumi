@@ -177,10 +177,27 @@ final class DawnViewWorker: @unchecked Sendable {
                   width: CGFloat(area.width), height: CGFloat(area.height))
   }
 
-  func snapshot(testTime: Double?) -> (Data?, String?) {
+  func snapshot(testTime: Double?, surfaceSize: (width: UInt32, height: UInt32, scale: Float)?) -> (Data?, String?) {
     guard let native else { return (nil, nil) }
+    let now = testTime ?? CACurrentMediaTime()
+    if let size = surfaceSize {
+      let logical = CGSize(width: CGFloat(size.width) / CGFloat(size.scale), height: CGFloat(size.height) / CGFloat(size.scale))
+      let scale = RunPicture.scale(for: logical)
+      if scale > CGFloat(size.scale) {
+        let width = UInt32(max(1, (logical.width * scale).rounded()))
+        let height = UInt32(max(1, (logical.height * scale).rounded()))
+        guard tsugumi_view_host_resize(native, width, height, Float(scale), now) >= 0 else { return (nil, diagnostic) }
+        let picture = readPicture(native, at: now)
+        guard tsugumi_view_host_resize(native, size.width, size.height, size.scale, now) >= 0 else { return (nil, diagnostic) }
+        if picture.0 != nil || picture.1 != nil { return picture }
+      }
+    }
+    return readPicture(native, at: now)
+  }
+
+  private func readPicture(_ native: OpaquePointer, at time: Double) -> (Data?, String?) {
     let image = DawnSnapshot()
-    let result = tsugumi_view_host_snapshot(native, testTime ?? CACurrentMediaTime(), DawnSnapshot.copy,
+    let result = tsugumi_view_host_snapshot(native, time, DawnSnapshot.copy,
       Unmanaged.passUnretained(image).toOpaque())
     return (image.png, result == -1 ? diagnostic : nil)
   }

@@ -84,6 +84,12 @@ async function test() {
 
     const image = await createImageBitmap(new Blob([await view.snapshot()], { type: 'image/png' }))
     if (!image.width || !image.height) throw new Error('The offscreen PNG is empty')
+    const picture = await createImageBitmap(new Blob([await view.snapshot(true)], { type: 'image/png' }))
+    const factor = Math.max(1, Math.min(4 / devicePixelRatio, 2048 / Math.max(image.width, image.height),
+      Math.sqrt(2_500_000 / (image.width * image.height))))
+    if (picture.width !== Math.round(image.width * factor) || picture.height !== Math.round(image.height * factor))
+      throw new Error('The run picture did not render at the expected density')
+    picture.close()
     image.close()
 
     const stuck = view.sendInput({ type: 'key', kind: 0, code: 44, modifiers: 0 }).then(() => false, () => true)
