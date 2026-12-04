@@ -41,6 +41,40 @@ auto fixture(const char* name) -> std::vector<Json> {
   return array(
       schema::capture(std::string(std::istreambuf_iterator<char>(f), {})));
 }
+TEST(Layout, ArrangeKeepsNotesInReadingOrderAndClearsTheTallestInEachRow) {
+  Scene scene;
+  scene.snap = true;
+  scene.cards.push_back({"source", 0, 0, 240, 80, {}, {{"out", 120, 80}}});
+  scene.cards.push_back({"sink", 0, 0, 240, 80, {{"in", 120, 0}}, {}});
+  scene.wires.push_back({"source", "out", "sink", "in"});
+  for (int i = 0; i < 20; ++i)
+    scene.notes.push_back(
+        {std::to_string(i), 0, 0, 240, i % 3 ? 120.0 : 385.0});
+
+  const auto result = arrange(scene);
+  ASSERT_EQ(result.notes.size(), scene.notes.size());
+  double bottom = result.notes.front().y;
+  int rows = 1;
+  for (size_t i = 0; i < result.notes.size(); ++i) {
+    const auto& p = result.notes[i];
+    const auto& n = scene.notes[i];
+    EXPECT_EQ(p.id, n.id);
+    if (i && result.notes[i - 1].y == p.y) {
+      EXPECT_GE(p.x, result.notes[i - 1].x + scene.notes[i - 1].width + 20);
+    } else if (i) {
+      ++rows;
+      EXPECT_GE(p.y, bottom + 20);
+      EXPECT_EQ(p.x, result.notes.front().x);
+    }
+    bottom = std::max(bottom, p.y + n.height);
+    for (const auto& c : result.cards)
+      EXPECT_FALSE(p.x < c.x + 240 && c.x < p.x + n.width && p.y < c.y + 80 &&
+                   c.y < p.y + n.height);
+  }
+  EXPECT_GT(rows, 1);
+  EXPECT_LT(rows, 20);
+}
+
 TEST(Layout, RouterMatchesPresentationPaths) {
   for (const auto& j : fixture("wire-routes.json")) {
     const auto c = object(j);

@@ -43,6 +43,7 @@ struct GraphCanvas: View {
   @State private var bubbleSize = CGSize(width: 300, height: 120)
   @State private var bubbleScrolls = false
   @State private var hoverTask: Task<Void, Never>?
+  @State private var pendingHover: HoverTarget?
   @State private var findText: String?
   @FocusState private var findFocused: Bool
   /// The canvas has the keyboard focus: its single-key shortcuts work.
@@ -89,14 +90,19 @@ struct GraphCanvas: View {
 
     func paths(obstacles: [CGRect], ends: [(a: CGPoint, b: CGPoint)], onRouted: @escaping () -> Void) -> [Path] {
       let inputs = Inputs(obstacles: obstacles, ends: ends.map { Inputs.Ends(a: $0.a, b: $0.b) })
-      if inputs == made { return routed }
-      // Not routed yet, a few wires are taken to be quick; after that, what the last routing took says.
-      if made == nil ? ends.count <= 40 : seconds < Self.quick {
+      if inputs == made {
+        wanted = nil
+        self.onRouted = nil
+        return routed
+      }
+      // A fast previous scene is no bound on the cost of a newly opened graph.
+      if ends.isEmpty || (ends.count <= 8 && obstacles.count <= 12 && (made == nil || seconds < Self.quick)) {
         let start = ContinuousClock.now
         routed = inputs.route()
         seconds = Self.seconds(ContinuousClock.now - start)
         made = inputs
         wanted = nil
+        self.onRouted = nil
         return routed
       }
       wanted = inputs
@@ -118,12 +124,17 @@ struct GraphCanvas: View {
         let paths = inputs.route()
         let took = Self.seconds(ContinuousClock.now - start)
         await MainActor.run {
-          self.routed = paths
-          self.made = inputs
-          self.seconds = took
           self.working = false
+          if self.wanted == inputs {
+            self.routed = paths
+            self.made = inputs
+            self.seconds = took
+            self.wanted = nil
+            let notify = self.onRouted
+            self.onRouted = nil
+            notify?()
+          }
           self.work()
-          self.onRouted?()
         }
       }
     }
@@ -173,9 +184,23 @@ struct GraphCanvas: View {
   }
   private var cam: CanvasCamera { CanvasCamera(x: camera.x, y: camera.y, zoom: camera.zoom) }
 
+  private struct MeasuredCard {
+    let data: CardNodeData
+    let geometry: CardGeometry
+    let position: CGPoint
+  }
+  private var measuredCards: [CardKey: MeasuredCard] = [:]
+
   private var settledLayout: GraphCanvas {
     var layout = self
     layout.layoutCamera = currentCamera
+    // The nodes, both ends of every wire and hit testing share this pass's
+    // measurements. Rebuild them together when the observed session changes.
+    let wiring = session.canvasWiring(in: tab.scope)
+    for k in cardKeys {
+      let data = session.nodeData(k, wiring: wiring[k] ?? CardWiring())
+      layout.measuredCards[k] = MeasuredCard(data: data, geometry: CardGeometry(data), position: session.placedPosition(k))
+    }
     return layout
   }
 
@@ -254,7 +279,7 @@ struct GraphCanvas: View {
           pointer = p
           if hover != nil, bubbleScrolls,
              bubbleFrame(in: hoverViewport).insetBy(dx: -Self.bubbleGap, dy: -Self.bubbleGap).contains(p) { return }
-          trackHover(p, routed: routed)
+          settled.trackHover(p, routed: routed)
         case .ended: clearHover()
         }
       }
@@ -334,7 +359,11 @@ struct GraphCanvas: View {
       }
       // After Arrange the view shows the arranged graph, not where it was.
       .onReceive(NotificationCenter.default.publisher(for: .canvasArranged)) { n in
-        if (n.object as? ProjectSession) === session, (n.userInfo?["scope"] as? [String]) == tab.scope { fitAll() }
+        if (n.object as? ProjectSession) === session, (n.userInfo?["scope"] as? [String]) == tab.scope {
+          let arranged = settledLayout
+          arranged.placeNewCardViews(in: geo.size, afterArrange: true)
+          arranged.fitAll()
+        }
       }
       .onReceive(NotificationCenter.default.publisher(for: .canvasAddNote)) { n in
         if (n.object as? UUID) == tab.id { addNote() }
@@ -404,9 +433,12 @@ struct GraphCanvas: View {
   @ViewBuilder private func panned(_ routed: [RoutedWire]) -> some View {
     if let b = boundary { boundaryBars(b) }
     ForEach(junctionPoints()) { j in junctionView(j, style: junctionStyle(j, routed)) }
-    let wiring = session.canvasWiring(in: tab.scope)
-    ForEach(cardKeys, id: \.self) { k in cardView(k, wiring: wiring[k] ?? CardWiring()) }
-    ForEach(noteIds, id: \.self) { id in noteView(id) }
+    ForEach(cardKeys, id: \.self) { k in
+      if let card = measuredCards[k] { cardView(k, card: card) }
+    }
+    ForEach(session.notes(in: tab.scope).compactMap { n in n["id"]?.string.map { (id: $0, note: n) } }, id: \.id) { item in
+      noteView(item.id, note: item.note)
+    }
     canvasCardViews
     // The Agent at work: threads being drawn and the tsugumi.
     // (one bird per helper while the Agent has work delegated)
@@ -452,9 +484,8 @@ struct GraphCanvas: View {
 
   /// Place the new view panels whose Cards are on this canvas: each beside
   /// its Card, clear of the Cards, wires, notes and panels here. A panel is
-  /// placed once; its bounds stay in this canvas's world coordinates from
-  /// then on, also while it is folded away.
-  private func placeNewCardViews(in viewport: CGSize) {
+  /// placed again after Arrange if its area is occupied by the new graph.
+  private func placeNewCardViews(in viewport: CGSize, afterArrange: Bool = false) {
     guard showsCardViews, viewport.width > 0, viewport.height > 0 else { return }
     let kept = CardViewPanelPlacer.kept(workspace.cardViewPlacements, for: cardViewOpenings)
     let folded = workspace.foldedCardViews.intersection(cardViewOpenings.map(\.id))
@@ -462,11 +493,11 @@ struct GraphCanvas: View {
     let openings = shownCardViewOpenings
     let shown = Set(cardKeys)
     let wanted = openings.contains { kept[$0.id] == nil && CardViewPanelPlacer.scope(of: $0.card) == scopeKey }
-    guard wanted, !shown.isEmpty else {
+    guard (wanted || afterArrange), !openings.isEmpty, !shown.isEmpty else {
       if kept.count != workspace.cardViewPlacements.count { workspace.cardViewPlacements = kept }
       return
     }
-    let settled = settledLayout
+    let settled = measuredCards.isEmpty ? settledLayout : self
     let clearance = CardViewPanelPlacer.clearance
     var rects = cardKeys.map { settled.cardRect($0).insetBy(dx: -14 - clearance, dy: -14 - clearance) }
     rects += session.notes(in: tab.scope).map { settled.noteRect($0).insetBy(dx: -clearance, dy: -clearance) }
@@ -477,7 +508,7 @@ struct GraphCanvas: View {
     workspace.cardViewPlacements = CardViewPanelPlacer.placeNew(
       openings, in: scopeKey, placements: kept,
       cardRect: { shown.contains($0) ? settled.outlineRect($0) : CGRect(origin: middle, size: .zero) },
-      obstacles: obstacles)
+      obstacles: obstacles, afterArrange: afterArrange)
   }
 
   @ViewBuilder private var canvasCardViews: some View {
@@ -527,7 +558,7 @@ struct GraphCanvas: View {
     }
     let cards = cardKeys.map { k in
       let o = origin(k).applying(transform)
-      return CardNodeView.hitShape(session.nodeData(k, wiring: CardWiring()), zoom: camera.zoom, newPorts: session.isEditable)
+      return CardNodeView.hitShape(measuredCards[k]?.data ?? session.nodeData(k, wiring: CardWiring()), zoom: camera.zoom, newPorts: session.isEditable)
         .applying(CGAffineTransform(translationX: o.x, y: o.y))
     }
     return Canvas { ctx, _ in
@@ -593,7 +624,7 @@ struct GraphCanvas: View {
   }
 
   func origin(_ k: CardKey) -> CGPoint {
-    var p = pendingCards[k]?.point ?? session.placedPosition(k)
+    var p = pendingCards[k]?.point ?? measuredCards[k]?.position ?? session.placedPosition(k)
     if let d = drag, d.key == k || (tab.selection.contains(k) && tab.selection.contains(d.key)) {
       p.x += d.offset.width / camera.zoom
       p.y += d.offset.height / camera.zoom
@@ -611,16 +642,18 @@ struct GraphCanvas: View {
     return CanvasCamera(x: c.x, y: c.y, zoom: c.zoom).world(s)
   }
 
-  private func cardRect(_ k: CardKey) -> CGRect { CGRect(origin: origin(k), size: session.geometry(k).size) }
+  private func geometry(_ k: CardKey) -> CardGeometry { measuredCards[k]?.geometry ?? session.geometry(k) }
+
+  private func cardRect(_ k: CardKey) -> CGRect { CGRect(origin: origin(k), size: geometry(k).size) }
 
   private func portWorld(_ k: CardKey, _ port: String, output: Bool) -> CGPoint {
-    let o = origin(k), p = session.geometry(k).port(port, output: output)
+    let o = origin(k), p = geometry(k).port(port, output: output)
     return CGPoint(x: o.x + p.x, y: o.y + p.y)
   }
 
   /// A Card's outline in world units (routing Cards are smaller than their box).
   private func outlineRect(_ k: CardKey) -> CGRect {
-    let o = origin(k), r = session.geometry(k).outlineRect
+    let o = origin(k), r = geometry(k).outlineRect
     return r.offsetBy(dx: o.x, dy: o.y)
   }
 
@@ -780,7 +813,9 @@ struct GraphCanvas: View {
     guard !tab.scope.isEmpty, let b = session.boundary(scopeKey) else { return nil }
     let ins = b["inputs"]?.object ?? [], outs = b["outputs"]?.object ?? []
     guard !ins.isEmpty || !outs.isEmpty else { return nil }
-    var box = cardKeys.reduce(CGRect.null) { $0.union(CGRect(origin: session.placedPosition($1), size: session.geometry($1).size)) }
+    var box = cardKeys.reduce(CGRect.null) { box, k in
+      box.union(CGRect(origin: measuredCards[k]?.position ?? session.placedPosition(k), size: geometry(k).size))
+    }
     if box.isNull { box = CGRect(x: 0, y: 0, width: 240, height: 120) }
     let width = max(box.width, CGFloat(max(ins.count, outs.count)) * 110 + 40)
     let x = box.midX - width / 2
@@ -948,9 +983,8 @@ struct GraphCanvas: View {
     let presence: ObjectIdentifier
   }
 
-  private func cardView(_ k: CardKey, wiring: CardWiring) -> some View {
-    let data = session.nodeData(k, wiring: wiring)
-    let g = CardGeometry(data)
+  private func cardView(_ k: CardKey, card: MeasuredCard) -> some View {
+    let data = card.data, g = card.geometry
     let zoom = camera.zoom, selected = tab.selection.contains(k)
     let presence = session.presence(forCard: k)
     // A start Card's button runs from it, and stops the run while one is on.
@@ -1052,8 +1086,7 @@ struct GraphCanvas: View {
       }
   }
 
-  private func noteView(_ id: String) -> some View {
-    let n = session.note(id) ?? .object([])
+  private func noteView(_ id: String, note n: JSONValue) -> some View {
     let r = noteRect(n)
     return StickyNoteView(note: n, selected: tab.selectedNotes.contains(id), onResize: { d in
       session.updateNote(id) { v in
@@ -1228,7 +1261,6 @@ struct GraphCanvas: View {
   }
 
   private func trackHover(_ p: CGPoint, routed: [RoutedWire]) {
-    hoverAt = p
     guard !interacting else { clearHover(); return }
     let w = world(p)
     let over = cardAt(w)
@@ -1239,8 +1271,9 @@ struct GraphCanvas: View {
     } else {
       target = wireAt(w, routed: routed).map(HoverTarget.wire)
     }
-    if target == hover { return }
+    if target == (pendingHover ?? hover) { return }
     hoverTask?.cancel()
+    pendingHover = target
     if hover != nil {
       hover = nil
       bubbleScrolls = false
@@ -1250,6 +1283,8 @@ struct GraphCanvas: View {
     hoverTask = Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(450))
       guard !Task.isCancelled, !interacting else { return }
+      pendingHover = nil
+      hoverAt = pointer
       withAnimation(.easeOut(duration: 0.12)) { hover = target }
     }
   }
@@ -1257,12 +1292,15 @@ struct GraphCanvas: View {
   private func clearHover() {
     hoverTask?.cancel()
     hoverTask = nil
+    pendingHover = nil
     hover = nil
     bubbleScrolls = false
   }
 
   private func showDetailsForSelection() {
     guard tab.selection.count == 1, let k = tab.selection.first else { return }
+    hoverTask?.cancel()
+    pendingHover = nil
     let r = cardRect(k)
     hoverAt = screen(CGPoint(x: r.maxX, y: r.minY))
     if hover != .card(k) { bubbleScrolls = false }
@@ -1439,7 +1477,7 @@ struct GraphCanvas: View {
     return cardKeys.reversed().first { k in
       guard cardRect(k).insetBy(dx: -14, dy: -14).contains(w) else { return false }
       let o = origin(k)
-      return CardNodeView.hitShape(session.nodeData(k, wiring: CardWiring()), zoom: z, newPorts: session.isEditable)
+      return CardNodeView.hitShape(measuredCards[k]?.data ?? session.nodeData(k, wiring: CardWiring()), zoom: z, newPorts: session.isEditable)
         .contains(CGPoint(x: (w.x - o.x) * z, y: (w.y - o.y) * z))
     }
   }
@@ -1448,7 +1486,7 @@ struct GraphCanvas: View {
   /// run within reach. Only where nothing drawn over the wires (a Card, an
   /// note) is: a wire running under one never takes its click.
   private func wireAt(_ w: CGPoint, routed: [RoutedWire]) -> Int? {
-    guard cardAt(w) == nil, !session.notes(in: tab.scope).contains(where: { noteRect($0).contains(w) }) else { return nil }
+    guard !session.notes(in: tab.scope).contains(where: { noteRect($0).contains(w) }) else { return nil }
     let wires = routed.filter { $0.connection != nil && $0.path.boundingRect.insetBy(dx: -wireTolerance, dy: -wireTolerance).contains(w) }
     for t in [wireTolerance / 3, wireTolerance] {
       if let r = wires.first(where: { $0.path.strokedPath(StrokeStyle(lineWidth: t * 2)).contains(w) }) { return r.connection }
@@ -1506,7 +1544,7 @@ struct GraphCanvas: View {
     let w = world(pt)
     var best: ((CardKey, String), Double)?
     for k in cardKeys where k != except {
-      let g = session.geometry(k)
+      let g = geometry(k)
       for port in output ? g.outputs : g.inputs {
         let p = portWorld(k, port, output: output)
         let d = Double(hypot(p.x - w.x, p.y - w.y))
