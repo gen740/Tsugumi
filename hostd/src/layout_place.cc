@@ -1,8 +1,8 @@
 // Placing a scope's Cards and notes (see layout.hh).
 //
 // Each graph is drawn in layers along the flow (layout_layers.cc). Graphs that
-// have nothing to do with each other are laid out apart, then notes take the
-// free room nearest to what they belong to.
+// have nothing to do with each other are laid out apart, then notes are packed in reading order
+// in the free room next to the graphs.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -203,12 +203,32 @@ auto place(const Scene& scene) -> Proposal {
     return Place{id, tenth(across), tenth(along)};
   };
   Proposal out;
-  // Notes: free room next to everything else.
-  for (const auto& note : scene.notes) {
-    const auto r =
-        place_box(note.width, note.height, cover(room), room, lines, grid);
-    room.push_back(r);
-    out.notes.push_back(at(note.id, r.across, r.along));
+  // Keep the notes in document order, with a common left edge on each row.
+  // Find free room for the whole set once, so later notes do not fill holes
+  // between the Cards or separate the notes that precede them.
+  if (!scene.notes.empty()) {
+    double note_area = 0;
+    for (const auto& n : scene.notes)
+      note_area += (n.width + kBoxGap) * (n.height + kBoxGap);
+    const double wrap = ceil_to(std::sqrt(note_area) * 1.4, grid);
+    double x = 0, y = 0, right = 0, bottom = 0;
+    for (const auto& n : scene.notes) {
+      if (x > 0 && x + n.width > wrap) {
+        x = 0;
+        y = ceil_to(bottom + kBoxGap, grid);
+      }
+      out.notes.push_back({n.id, x, y});
+      right = std::max(right, x + n.width);
+      bottom = std::max(bottom, y + n.height);
+      x = ceil_to(x + n.width + kBoxGap, grid);
+    }
+    const auto block =
+        room.empty() ? FlowRect{}
+                     : place_box(right, bottom, cover(room), room, lines, grid);
+    for (auto& p : out.notes) {
+      p.x = tenth(p.x + block.across);
+      p.y = tenth(p.y + block.along);
+    }
   }
   for (const auto& n : nodes)
     if (n.card >= 0)

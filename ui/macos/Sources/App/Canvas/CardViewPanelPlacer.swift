@@ -4,7 +4,7 @@ import TsugumiViewPresentation
 /// Where a Card's view panels first appear (world units). A panel belongs to
 /// the canvas that shows its Card and starts next to it, in room that no
 /// Card, wire, note or other panel there takes. A placed panel keeps its
-/// place: only panels without one are placed.
+/// place until Arrange moves the graph into it.
 enum CardViewPanelPlacer {
   /// The canvas a view's Card is on: the scope that holds the Card.
   static func scope(of card: [String]) -> CardKey { key(Array(card.dropLast())) }
@@ -25,41 +25,62 @@ enum CardViewPanelPlacer {
   struct Obstacles {
     var rects: [CGRect]
     /// Wire paths, stroked to the clearance they need.
-    var wires: [CGPath]
+    let wires: [(path: CGPath, bounds: CGRect)]
 
     init(rects: [CGRect], wires: [Path]) {
       self.rects = rects
       self.wires = wires.map {
-        $0.cgPath.copy(strokingWithWidth: 2 * CardViewPanelPlacer.clearance, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        let path = $0.cgPath.copy(strokingWithWidth: 2 * CardViewPanelPlacer.clearance, lineCap: .round, lineJoin: .round, miterLimit: 1)
+        return (path, path.boundingBoxOfPath)
       }
     }
 
     func blocks(_ r: CGRect) -> Bool {
       if rects.contains(where: { $0.intersects(r) }) { return true }
       let box = CGPath(rect: r, transform: nil)
-      return wires.contains { $0.boundingBoxOfPath.intersects(r) && $0.intersects(box) }
+      return wires.contains { $0.bounds.intersects(r) && $0.path.intersects(box) }
     }
   }
 
   /// The free place for a panel of `size` closest to its Card: beside it to
-  /// the right first, then below, to the left and above. Directly to the
-  /// right when no free place is within reach.
+  /// the right first, then below, to the left and above.
   static func place(_ size: CGSize, beside card: CGRect, avoiding obstacles: Obstacles) -> CGRect {
-    let keepOff = card.insetBy(dx: -cardGap, dy: -cardGap)
     let preferred = CGRect(origin: CGPoint(x: card.maxX + cardGap, y: card.minY), size: size)
-    var candidates: [(score: CGFloat, rect: CGRect)] = []
-    var y = card.minY - reach - size.height
-    while y <= card.maxY + reach {
-      var x = card.minX - reach - size.width
-      while x <= card.maxX + reach {
-        let r = CGRect(origin: CGPoint(x: x, y: y), size: size)
-        if !r.intersects(keepOff) { candidates.append((score(r, card), r)) }
-        x += step
+    if !obstacles.blocks(preferred) { return preferred }
+    var best: CGRect?
+    var bestScore = CGFloat.infinity
+    func consider(_ x: CGFloat, _ y: CGFloat) {
+      let rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
+      let cost = score(rect, card)
+      if cost < bestScore && !obstacles.blocks(rect) {
+        best = rect
+        bestScore = cost
       }
-      y += step
     }
-    candidates.sort { $0.score < $1.score }
-    return candidates.first { !obstacles.blocks($0.rect) }?.rect ?? preferred
+    // Search the four sides at increasing clearance. The distance alone
+    // lower-bounds every score on the next ring, including its corners.
+    var gap = cardGap
+    while gap <= reach && gap < bestScore {
+      let left = card.minX - gap - size.width, right = card.maxX + gap
+      let top = card.minY - gap - size.height, bottom = card.maxY + gap
+      consider(right, card.minY)
+      consider(card.minX, bottom)
+      consider(left, card.minY)
+      consider(card.minX, top)
+      for y in stride(from: top, through: bottom, by: step) {
+        consider(right, y)
+        consider(left, y)
+      }
+      for x in stride(from: left, through: right, by: step) {
+        consider(x, bottom)
+        consider(x, top)
+      }
+      gap += step
+    }
+    if let best { return best }
+    let right = max(obstacles.rects.map(\.maxX).max() ?? card.maxX,
+                    obstacles.wires.map { $0.bounds.maxX }.max() ?? card.maxX)
+    return CGRect(x: max(preferred.minX, right + clearance), y: preferred.minY, width: size.width, height: size.height)
   }
 
   /// Nearer is better; at a like distance, the right, then below, left and above.
@@ -86,20 +107,27 @@ enum CardViewPanelPlacer {
     panels.filter { !folded.contains($0.id) }
   }
 
-  /// Placements for the shown panels of this canvas that have none yet; the
-  /// others (folded panels' too) are returned as they are. `cardRect` gives
-  /// a Card's outline on this canvas (nil when it is not here yet).
+  /// Place new panels and, after Arrange, visible panels that the graph now
+  /// covers. Folded panels and other scopes retain their placements.
   static func placeNew(_ openings: [CardViewOpening], in scope: CardKey,
-                       placements: [UUID: CanvasCardViewPlacement],
+                       placements previous: [UUID: CanvasCardViewPlacement],
                        cardRect: (CardKey) -> CGRect?,
-                       obstacles: Obstacles) -> [UUID: CanvasCardViewPlacement] {
-    var placements = placements
+                       obstacles: Obstacles, afterArrange: Bool = false) -> [UUID: CanvasCardViewPlacement] {
+    var placements = previous
+    if afterArrange {
+      for opening in openings {
+        if let panel = placements[opening.id], panel.scope == scope, obstacles.blocks(panel.rect) {
+          placements.removeValue(forKey: opening.id)
+        }
+      }
+    }
     var obstacles = obstacles
     obstacles.rects += placements.values.filter { $0.scope == scope }
       .map { $0.rect.insetBy(dx: -clearance, dy: -clearance) }
     for opening in openings where placements[opening.id] == nil && self.scope(of: opening.card) == scope {
       guard let card = cardRect(key(opening.card)) else { continue }
-      let rect = place(size(width: opening.width, height: opening.height), beside: card, avoiding: obstacles)
+      let panelSize = previous[opening.id]?.rect.size ?? size(width: opening.width, height: opening.height)
+      let rect = place(panelSize, beside: card, avoiding: obstacles)
       placements[opening.id] = CanvasCardViewPlacement(scope: scope, rect: rect)
       obstacles.rects.append(rect.insetBy(dx: -clearance, dy: -clearance))
     }

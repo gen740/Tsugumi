@@ -595,3 +595,20 @@ func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
     obstacles: CardViewPanelPlacer.Obstacles(rects: [], wires: []))
   #expect(placed[view.id]?.rect == moved)
 }
+
+@MainActor @Test func arrangeMovesOnlyThePanelThatTheGraphNowCovers() throws {
+  let blocked = CardViewOpening(id: UUID(), card: ["a"], name: "plot", type: .html, mode: .panel, width: 0, height: 0)
+  let clear = CardViewOpening(id: UUID(), card: ["b"], name: "plot", type: .html, mode: .panel, width: 0, height: 0)
+  let note = CGRect(x: 100, y: 200, width: 240, height: 120)
+  let far = CGRect(x: -820, y: 600, width: 340, height: 220)
+  let placements = CardViewPanelPlacer.placeNew(
+    [blocked, clear], in: "", placements: [
+      blocked.id: CanvasCardViewPlacement(scope: "", rect: note),
+      clear.id: CanvasCardViewPlacement(scope: "", rect: far)
+    ], cardRect: { _ in CGRect(x: 0, y: 0, width: 240, height: 80) },
+    obstacles: .init(rects: [note], wires: []), afterArrange: true)
+  #expect(placements[clear.id]?.rect == far)
+  let moved = try #require(placements[blocked.id]?.rect)
+  #expect(!moved.intersects(note) && !moved.intersects(far))
+  #expect(moved.size == note.size)
+}

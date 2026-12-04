@@ -158,15 +158,19 @@ struct StickyNoteView: View {
 
   var body: some View {
     // Cut at the note's size (no scroll bar on the canvas; resize to see more).
-    MarkdownView(text: note["text"]?.string ?? "", fontSize: Self.fontSize(note) * z)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .clipped()
-    .padding(10 * z)
-    .background(noteColor(note["color"]?.string).opacity(0.28), in: RoundedRectangle(cornerRadius: 6 * z))
-    .overlay(RoundedRectangle(cornerRadius: 6 * z).strokeBorder(noteColor(note["color"]?.string).opacity(0.5)))
-    .overlay { if selected { RoundedRectangle(cornerRadius: 6 * z).strokeBorder(Color.accentColor, lineWidth: 2.4) } }
-    .overlay(alignment: .bottomTrailing) { ResizeHandle(onEnd: onResize) }
-    .help("ダブルクリックで編集")
+    RoundedRectangle(cornerRadius: 6 * z)
+      .fill(noteColor(note["color"]?.string).opacity(0.28))
+      .overlay(alignment: .topLeading) {
+        MarkdownView(text: note["text"]?.string ?? "", fontSize: Self.fontSize(note) * z)
+          .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+          .clipped()
+          .padding(10 * z)
+      }
+      .contentShape(Rectangle())
+      .overlay(RoundedRectangle(cornerRadius: 6 * z).strokeBorder(noteColor(note["color"]?.string).opacity(0.5)))
+      .overlay { if selected { RoundedRectangle(cornerRadius: 6 * z).strokeBorder(Color.accentColor, lineWidth: 2.4) } }
+      .overlay(alignment: .bottomTrailing) { ResizeHandle(onEnd: onResize) }
+      .help("ダブルクリックで編集")
   }
 }
 
