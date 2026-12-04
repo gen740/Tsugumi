@@ -81,7 +81,7 @@ async function run(command: ViewCommand) {
       post({ type: 'complete', id: command.id })
       break
     case 'snapshot': {
-      const png = await instance!.snapshot()
+      const png = await instance!.snapshot(command.forRunPicture)
       post({ type: 'complete', id: command.id, png }, [png.buffer])
       break
     }

@@ -281,9 +281,15 @@ final class CardWebView: WKWebView {
     flush()
   }
 
-  func snapshot() async throws -> Data {
+  func snapshot(forRunPicture: Bool = false) async throws -> Data {
     guard mounted, !closed else { throw DawnViewError.unavailable }
-    let image = try await web.takeSnapshot(configuration: nil)
+    let configuration = WKSnapshotConfiguration()
+    if forRunPicture {
+      let backing = web.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+      let factor = RunPicture.scale(for: web.bounds.size) / backing
+      if factor > 1 { configuration.snapshotWidth = NSNumber(value: web.bounds.width * factor) }
+    }
+    let image = try await web.takeSnapshot(configuration: configuration)
     guard !closed, let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
           let png = bitmap.representation(using: .png, properties: [:]) else {
       throw DawnViewError.snapshotFailed

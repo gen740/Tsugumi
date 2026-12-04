@@ -9,7 +9,7 @@ export type ViewMessage = { bytes: Uint8Array<ArrayBuffer>; complete?: () => voi
 export interface LiveViewRenderer {
   setRecipient(card: string, registered: boolean): void
   sendInput(event: ViewInput): Promise<void>
-  snapshot(): Promise<Uint8Array<ArrayBuffer>>
+  snapshot(forRunPicture?: boolean): Promise<Uint8Array<ArrayBuffer>>
   dispose(): void
 }
 
@@ -65,9 +65,9 @@ export class LiveView {
     await this.renderer.sendInput(event)
   }
 
-  async snapshot(): Promise<Uint8Array<ArrayBuffer>> {
+  async snapshot(forRunPicture = false): Promise<Uint8Array<ArrayBuffer>> {
     if (!this.renderer) throw new Error('This view has no active Dawn renderer')
-    return await this.renderer.snapshot()
+    return await this.renderer.snapshot(forRunPicture)
   }
 
   /** The run ended: the view stops and shows `png` in its place. */

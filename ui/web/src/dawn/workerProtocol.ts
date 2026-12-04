@@ -24,7 +24,7 @@ export type ViewCommand =
   | { type: 'visible'; visible: boolean }
   | { type: 'message'; bytes: Uint8Array<ArrayBuffer>; at: number; id: number }
   | { type: 'input'; event: DawnInput; at: number; id: number }
-  | { type: 'snapshot'; id: number }
+  | { type: 'snapshot'; id: number; forRunPicture?: boolean }
   | { type: 'sendResult'; id: number; error?: string }
   | { type: 'audio'; port: MessagePort; clock: AudioClock }
   | { type: 'audioClock'; clock: AudioClock }

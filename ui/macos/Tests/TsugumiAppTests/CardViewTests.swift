@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import Metal
 import Observation
 import SwiftUI
 import Testing
@@ -162,6 +163,37 @@ private func viewDocument(_ out: Outside) -> String {
   #expect(out.requests.isEmpty)
 }
 
+@MainActor @Test func runPictureResolvesSubpointDetailInAnHTMLPanel() async throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let probe = Probe()
+  let host = HTMLViewHost(sendToCard: { to, bytes in probe.sent.append((to, bytes)) })
+  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 260),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+  window.contentView = host.web
+  defer { host.close(); window.orderOut(nil) }
+  // Like the SDK image view, show SVG in an img sized to the panel.
+  // Quarter-point bars should become separate pixels in the run picture.
+  try await host.mount("""
+    <style>*{margin:0}img{display:block;width:100vw;height:100vh;object-fit:contain}</style><img><script>
+    const svg = `<svg width="400" height="260" xmlns="http://www.w3.org/2000/svg">
+    <defs><pattern id="bars" width=".5" height="1" patternUnits="userSpaceOnUse">
+    <rect width=".5" height="1" fill="white"/><rect width=".25" height="1"/></pattern></defs>
+    <rect width="400" height="260" fill="url(#bars)"/></svg>`
+    const img = document.querySelector('img')
+    img.onload = () => tsugumi.send(new Uint8Array([1]), '*')
+    img.src = URL.createObjectURL(new Blob([svg], {type:'image/svg+xml'}))
+    </script>
+    """)
+  try await waitForModel("the panel image loaded", timeout: .seconds(10)) { !probe.sent.isEmpty }
+  let png = try await host.snapshot(forRunPicture: true)
+  let bitmap = try #require(NSBitmapImageRep(data: png))
+  #expect(bitmap.pixelsWide == 1600)
+  #expect(bitmap.pixelsHigh == 1040)
+  let values = (20..<100).compactMap { bitmap.colorAt(x: $0, y: 20)?.usingColorSpace(.deviceRGB)?.redComponent }
+  let edges = zip(values, values.dropFirst()).filter { abs($0 - $1) > 0.45 }
+  #expect(edges.count >= 70)
+}
+
 @MainActor @Test func panelReadsDawnWasmBySession() async throws {
   let presentation = CardViewPresentation()
   let view = opening(type: .dawn)
@@ -289,7 +321,7 @@ func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
 }
 
 // A small Wasm module with one page of memory and the required view exports.
-@MainActor @Test func dawnModuleChecksAllowedImportsWithoutAGPU() throws {
+private func testDawnModule(_ imports: [(String, String, UInt8)]) -> [UInt8] {
   func section(_ id: UInt8, _ data: [UInt8]) -> [UInt8] {
     // The size as unsigned LEB128.
     var size: [UInt8] = [], rest = data.count
@@ -311,33 +343,50 @@ func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
     [0x7f, 0x7f],
   ]
   let types: [UInt8] = [UInt8(parameters.count)] + parameters.flatMap { [0x60, UInt8($0.count)] + $0 + [1, 0x7f] }
-  /// `imports`: module, name and type index of each function import.
-  func module(_ imports: [(String, String, UInt8)]) -> [UInt8] {
-    var bytes: [UInt8] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
-    bytes += section(1, types)
-    if !imports.isEmpty {
-      bytes += section(2, [UInt8(imports.count)] + imports.flatMap { name($0.0) + name($0.1) + [0, $0.2] })
-    }
-    bytes += section(3, [4, 0, 1, 2, 3])
-    bytes += section(5, [1, 0, 1])
-    var exports: [UInt8] = [5] + name("memory") + [2, 0]
-    for (index, member) in ["abi", "start", "resize", "draw"].enumerated() {
-      exports += name("tsugumi_view_" + member) + [0, UInt8(index + imports.count)]
-    }
-    bytes += section(7, exports)
-    bytes += section(10, [4] + Array(repeating: [4, 0, 0x41, 0, 0x0b], count: 4).flatMap { $0 })
-    return bytes
+
+  var bytes: [UInt8] = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
+  bytes += section(1, types)
+  if !imports.isEmpty {
+    bytes += section(2, [UInt8(imports.count)] + imports.flatMap { name($0.0) + name($0.1) + [0, $0.2] })
   }
-  #expect(dawnModuleError(module([])) == nil)
-  let diagnostic = try #require(dawnModuleError(module([("env", "x", 0)])))
+  bytes += section(3, [4, 0, 1, 2, 3])
+  bytes += section(5, [1, 0, 1])
+  var exports: [UInt8] = [5] + name("memory") + [2, 0]
+  for (index, member) in ["abi", "start", "resize", "draw"].enumerated() {
+    exports += name("tsugumi_view_" + member) + [0, UInt8(index + imports.count)]
+  }
+  bytes += section(7, exports)
+  bytes += section(10, [4] + Array(repeating: [4, 0, 0x41, 0, 0x0b], count: 4).flatMap { $0 })
+  return bytes
+}
+
+@MainActor @Test func dawnModuleChecksAllowedImportsWithoutAGPU() throws {
+  #expect(dawnModuleError(testDawnModule([])) == nil)
+  let diagnostic = try #require(dawnModuleError(testDawnModule([("env", "x", 0)])))
   #expect(diagnostic.contains("env"))
   // notify, drag_regions, request_size and copy are in the view ABI.
-  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_notify", 4),
+  #expect(dawnModuleError(testDawnModule([("tsugumi", "tsugumi_view_notify", 4),
                                   ("tsugumi", "tsugumi_view_drag_regions", 6),
                                   ("tsugumi", "tsugumi_view_request_size", 6),
                                   ("tsugumi", "tsugumi_view_copy", 5)])) == nil)
-  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_notify", 3)]))?.contains("tsugumi_view_notify") == true)
-  #expect(dawnModuleError(module([("tsugumi", "tsugumi_view_paste", 5)])) != nil)
+  #expect(dawnModuleError(testDawnModule([("tsugumi", "tsugumi_view_notify", 3)]))?.contains("tsugumi_view_notify") == true)
+  #expect(dawnModuleError(testDawnModule([("tsugumi", "tsugumi_view_paste", 5)])) != nil)
+}
+
+@MainActor @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+func runPictureRendersTheWasmViewAtHigherDensity() async throws {
+  let host = DawnViewHost(wasm: Data(testDawnModule([])), flags: 0, recipients: [], testClock: DawnTestClock(), sendToCard: { _, _ in })
+  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 260),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+  window.contentView = host.view
+  defer { host.close(); window.orderOut(nil) }
+  let png = try await host.snapshot(forRunPicture: true)
+  let bitmap = try #require(NSBitmapImageRep(data: png))
+  #expect(bitmap.pixelsWide == 1600 && bitmap.pixelsHigh == 1040)
+  let original = try await host.snapshot()
+  let native = try #require(NSBitmapImageRep(data: original))
+  #expect(CGFloat(native.pixelsWide) == 400 * window.backingScaleFactor)
+  #expect(CGFloat(native.pixelsHigh) == 260 * window.backingScaleFactor)
 }
 
 @Test func dawnMapsPhysicalKeysToUSBHID() {

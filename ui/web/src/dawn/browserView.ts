@@ -193,8 +193,8 @@ export class BrowserView implements LiveViewRenderer {
     return this.sendEvent(event, this.now())
   }
 
-  async snapshot(): Promise<Uint8Array<ArrayBuffer>> {
-    const png = await this.command({ type: 'snapshot' })
+  async snapshot(forRunPicture = false): Promise<Uint8Array<ArrayBuffer>> {
+    const png = await this.command({ type: 'snapshot', forRunPicture })
     if (!png) throw new Error('The Dawn view returned no snapshot')
     return png
   }

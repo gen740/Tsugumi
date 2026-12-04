@@ -326,16 +326,25 @@ export class DawnViewInstance {
     }
   }
 
-  async snapshot(): Promise<Uint8Array<ArrayBuffer>> {
+  async snapshot(forRunPicture = false): Promise<Uint8Array<ArrayBuffer>> {
     if (this.stopped) throw new Error('The Dawn view is closed')
-    const { width, height } = this.canvas
+    const original = { width: this.canvas.width, height: this.canvas.height, scale: this.scale }
+    // Keep the logical viewport when rendering a run picture for an enlarged window.
+    // Match the macOS renderer's density and bound the extra readback and PNG size.
+    const factor = forRunPicture ? Math.max(1, Math.min(4 / original.scale,
+      2048 / Math.max(original.width, original.height), Math.sqrt(2_500_000 / (original.width * original.height)))) : 1
+    const width = Math.max(1, Math.round(original.width * factor))
+    const height = Math.max(1, Math.round(original.height * factor))
     const size = [width, height, 1]
     const bytesPerRow = Math.ceil(width * 4 / 256) * 256
     const texture = this.device.createTexture({ size, format: this.format, usage: renderAttachment | copySrc })
     let buffer: GpuReadBuffer | undefined
     try {
       try {
-        this.wantsFrame = this.drawTarget(texture.createView(), this.time(absoluteNow() + this.refreshPeriod))
+        const at = this.time(absoluteNow() + this.refreshPeriod)
+        if (factor > 1) this.call('resize', width, height, original.scale * factor, at)
+        this.wantsFrame = this.drawTarget(texture.createView(), at)
+        if (factor > 1) this.call('resize', original.width, original.height, original.scale, at)
         this.updateTextArea()
         if (this.wantsFrame) this.scheduleDraw()
       } catch (error) {
