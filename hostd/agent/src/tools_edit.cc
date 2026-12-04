@@ -232,6 +232,7 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
       }
       json::Members note{{"id", json::Quote(note_id)},
                          {"scope", json::Quote("")},
+                         {"card", json::Quote(key)},
                          {"text", json::Get(args, "text", "\"\"")},
                          {"color", json::Quote("yellow")},
                          {"width", "240"},

@@ -11,7 +11,7 @@ import { Layout } from '../../shared/gen/tsugumi/layout/layout'
 import { arr, get, isObj, J, JObj, num, obj, str } from '../../shared/json'
 
 const placeKeys = ['x', 'y', 'inputOrder', 'outputOrder'] as const
-const noteKeys = ['id', 'scope', 'color', 'x', 'y', 'width', 'height', 'fontSize'] as const
+const noteKeys = ['id', 'scope', 'card', 'color', 'x', 'y', 'width', 'height', 'fontSize'] as const
 
 /** One value as JSON: numbers keep their value, absent ones are left out. */
 function value(v: unknown): J | undefined {

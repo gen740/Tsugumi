@@ -216,11 +216,15 @@ TEST(HostLayout, SchemaRejectsIncompleteAndUnknownPresentationFields) {
 
 TEST(HostLayout, SavingClientRemovesOnlyDeletedCardReferences) {
   const auto text =
-      R"({"cards":{"a":{"x":1,"y":2},"a/child":{"x":3,"y":4},"ab":{"x":5,"y":6}},"boundaries":{"a":{"inputs":{"x":1,"y":2}}},"groups":[{"id":"g","cards":["a","ab"],"outputs":[{"card":"a","port":"x"},{"card":"ab","port":"y"}]}]})";
+      R"({"notes":[{"id":"n","card":"a","width":122,"height":535}],"cards":{"a":{"x":1,"y":2},"a/child":{"x":3,"y":4},"ab":{"x":5,"y":6}},"boundaries":{"a":{"inputs":{"x":1,"y":2}}},"groups":[{"id":"g","cards":["a","ab"],"outputs":[{"card":"a","port":"x"},{"card":"ab","port":"y"}]}]})";
   const auto result = ::tsugumi::json::Object(ValidateLayout(text, {"a"}));
   EXPECT_EQ(::tsugumi::json::Object(result.at("cards")).size(), 1u);
   EXPECT_TRUE(::tsugumi::json::Object(result.at("cards")).contains("ab"));
   EXPECT_TRUE(::tsugumi::json::Object(result.at("boundaries")).empty());
+  const auto note =
+      ::tsugumi::json::Object(::tsugumi::json::Array(result.at("notes")).at(0));
+  EXPECT_FALSE(note.contains("card"));
+  EXPECT_EQ(note.at("height"), "535");
   const auto group = ::tsugumi::json::Object(
       ::tsugumi::json::Array(result.at("groups")).at(0));
   EXPECT_EQ(::tsugumi::json::Array(group.at("cards")).size(), 1u);

@@ -248,7 +248,7 @@ auto InspectSummary(const json::Members& snapshot,
   const auto view = layout.starts_with('"') ? json::String(layout) : layout;
   const auto layout_view = view.empty() ? json::Members{} : json::Object(view);
   if (wanted("notes")) {
-    // Each note with the Card nearest to it on the canvas.
+    // Prefer the saved Card relation; free notes have only a canvas position.
     const auto places = json::Object(json::Get(layout_view, "cards", "{}"));
     std::vector<std::string> notes;
     for (const auto& raw : json::Array(json::Get(layout_view, "notes", "[]"))) {
@@ -256,7 +256,9 @@ auto InspectSummary(const json::Members& snapshot,
       json::Members note{{"id", json::Get(place, "id")},
                          {"text", json::Get(place, "text", "\"\"")}};
       const auto x = json::Get(place, "x"), y = json::Get(place, "y");
-      if (x != "null" && y != "null") {
+      if (place.contains("card")) {
+        note["near"] = place.at("card");
+      } else if (x != "null" && y != "null") {
         const auto nx = std::stod(x), ny = std::stod(y);
         double best = 0;
         std::string near;

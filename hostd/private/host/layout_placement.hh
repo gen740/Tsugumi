@@ -102,6 +102,9 @@ auto cover(const std::vector<FlowRect>& rects) -> FlowRect;
 // Whether the rectangles come within `gap` of each other.
 auto hits(const FlowRect& r, const FlowRect& o, double gap) -> bool;
 
+auto clear_box(const FlowRect& r, const std::vector<FlowRect>& obstacles,
+               const std::vector<Line>& lines) -> bool;
+
 // The free place for a box nearest `near` that grows the drawing the least.
 auto place_box(double across_size, double along_size, const FlowRect& near,
                const std::vector<FlowRect>& obstacles,

@@ -181,6 +181,23 @@ auto layout_without_cards(const std::string& text,
   for (auto& [field, value] : root.value()) {
     if (field == "cards" || field == "boundaries") {
       value = cards_by_key(value);
+    } else if (field == "notes") {
+      schema::v::Array<Object> notes;
+      as(value, notes);
+      for (auto& note : notes.value()) {
+        schema::v::String scope;
+        for (const auto& [name, member] : note)
+          if (name == "scope") as(member, scope);
+        std::erase_if(note.entries(), [&](const auto& member) {
+          if (member.first != "card") return false;
+          schema::v::String id;
+          as(member.second, id);
+          return !follow(scope.value().empty()
+                             ? id.value()
+                             : scope.value() + "/" + id.value());
+        });
+      }
+      value = schema::capture(schema::encode(notes));
     } else if (field == "groups") {
       schema::v::Array<Object> groups;
       as(value, groups);

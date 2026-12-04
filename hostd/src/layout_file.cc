@@ -68,6 +68,8 @@ void check_coordinates(const Tsugumi::Layout::Layout& layout) {
   if (const auto* notes = layout.notes())
     for (const auto* note : *notes) {
       check_position(*note);
+      if (note->card() && !valid_name(note->card()->string_view()))
+        throw LayoutFailure("layout: invalid note Card");
       if (note->scope()) check_scope(note->scope()->string_view());
       for (const auto size : {note->width(), note->height(), note->fontSize()})
         if (size && !std::isfinite(*size))

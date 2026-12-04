@@ -41,38 +41,51 @@ auto fixture(const char* name) -> std::vector<Json> {
   return array(
       schema::capture(std::string(std::istreambuf_iterator<char>(f), {})));
 }
-TEST(Layout, ArrangeKeepsNotesInReadingOrderAndClearsTheTallestInEachRow) {
+TEST(Layout, ArrangeReservesMeasuredNotesBesideTheirCards) {
   Scene scene;
   scene.snap = true;
-  scene.cards.push_back({"source", 0, 0, 240, 80, {}, {{"out", 120, 80}}});
-  scene.cards.push_back({"sink", 0, 0, 240, 80, {{"in", 120, 0}}, {}});
-  scene.wires.push_back({"source", "out", "sink", "in"});
+  for (int i = 0; i < 35; ++i) {
+    const auto id = std::to_string(i);
+    scene.cards.push_back(
+        {id, 0, 0, 240, 80, {{"in", 120, 0}}, {{"out", 120, 80}}});
+    if (i % 7) scene.wires.push_back({std::to_string(i - 1), "out", id, "in"});
+  }
   for (int i = 0; i < 20; ++i)
-    scene.notes.push_back(
-        {std::to_string(i), 0, 0, 240, i % 3 ? 120.0 : 385.0});
-
+    scene.notes.push_back({"note-" + std::to_string(i), 0, 0,
+                           180.0 + (i % 4) * 100, 110.0 + (i % 3) * 215,
+                           std::to_string(i / 2)});
+  scene.notes.push_back({"free", -800, -800, 170, 120});
+  scene.notes.push_back({"overlap", -800, -800, 250, 400});
   const auto result = arrange(scene);
   ASSERT_EQ(result.notes.size(), scene.notes.size());
-  double bottom = result.notes.front().y;
-  int rows = 1;
-  for (size_t i = 0; i < result.notes.size(); ++i) {
-    const auto& p = result.notes[i];
-    const auto& n = scene.notes[i];
-    EXPECT_EQ(p.id, n.id);
-    if (i && result.notes[i - 1].y == p.y) {
-      EXPECT_GE(p.x, result.notes[i - 1].x + scene.notes[i - 1].width + 20);
-    } else if (i) {
-      ++rows;
-      EXPECT_GE(p.y, bottom + 20);
-      EXPECT_EQ(p.x, result.notes.front().x);
+  std::map<std::string, Place> positions;
+  for (const auto& p : result.cards) positions[p.id] = p;
+  for (const auto& p : result.notes) positions[p.id] = p;
+  std::vector<Rect> occupied;
+  for (const auto& p : result.cards) occupied.push_back({p.x, p.y, 240, 80});
+  for (const auto& n : scene.notes) {
+    const auto& p = positions.at(n.id);
+    if (!n.card.empty()) {
+      const auto& card = positions.at(n.card);
+      EXPECT_EQ(p.x, card.x + 260);
+      EXPECT_GE(p.y, card.y);
     }
-    bottom = std::max(bottom, p.y + n.height);
-    for (const auto& c : result.cards)
-      EXPECT_FALSE(p.x < c.x + 240 && c.x < p.x + n.width && p.y < c.y + 80 &&
-                   c.y < p.y + n.height);
+    for (const auto& r : occupied)
+      EXPECT_FALSE(p.x < r.x + r.width && r.x < p.x + n.width &&
+                   p.y < r.y + r.height && r.y < p.y + n.height)
+          << n.id;
+    occupied.push_back({p.x, p.y, n.width, n.height});
   }
-  EXPECT_GT(rows, 1);
-  EXPECT_LT(rows, 20);
+  EXPECT_EQ(positions.at("free").x, -800);
+  EXPECT_EQ(positions.at("free").y, -800);
+  for (auto& n : scene.notes) {
+    n.x = positions.at(n.id).x;
+    n.y = positions.at(n.id).y;
+  }
+  for (const auto& p : arrange(scene).notes) {
+    EXPECT_EQ(p.x, positions.at(p.id).x);
+    EXPECT_EQ(p.y, positions.at(p.id).y);
+  }
 }
 
 TEST(Layout, RouterMatchesPresentationPaths) {

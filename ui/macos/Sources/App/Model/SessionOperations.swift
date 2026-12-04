@@ -270,12 +270,14 @@ extension ProjectSession {
     return id
   }
 
-  func addNote(in scope: [String], at p: CGPoint) async throws -> String {
+  func addNote(in scope: [String], at p: CGPoint, card: CardKey? = nil) async throws -> String {
     let id = try await reserveReference(.note)
-    try await operateLayoutEntity(scope, "notes", id, old: nil, new: .object([
+    var note = JSONValue.object([
       ("id", .string(id)), ("scope", .string("")), ("text", .string(String(localized: "メモ"))), ("color", .string("yellow")),
       ("x", .real(p.x)), ("y", .real(p.y)), ("width", .real(240)), ("height", .real(120)),
-    ]))
+    ])
+    if let card { note["card"] = .string(layoutKey(card)) }
+    try await operateLayoutEntity(scope, "notes", id, old: nil, new: note)
     return id
   }
 

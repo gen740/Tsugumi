@@ -154,15 +154,40 @@ struct StickyNoteView: View {
 
   static func fontSize(_ note: JSONValue) -> CGFloat { CGFloat(note["fontSize"]?.double ?? 13) }
 
+  // Measure the same Markdown used on the canvas once per text, width and font.
+  // Saved height is the person's minimum; a long note can grow to fit its text.
+  @MainActor private static let heights = NSCache<NSArray, NSNumber>()
+
+  @MainActor static func size(_ note: JSONValue) -> CGSize {
+    let width = max(1, note["width"]?.double ?? 240)
+    let font = fontSize(note), text = note["text"]?.string ?? ""
+    let key: NSArray = [text, width, font]
+    let height: Double
+    if let cached = heights.object(forKey: key) {
+      height = cached.doubleValue
+    } else {
+      let view = MarkdownView(text: text, fontSize: font)
+        .frame(width: max(1, width - 20), alignment: .topLeading)
+        .fixedSize(horizontal: false, vertical: true)
+      height = ceil(NSHostingView(rootView: view).fittingSize.height) + 20
+      heights.countLimit = 512
+      heights.setObject(NSNumber(value: height), forKey: key)
+    }
+    return CGSize(width: width, height: max(note["height"]?.double ?? 120, height))
+  }
+
+  @Environment(\.displayScale) private var displayScale
+
   var body: some View {
-    // Cut at the note's size (no scroll bar on the canvas; resize to see more).
     RoundedRectangle(cornerRadius: 6 * z)
       .fill(noteColor(note["color"]?.string).opacity(0.28))
       .overlay(alignment: .topLeading) {
-        MarkdownView(text: note["text"]?.string ?? "", fontSize: Self.fontSize(note) * z)
-          .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
-          .clipped()
-          .padding(10 * z)
+        MarkdownView(text: note["text"]?.string ?? "", fontSize: Self.fontSize(note))
+          .frame(width: max(1, Self.size(note).width - 20), alignment: .topLeading)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(10)
+          .environment(\.displayScale, displayScale * z)
+          .scaleEffect(z, anchor: .topLeading)
       }
       .contentShape(Rectangle())
       .overlay(RoundedRectangle(cornerRadius: 6 * z).strokeBorder(noteColor(note["color"]?.string).opacity(0.5)))

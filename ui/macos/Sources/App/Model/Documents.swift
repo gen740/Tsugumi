@@ -44,7 +44,7 @@ enum Documents {
     if !boundaries.isEmpty { view.append(("boundaries", .object(boundaries))) }
     if let b = l.boundary { view.append(("boundary", bars(b))) }
     let placed: [JSONValue] = l.notes.map { n in
-      object([("id", .string(n.id)), ("scope", n.scope.map { .string($0) }), ("text", notes[n.id].map { .string($0) }),
+      object([("id", .string(n.id)), ("scope", n.scope.map { .string($0) }), ("card", n.card.map { .string($0) }), ("text", notes[n.id].map { .string($0) }),
               ("color", n.color.map { .string($0) }), ("x", number(n.x)), ("y", number(n.y)),
               ("width", number(n.width)), ("height", number(n.height)), ("fontSize", number(n.fontSize))])
     }

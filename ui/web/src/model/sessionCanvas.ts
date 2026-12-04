@@ -10,6 +10,7 @@ import { D } from '../wire/rpc'
 import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
 import { type CardKey, key, path, portTypeName } from './documentValues'
+import { noteRect } from './noteGeometry'
 import { prefs } from './prefs'
 import { runMark } from './runMark'
 import { cardPermissions } from './permissions'
@@ -57,7 +58,7 @@ export abstract class SessionCanvas extends SessionRuns {
     })
     const notes = this.notes(scope).flatMap((n) => {
       const id = str(get(n, 'id'))
-      return id ? [{ id, x: dbl(get(n, 'x')) ?? 0, y: dbl(get(n, 'y')) ?? 0, width: dbl(get(n, 'width')) ?? 240, height: dbl(get(n, 'height')) ?? 120 }] : []
+      return id ? [{ id, ...noteRect(n) }] : []
     })
     const bar = (side: string): LayoutBar | undefined => {
       if (!scope.length) return undefined

@@ -4,6 +4,7 @@
 import { arr, dbl, get, isObj, J, str } from '../../shared/json'
 import { D } from '../wire/rpc'
 import { Camera, CardGeometry, CardNodeData, fitCamera, isDraftWire, NEW_PORT, Pt, Rect, union, WireRouter } from './canvasKit'
+import { noteRect } from './noteGeometry'
 import { Observable } from './observable'
 import { ShortcutAction } from './prefs'
 import { portTypeName, CardKey, key, path } from './documentValues'
@@ -14,6 +15,7 @@ import type { WorkflowTab } from './workspace'
 import { L } from '../i18n'
 
 export type { Camera }
+export { noteRect }
 
 // ---- Scene: where everything of a scope is (world units) ------------------------------
 
@@ -58,10 +60,6 @@ export interface SceneDrag {
 const LIVE = [D.CardState.waiting, D.CardState.ready, D.CardState.preparing, D.CardState.running]
 
 const intersects = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-
-export const noteRect = (n: J | undefined): Rect => ({
-  x: dbl(get(n, 'x')) ?? 0, y: dbl(get(n, 'y')) ?? 0, width: dbl(get(n, 'width')) ?? 240, height: dbl(get(n, 'height')) ?? 120,
-})
 
 const inset = (r: Rect, dx: number, dy: number): Rect => ({ x: r.x + dx, y: r.y + dy, width: r.width - 2 * dx, height: r.height - 2 * dy })
 const contains = (r: Rect, p: Pt) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
@@ -515,8 +513,8 @@ export class CanvasController extends Observable implements CanvasOverlay {
     return this.world({ x: this.size.width / 2 - 120, y: this.size.height / 2 - 60 })
   }
 
-  addNote(at?: Pt) {
-    void this.session.addNote(this.tab.scope, at ?? this.middle()).then(id => this.set('editingNote', id)).catch(e => this.session.cardEditFailed(e))
+  addNote(at?: Pt, card?: string) {
+    void this.session.addNote(this.tab.scope, at ?? this.middle(), card).then(id => this.set('editingNote', id)).catch(e => this.session.cardEditFailed(e))
   }
 
   /** ⌘F: the Card search box. */
