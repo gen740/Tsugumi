@@ -8,12 +8,40 @@ from harness.file_events import TIMEOUT
 from harness.scenario import Project, run as start
 from projects import card, card_in_card, conn, run_and_wait, wait_run, write
 from Tsugumi.Data.CardState import CardState
+from Tsugumi.RPC.ExperimentReuse import ExperimentReuse
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
 from Tsugumi.RPC.RunRecordCategory import RunRecordCategory
 from test_rpc_scheduler import record
 from tsugumi_client import RpcFailure, new_id, path, text
 from Tsugumi.Data.RunState import RunState
+
+
+def test_experiment_preview_tracks_available_recordings(core_factory, project):
+    write(project, defs={
+        "start": {"type": "trigger"},
+        "off": {"type": "collect", "recordIO": "off"},
+        "saved": {"type": "collect", "recordIO": "on"},
+    }, cards=[card("start", "start"), card("off", "off"), card("direct", "saved"), card("next", "saved")],
+        conns=[conn("start", "out", "off", "in"), conn("start", "out", "direct", "in"),
+               conn("off", "out", "next", "in")])
+    client = core_factory().connect()
+
+    def preview():
+        plan = client.call("RunPlanRequest", card=path("start"), previewReuse=True)
+        return {text(row.card.segments[0]): row.reason for row in plan.experiment}
+
+    reasons = ExperimentReuse
+    assert preview() == {"start": reasons.rerun_recording_off, "direct": reasons.rerun_no_recording,
+                         "off": reasons.rerun_recording_off,
+                         "next": reasons.rerun_no_recording}
+    run, status = run_and_wait(client, "start")
+    assert status.state == RunState.succeeded
+    assert preview() == {"start": reasons.rerun_recording_off, "direct": reasons.candidate,
+                         "off": reasons.rerun_recording_off,
+                         "next": reasons.pending_upstream}
+    client.call("RunCategoryDeleteRequest", runId=run, category=RunRecordCategory.Values, opId=new_id())
+    assert preview()["next"] == reasons.rerun_no_recording
 
 
 def test_nested_recordings_survive_restart(core_factory, project):

@@ -1408,6 +1408,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                         HelperReader(project, stop, revision));
   };
   std::optional<host::SaveBase> inspected;
+  if (call.name == "run_plan") args.try_emplace("preview_reuse", "true");
   if (call.name == "run") {
     const auto mode = json::Text(args, "mode");
     if (mode != "workflow" && mode != "experiment")

@@ -169,6 +169,7 @@ class History {
   };
   static auto index_recording(sql::Db& db, const RunBatchData& batch,
                               const std::string& signature) -> void;
+  static auto has_first_recording(sql::Db& db, const CardPath& card) -> bool;
   static auto recording(sql::Db& db, const RunBatchData& batch,
                         const std::string& signature)
       -> std::optional<Recording>;

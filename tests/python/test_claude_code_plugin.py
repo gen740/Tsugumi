@@ -367,6 +367,46 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
         user.close()
 
 
+@pytest.mark.parametrize("problem,hint", [("missing", "Check the socket path"),
+                                          ("refused", "No service is listening"),
+                                          ("denied", "Check client access")])
+def test_catalog_explains_unreachable_host(tmp_path, problem, hint):
+    import flatbuffers
+    from Tsugumi.Host.EnsureOutcome import EnsureOutcome
+    from Tsugumi.Host.EnsureReply import EnsureReplyT
+    from Tsugumi.Host.HostReady import HostReadyT
+
+    if problem == "denied" and os.getuid() == 0:
+        pytest.skip("root can access a mode-000 folder")
+    # Report a ready host whose endpoint has since disappeared or become inaccessible.
+    with tempfile.TemporaryDirectory(dir=os.environ["TSUGUMI_SOCKET_DIR"]) as folder:
+        endpoint = str(Path(folder) / "agent.sock")
+        if problem != "missing":
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(endpoint)
+        ready = HostReadyT()
+        ready.unixSocket = endpoint
+        reply = EnsureReplyT()
+        reply.outcomeType, reply.outcome = EnsureOutcome.HostReady, ready
+        builder = flatbuffers.Builder(256)
+        builder.FinishSizePrefixed(reply.Pack(builder))
+        payload = tmp_path / "ready.bin"
+        payload.write_bytes(bytes(builder.Output()))
+        host = tmp_path / "hostd"
+        host.write_text("#!/bin/sh\nexec /bin/cat " + shlex.quote(str(payload)) + "\n")
+        host.chmod(0o700)
+        mcp = MCPServer(tmp_path, TSUGUMI_HOSTD=str(host))
+        try:
+            if problem == "denied":
+                os.chmod(folder, 0)
+            assert "result" in mcp.request("initialize")
+            error = mcp.request("tools/list")["error"]["message"]
+            assert endpoint in error and hint in error
+        finally:
+            os.chmod(folder, 0o700)
+            mcp.close()
+
+
 def test_catalog_finishes_after_stdin_closes(plugin):
     mcp, _ = plugin
     request = mcp.send("tools/list")

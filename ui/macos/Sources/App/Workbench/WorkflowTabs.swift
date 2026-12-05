@@ -564,11 +564,14 @@ struct EnvironmentProblemView: View {
 @MainActor
 enum RunActions {
   /// The whole document runs from its root trigger, whichever scope is shown.
-  static func runAll(_ s: ProjectSession, reuseRecorded: Bool? = nil) {
-    let trigger = s.cards(in: []).first { c in
+  static func rootTrigger(_ s: ProjectSession) -> String? {
+    s.cards(in: []).first { c in
       c["id"]?.string.map { s.kind(key([$0])) } == .trigger
-    }
-    guard let id = trigger?["id"]?.string else {
+    }?["id"]?.string
+  }
+
+  static func runAll(_ s: ProjectSession, reuseRecorded: Bool? = nil) {
+    guard let id = rootTrigger(s) else {
       s.notice = .info(String(localized: "全体を実行するには最上位の Workflow に開始 Card（trigger）を置いてください。"))
       return
     }

@@ -35,6 +35,15 @@ namespace frame = rpc::frame;
 using Clock = std::chrono::steady_clock;
 constexpr size_t kPendingSendBytes = 64u << 20;
 
+auto UnixConnectError(const std::string& path, int error) -> std::runtime_error {
+  std::string hint;
+  if (error == ENOENT) hint = ". Check the socket path and start the service.";
+  if (error == ECONNREFUSED) hint = ". No service is listening. Restart the service and retry.";
+  if (error == EACCES || error == EPERM)
+    hint = ". Check client access to the socket and its parent directory.";
+  return std::runtime_error("cannot connect to Unix socket " + path + ": " + std::strerror(error) + hint);
+}
+
 auto RandomBytes(size_t count) -> Bytes {
   std::random_device random;
   Bytes result(count);
@@ -239,16 +248,16 @@ class NativeTransport final : public Transport {
       if (::connect(fd, reinterpret_cast<const sockaddr*>(&address),
                     sizeof address) == 0)
         return;
-      if (errno != EINPROGRESS)
-        throw std::runtime_error("cannot connect to Unix socket");
+      if (errno != EINPROGRESS) throw UnixConnectError(path, errno);
       while (true) {
         CheckOpen();
         if (!Wait(POLLOUT)) continue;
         CheckOpen();
         int error = 0;
         socklen_t size = sizeof error;
-        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error)
-          throw std::runtime_error("cannot connect to Unix socket");
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) != 0)
+          throw UnixConnectError(path, errno);
+        if (error) throw UnixConnectError(path, error);
         return;
       }
     }

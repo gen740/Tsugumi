@@ -588,11 +588,12 @@ table EvaluateNixRequest {
   build:bool = false (id: 3);
 }
 
-/// -> RunPlanResult. List the Cards a run from card would reach. propagate default true.
+/// -> RunPlanResult. List reachable Cards and optionally preview saved I/O reuse for an Experiment. propagate default true.
 table RunPlanRequest {
   at_rev:uint64 = null (id: 0);
   card:Tsugumi.Data.CardPath (id: 1, required);
   propagate:bool = null (id: 2);
+  preview_reuse:bool = null (id: 3);
 }
 
 /// -> RunAccepted. Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone.
@@ -1054,12 +1055,25 @@ table OutputTypesResult {
   error:string (id: 3);
 }
 
+/// Preview of each Card's first activation, if reached. The definition and
+/// actual inputs must still match at execution.
+enum ExperimentReuse:ubyte {
+  candidate, rerun_recording_off, rerun_no_recording, rerun_shared_worker,
+  rerun_packed, pending_upstream
+}
+
+table CardReusePreview {
+  card:Tsugumi.Data.CardPath (id: 0, required);
+  reason:ExperimentReuse = candidate (id: 1);
+}
+
 table RunPlanResult {
   rev:uint64 = null (id: 0);
   targets:[Tsugumi.Data.CardPath] (id: 1, required);
   starts:[Tsugumi.Data.CardPath] (id: 2, required);
   build_candidates:[Tsugumi.Data.CardPath] (id: 3, required);
   diagnostics:[Tsugumi.Data.Diagnostic] (id: 4, required);
+  experiment:[CardReusePreview] (id: 5);
 }
 
 table RunSummary {
