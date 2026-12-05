@@ -183,6 +183,45 @@ def test_a_repository_that_does_not_open_is_left_as_it_is(tmp_path, damage):
     assert git_files(tree_bytes(root)) == git_files(before)
 
 
+def test_agent_checkout_preserves_exclusions_and_protected_files(tmp_path, core_factory):
+    root = tmp_path / "project"
+    builtin_project(root)
+    document = root / "tsugumi.json"
+    settings = json.loads(document.read_text())
+    settings.update(agentExclude=[".git", ".DS_Store"], trackedPaths=[".DS_Store"])
+    document.write_text(json.dumps(settings))
+    metadata = root / ".DS_Store"
+    metadata.write_bytes(b"first")
+    c = core_factory(project_root=root).connect()
+    first = text(graph(c).head)
+    metadata.write_bytes(b"changed")
+    revision = c.call("ProjectInspectRequest").rev
+
+    def checkout(target, protected):
+        return c.call("VersionCheckoutRequest", baseRev=revision, opId=new_id(),
+                      origin="agent", commit=target, protectedPaths=protected)
+
+    with pytest.raises(RpcFailure) as denied:
+        checkout(first, [".DS_Store"])
+    assert denied.value.kind == "permission_denied"
+    assert metadata.read_bytes() == b"changed" and text(graph(c).head) == first
+
+    # Simulate an older version with different human-owned access settings.
+    settings["agentExclude"] = []
+    document.write_text(json.dumps(settings))
+    git(root, "add", "tsugumi.json")
+    git(root, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+        "commit", "-m", "Historical settings")
+    older = git(root, "rev-parse", "HEAD").strip()
+    git(root, "reset", "--quiet", first, "--", "tsugumi.json")
+    git(root, "restore", "--source", first, "--worktree", "tsugumi.json")
+    metadata.write_bytes(b"first")
+    with pytest.raises(RpcFailure) as denied:
+        checkout(older, [".DS_Store"])
+    assert denied.value.kind == "permission_denied"
+    assert json.loads(document.read_text())["agentExclude"] == [".git", ".DS_Store"]
+
+
 def test_runs_commit_note_and_branch(tmp_path, core_factory):
     """Runs record their saved version and checkout can start a separate branch."""
     root = tmp_path / "p"

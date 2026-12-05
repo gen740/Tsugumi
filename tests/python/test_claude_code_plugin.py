@@ -704,6 +704,9 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
         canvas = tsugumi("project", "--help")
         assert canvas.returncode == 0 and "  project delete cards - " in canvas.stdout, canvas.stdout
         rev = json.loads(inspected.stdout)["value"]["rev"]
+        versions = tsugumi("versions", "graph")
+        assert versions.returncode == 0, versions.stdout
+        before = json.loads(versions.stdout)["value"]["head"]
         deleted = tsugumi("project", "delete", "cards", "--base-rev", str(rev), "--cards", "a")
         assert deleted.returncode == 0, deleted.stdout
         assert not (tmp_path / "proj/definitions/a").exists()
@@ -712,6 +715,13 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
         assert document["canvas"]["connections"] == []
         stale = tsugumi("project", "delete", "cards", "--base-rev", str(rev), "--cards", "b")
         assert stale.returncode == 1 and "revision_conflict" in stale.stdout, stale.stdout
+        # The default .git exclusion hides repository files; the Agent can
+        # still restore a known version over the remote tool interface.
+        current = json.loads(tsugumi("project", "inspect").stdout)["value"]["rev"]
+        restored = tsugumi("versions", "checkout", "--commit", before[:7], "--base-rev", str(current))
+        assert restored.returncode == 0, restored.stdout
+        assert (tmp_path / "proj/definitions/a/_card.json").is_file()
+        assert json.loads((tmp_path / "proj/tsugumi.json").read_text())["agentExclude"] == [".git", ".DS_Store"]
     finally:
         stop_resident_services(tmp_path)
 

@@ -491,6 +491,9 @@ table VersionCheckoutRequest {
   op_id:string (id: 1, required);
   origin:string (id: 2, required);
   commit:string (id: 3, required);
+  /// Host-owned checkout constraint. Preserve these project paths and the
+  /// current Agent exclusions when restoring a version on an Agent's behalf.
+  protected_paths:[string] (id: 4);
 }
 
 /// -> VersionGraph. List versions, newest first.

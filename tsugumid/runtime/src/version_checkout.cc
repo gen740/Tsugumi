@@ -268,7 +268,8 @@ auto Versions::export_commit(const std::string& commit,
 auto Versions::checkout(const std::string& commit, const std::string& op_id,
                         const std::function<void(const stdfs::path&)>& validate,
                         const std::function<void()>& commit_document,
-                        std::string_view fault) -> void {
+                        std::string_view fault,
+                        const std::vector<std::string>& protected_paths) -> void {
   std::lock_guard<std::mutex> l(mu_);
   Repo r;
   open(r, root_);
@@ -295,6 +296,27 @@ auto Versions::checkout(const std::string& commit, const std::string& op_id,
   Tree baseline;
   check(git_tree_lookup(GitOut(baseline), r.get(), &baseline_oid),
         "checkout baseline");
+
+  // The baseline includes the current uncommitted versioned files. Check
+  // before exporting a target or changing the index, worktree or branch.
+  if (!protected_paths.empty()) {
+    version_git::Diff changes;
+    check(git_diff_tree_to_tree(GitOut(changes), r.get(), baseline.get(),
+                                target_tree.get(), nullptr), "checkout paths");
+    for (size_t i = 0; i < git_diff_num_deltas(changes.get()); ++i) {
+      const auto* delta = git_diff_get_delta(changes.get(), i);
+      const auto overlaps = [&](std::string_view changed) {
+        return std::ranges::any_of(protected_paths, [&](const auto& path) {
+          return changed == path || changed.starts_with(path + "/") ||
+                 (path.starts_with(changed) && path.size() > changed.size() &&
+                  path[changed.size()] == '/');
+        });
+      };
+      if (overlaps(delta->old_file.path) || overlaps(delta->new_file.path))
+        throw Failed(FailureKind::permission_denied,
+                     "This version would change a protected project path");
+    }
+  }
 
   // Untracked and ignored paths survive an ordinary checkout. Give Git the
   // same input here and install this exact tree after validation.

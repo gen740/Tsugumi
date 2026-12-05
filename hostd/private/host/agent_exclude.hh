@@ -20,6 +20,7 @@ class AgentExclude {
                const ::tsugumi::json::Members& files = {});
   auto Contains(const std::filesystem::path& path) const -> bool;
   auto Check(const std::filesystem::path& path) const -> void;
+  auto VersionProtectedPaths() const -> std::vector<std::string>;
   auto CheckRequest(const std::string& name,
                     const ::tsugumi::json::Members& args,
                     bool recorded = false) const -> void;

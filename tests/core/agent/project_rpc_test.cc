@@ -2062,7 +2062,7 @@ TEST_F(AgentProjectFixture, ReloadApprovalCannotWidenADifferentPermissionSet) {
 TEST_F(AgentProjectFixture, ActsOnRunDataAndVersionsRunWithoutADecision) {
   StartProject(
       false,
-      R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
+      R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[".git",".DS_Store"],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
   const auto conversation = Conversation("operation-acts");
   auto act = [&](const std::string& name, const std::string& arguments) {
     SCOPED_TRACE(name);
