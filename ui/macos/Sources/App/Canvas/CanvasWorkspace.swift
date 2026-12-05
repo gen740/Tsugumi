@@ -280,6 +280,7 @@ struct CanvasRunControl: View {
   /// so a short run reads as one step instead of a flicker.
   @State private var shownActive = false
   @State private var activeSince = Date.distantPast
+  @State private var showsExperimentPlan = false
 
   var body: some View {
     let state = session.runStatus?.state ?? .idle
@@ -327,6 +328,15 @@ struct CanvasRunControl: View {
       .help(session.reuseWorkflowOutputs
         ? Text("実験モード：定義と入力が一致する Card の保存済み出力を使います。")
         : Text("通常モード：ワークフロー全体を実行します。"))
+      if session.reuseWorkflowOutputs && !session.runActive {
+        Button { showsExperimentPlan.toggle() } label: {
+          Image(systemName: "list.bullet").frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("実験の実行予定")
+        .help("実験の実行予定")
+        .popover(isPresented: $showsExperimentPlan) { ExperimentPlanView(session: session) }
+      }
       // Saved while it runs: the run keeps the revision it started with.
       if session.runActive, let s = session.runStatus, let rev = s.rev, let executed = s.executionRev, executed != session.executionRev {
         Text("実行中の版: rev \(rev)（編集は次の実行に反映）").font(.caption).foregroundStyle(.secondary).fixedSize()
@@ -465,6 +475,73 @@ struct CanvasBottomControls<Controls: View, Status: View>: View {
         status().frame(maxWidth: .infinity, alignment: .trailing)
         controls().fixedSize()
       }
+    }
+  }
+}
+
+private struct ExperimentPlanView: View {
+  let session: ProjectSession
+  @State private var rows: [Tsugumi_RPC_CardReusePreviewT] = []
+  @State private var message: String?
+  @State private var loading = true
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("実験の実行予定").font(.headline)
+      Text("各 Card の初回実行の見通しです。定義と入力が一致すれば保存済みの出力を使います。")
+        .font(.caption).foregroundStyle(.secondary)
+      if let message {
+        Text(message)
+      } else if loading {
+        ProgressView().controlSize(.small)
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(rows, id: \.card.path) { row in
+              HStack {
+                Text(session.displayPath(row.card.path))
+                Spacer()
+                Text(label(row.reason)).foregroundStyle(.secondary)
+              }
+            }
+          }
+        }
+        .frame(height: min(320, CGFloat(rows.count) * 26))
+      }
+    }
+    .padding().frame(width: 400)
+    .task(id: "\(session.rev)/\(session.dirty)/\(session.inlineDraft != nil)/\(session.recordingRevision)") {
+      loading = true
+      message = nil
+      do {
+        guard !session.dirty, session.inlineDraft == nil else {
+          message = String(localized: "変更を保存すると実行予定を確認できます。")
+          return
+        }
+        guard let trigger = RunActions.rootTrigger(session) else {
+          message = String(localized: "全体を実行するには最上位の Workflow に開始 Card（trigger）を置いてください。")
+          return
+        }
+        guard let client = session.client else { throw RPCError.disconnected }
+        let plan = try await client.experimentPlan(rev: session.rev, trigger: trigger)
+        guard !Task.isCancelled else { return }
+        rows = plan.experiment.compactMap { $0 }
+        loading = false
+      } catch {
+        if !Task.isCancelled { message = error.localizedDescription }
+      }
+    }
+  }
+
+  private func label(_ reason: Tsugumi_RPC_ExperimentReuse) -> String {
+    switch reason {
+    case .candidate: return String(localized: "再利用候補")
+    case .pendingUpstream: return String(localized: "上流の結果待ち")
+    case .rerunRecordingOff: return String(localized: "再実行 · 保存オフ")
+    case .rerunNoRecording: return String(localized: "再実行 · 記録なし")
+    case .rerunSharedWorker: return String(localized: "再実行 · ワーカー共有")
+    case .rerunPacked: return String(localized: "再実行 · 配布アプリ")
+    @unknown default: return String(localized: "不明")
     }
   }
 }

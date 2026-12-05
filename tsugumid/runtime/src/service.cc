@@ -1793,13 +1793,21 @@ void Service::version_checkout(RequestIn& req) {
                    {{"run_id", *active->run_id}});
     Store::Staged staged;
     PreparedSaveReply response;
+    std::vector<std::string> protected_paths;
+    if (r->protected_paths())
+      for (const auto* path : *r->protected_paths()) protected_paths.push_back(path->str());
     versions_->checkout(r->commit()->str(), op_id, [&](const stdfs::path& target) {
       staged = store_->stage_reload(op_id, r->origin()->str(), target);
+      if ((r->protected_paths() || r->origin()->string_view() == "agent") &&
+          json::Get(json::Object(base->project_json), "agentExclude") !=
+              json::Get(json::Object(staged.doc->project_json), "agentExclude"))
+        throw Failed(FailureKind::permission_denied,
+                     "This version would change the project's Agent exclusions");
       response = prepare_save_reply(staged, *base);
     }, [&] {
       store_->commit(staged, "checkout", digest,
                      [&](const Delta*) { return response.receipt; });
-    }, opts_.fault);
+    }, opts_.fault, protected_paths);
     publish_save(req, op_id, staged, response);
   } catch (const Failed& f) {
     if (Versions::checkout_pending(opts_.root)) {

@@ -15,6 +15,7 @@ inline const std::set<std::string> OwnedFields{"origin",
                                                "transfers",
                                                "working_directory",
                                                "mounts",
+                                               "protected_paths",
                                                "output_prefix"};
 inline auto StripOwnedFields(bool mutating, json::Members& args) -> void {
   for (const auto& field : OwnedFields) {

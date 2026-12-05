@@ -72,6 +72,14 @@ public extension RPCClient {
     return out
   }
 
+  func experimentPlan(rev: UInt64, trigger: String) async throws -> Tsugumi_RPC_RunPlanResultT {
+    let r = Tsugumi_RPC_RunPlanRequestT()
+    r.atRev = rev
+    r.card = cardPath([trigger])
+    r.previewReuse = true
+    return try await call(.runplanrequest, r)
+  }
+
   func run(baseRev: UInt64, opId: UUID, card: [String], propagate: Bool, reuseRecorded: Bool? = nil) async throws -> Tsugumi_RPC_RunAcceptedT {
     let r = Tsugumi_RPC_RunRequestT()
     r.baseRev = baseRev

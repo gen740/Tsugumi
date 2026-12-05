@@ -835,6 +835,7 @@ CREATE TABLE IF NOT EXISTS runs(
 CREATE TABLE IF NOT EXISTS run_cards(
   run INTEGER NOT NULL, card INTEGER NOT NULL, path TEXT NOT NULL, definition BLOB,
   PRIMARY KEY(run, card), UNIQUE(run, path)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS run_cards_by_path ON run_cards(path, run);
 CREATE TABLE IF NOT EXISTS run_batches(
   run INTEGER NOT NULL, card INTEGER NOT NULL, activation INTEGER NOT NULL,
   first_invocation INTEGER NOT NULL, invocation_count INTEGER NOT NULL,
@@ -1961,6 +1962,19 @@ auto History::index_recording(sql::Db& db, const RunBatchData& batch,
       .bind(6, static_cast<uint64_t>(batch.invocation_count))
       .bind(7, batch.execution_list)
       .run();
+}
+
+// Preview the first activation without reading payloads. Just like recording(),
+// a newer run that reached the activation supersedes an older recording.
+auto History::has_first_recording(sql::Db& db, const CardPath& card) -> bool {
+  auto row = db.prepare(
+      "SELECT b.count FROM run_cards c LEFT JOIN recorded_batches b "
+      "ON b.run=c.run AND b.card=c.card AND b.activation=1 "
+      "WHERE c.path=?1 AND (EXISTS(SELECT 1 FROM invocations i "
+      "WHERE i.run=c.run AND i.card=c.card AND i.activation=1) OR EXISTS(SELECT 1 FROM "
+      "run_batches a WHERE a.run=c.run AND a.card=c.card AND a.activation=1)) "
+      "ORDER BY c.run DESC LIMIT 1");
+  return row.bind(1, path_key(card)).step() && !row.is_null(0) && row.u64(0) > 0;
 }
 
 auto History::recording(sql::Db& db, const RunBatchData& batch,

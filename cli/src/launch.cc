@@ -18,6 +18,7 @@
 #include <optional>
 #include <random>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 
 #include "rpc.hh"
@@ -249,7 +250,11 @@ struct Quiet {
 auto QuietState(const f::path& state) -> std::optional<Quiet> {
   // No such file: no host starts or stops here.
   const int fd = ::open((state / "host.starting").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0 && errno != ENOENT) return std::nullopt;
+  const int open_error = errno;
+  if (fd < 0 && open_error != ENOENT)
+    throw std::system_error(open_error, std::generic_category(),
+                            "Cannot inspect host startup in " + state.string() +
+                                ". Check access to the host state folder");
   std::optional<Quiet> out;
   if (fd < 0 || ::flock(fd, LOCK_EX | LOCK_NB) == 0) {
     out = Quiet{LiveHost(state), std::nullopt};

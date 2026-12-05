@@ -85,10 +85,30 @@ auto AgentExclude::Card(const std::string& id, const std::string& prefix) const
   const auto nested = prefix + "externals/" + first + '/';
   return !Contains(nested) && Card(id.substr(slash + 1), nested);
 }
+auto AgentExclude::VersionProtectedPaths() const -> std::vector<std::string> {
+  std::vector<std::string> result;
+  for (const auto& entry : paths_) {
+    const auto path = Resolve(entry);
+    if (Under(path, root_))
+      throw Failure(FailureCode::not_found, "Project not found");
+    if (!Under(root_, path)) continue;
+    const auto relative = path.lexically_relative(root_).generic_string();
+    if (relative != ".git" && !relative.starts_with(".git/"))
+      result.push_back(relative);
+  }
+  return result;
+}
+
 auto AgentExclude::CheckRequest(const std::string& name, const j::Members& args,
                                 bool recorded) const -> void {
   if (name.starts_with("project_file_")) Check(j::Text(args, "path"));
-  if (name.starts_with("version_")) Check(".git");
+  if (name.starts_with("version_") && Contains(".git")) {
+    // Structured versions are project operations. Hiding repository internals
+    // alone must not disable them. Version summaries can include historical
+    // project content, so retain the restriction when that content is hidden.
+    for (const auto& path : VersionProtectedPaths())
+      if (path != ".DS_Store") Check(".git");
+  }
   if (name.starts_with("run_") || name.starts_with("artifact_") ||
       name == "log_range") {
     Check(".tsugumi/runs.sqlite");

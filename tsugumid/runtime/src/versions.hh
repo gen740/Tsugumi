@@ -111,7 +111,8 @@ class Versions {
   auto checkout(
       const std::string& commit, const std::string& op_id,
       const std::function<void(const std::filesystem::path&)>& validate,
-      const std::function<void()>& commit_document, std::string_view fault)
+      const std::function<void()>& commit_document, std::string_view fault,
+      const std::vector<std::string>& protected_paths = {})
       -> void;
   auto graph(size_t limit, bool include_comments = false) -> VersionGraphData;
   // Writes the files of `commit` into the empty directory `dest`.

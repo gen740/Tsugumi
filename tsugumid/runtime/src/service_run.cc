@@ -353,6 +353,42 @@ void Service::evaluate_nix(RequestIn& req) {
                          res.Union()));
 }
 
+namespace {
+auto experiment_preview(FBB& b, const Resolution& graph, const RunPlanData& plan,
+                        sql::Db& db, bool packed) {
+  using Reason = R::ExperimentReuse;
+  std::vector<std::optional<Reason>> reasons(graph.nodes.size());
+  std::vector<size_t> pending;
+  for (const auto& path : plan.targets) {
+    const auto i = graph.index.at(path_key(path));
+    const auto& settings = graph.nodes[i].settings;
+    auto reason = Reason::candidate;
+    if (packed) reason = Reason::rerun_packed;
+    else if (!settings.record_io) reason = Reason::rerun_recording_off;
+    else if (settings.reuse_worker) reason = Reason::rerun_shared_worker;
+    else if (!History::has_first_recording(db, path)) reason = Reason::rerun_no_recording;
+    reasons[i] = reason;
+    // The trigger always emits the same empty value, even with recording off.
+    if (reason != Reason::candidate && graph.nodes[i].kind != CardType::Trigger)
+      pending.push_back(i);
+  }
+  std::vector<std::vector<size_t>> outgoing(graph.nodes.size());
+  for (const auto& edge : graph.edges) outgoing[edge.from].push_back(edge.to);
+  for (size_t i = 0; i < pending.size(); ++i) {
+    for (const auto to : outgoing[pending[i]]) {
+      if (reasons[to] != Reason::candidate) continue;
+      reasons[to] = Reason::pending_upstream;
+      pending.push_back(to);
+    }
+  }
+  std::vector<flatbuffers::Offset<R::CardReusePreview>> rows;
+  for (const auto& path : plan.targets)
+    rows.push_back(R::CreateCardReusePreview(
+        b, wire::path(b, path), *reasons[graph.index.at(path_key(path))]));
+  return b.CreateVector(rows);
+}
+}  // namespace
+
 void Service::run_plan(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunPlanRequest();
   auto doc = store_->current();
@@ -374,7 +410,13 @@ void Service::run_plan(RequestIn& req) {
   auto s = paths(plan.starts);
   auto c = paths(plan.build_candidates);
   auto d = wire::diagnostics(b, plan.diagnostics);
+  const auto preview = r->preview_reuse().value_or(false)
+      ? history_->read([&](sql::Db& db) {
+          return experiment_preview(b, *doc->resolution, plan, db, packed_builds() != nullptr);
+        })
+      : 0;
   R::RunPlanResultBuilder pb(b);
+  pb.add_experiment(preview);
   pb.add_rev(doc->rev);
   pb.add_targets(t);
   pb.add_starts(s);

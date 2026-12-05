@@ -609,6 +609,13 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
   if (name == "log_range") args.erase("live");
   const bool recorded = UsesRecordedDefinitions(name);
   policy.CheckRequest(name, args, recorded);
+  if (name == "version_checkout") {
+    policy.Check("tsugumi.json");
+    std::vector<std::string> paths;
+    for (const auto& path : policy.VersionProtectedPaths())
+      paths.push_back(json::Quote(path));
+    args["protected_paths"] = json::Encode(paths);
+  }
   if (name == "project_inspect") {
     policy.Check("tsugumi.json");
     return policy.Filter(
@@ -1408,6 +1415,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                         HelperReader(project, stop, revision));
   };
   std::optional<host::SaveBase> inspected;
+  if (call.name == "run_plan") args.try_emplace("preview_reuse", "true");
   if (call.name == "run") {
     const auto mode = json::Text(args, "mode");
     if (mode != "workflow" && mode != "experiment")

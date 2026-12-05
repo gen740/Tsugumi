@@ -1,4 +1,13 @@
 {
+  "実験の実行予定": "Experiment run preview",
+  "各 Card の初回実行の見通しです。定義と入力が一致すれば保存済みの出力を使います。": "Preview for the first time each Card is reached. Saved outputs can be reused if its definition and inputs match.",
+  "変更を保存すると実行予定を確認できます。": "Save your changes to preview the run.",
+  "再利用候補": "Reuse candidate",
+  "上流の結果待ち": "Pending upstream results",
+  "再実行 · 保存オフ": "Run \u00b7 recording off",
+  "再実行 · 記録なし": "Run \u00b7 no recording",
+  "再実行 · ワーカー共有": "Run \u00b7 shared worker",
+  "再実行 · 配布アプリ": "Run \u00b7 packaged app",
   "Trigger からこの Card に到達する経路がありません。": "No path from a workflow trigger reaches this Card.",
   "指定なし": "None",
   "関連する Card": "Related Card",
