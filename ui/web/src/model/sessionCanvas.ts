@@ -114,6 +114,11 @@ export abstract class SessionCanvas extends SessionRuns {
     const desc = this.cardDescription(k)
     const content = this.kind(k) === 'draft' ? str(get(this.cardMeta(k), 'content')) : undefined
     const lines = [content, ...this.openComments(k).map((c) => L('{0}: {1}', c.author === 'agent' ? L('コメント（Agent）') : L('コメント'), c.text))].filter((x): x is string => !!x)
+    const id = this.layoutKey(k)
+    const names = this.groups(path(k).slice(0, -1))
+      .filter(g => arr(get(g, 'cards'))?.some(c => str(c) === id))
+      .map(g => str(get(g, 'name')) ?? L('グループ'))
+    if (names.length) lines.unshift(L('所属グループ　{0}', names.join(' / ')))
     return { description: desc, lines }
   }
 

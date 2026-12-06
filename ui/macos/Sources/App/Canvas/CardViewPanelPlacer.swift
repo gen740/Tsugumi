@@ -114,16 +114,17 @@ enum CardViewPanelPlacer {
                        cardRect: (CardKey) -> CGRect?,
                        obstacles: Obstacles, afterArrange: Bool = false) -> [UUID: CanvasCardViewPlacement] {
     var placements = previous
-    if afterArrange {
-      for opening in openings {
-        if let panel = placements[opening.id], panel.scope == scope, obstacles.blocks(panel.rect) {
-          placements.removeValue(forKey: opening.id)
-        }
+    var obstacles = obstacles
+    // Reserve the visible panels that can stay first. When two old panels
+    // overlap, retain the first one and place the other near its Card again.
+    for opening in openings {
+      guard let panel = placements[opening.id], panel.scope == scope else { continue }
+      if afterArrange && obstacles.blocks(panel.rect) {
+        placements.removeValue(forKey: opening.id)
+      } else {
+        obstacles.rects.append(panel.rect.insetBy(dx: -clearance, dy: -clearance))
       }
     }
-    var obstacles = obstacles
-    obstacles.rects += placements.values.filter { $0.scope == scope }
-      .map { $0.rect.insetBy(dx: -clearance, dy: -clearance) }
     for opening in openings where placements[opening.id] == nil && self.scope(of: opening.card) == scope {
       guard let card = cardRect(key(opening.card)) else { continue }
       let panelSize = previous[opening.id]?.rect.size ?? size(width: opening.width, height: opening.height)

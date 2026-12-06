@@ -56,6 +56,7 @@ struct GraphCanvas: View {
   @State private var selectionDrag: CGSize?
   /// Laid out again when this changes (the zoom has stopped, or a pan went far: CanvasPanHost).
   @State private var redrawn = 0
+  @State private var arrangingPanelsIn: CardKey?
 
   /// The wires' paths as last routed. Routing is by far the costliest part of
   /// a pass (seconds, with a couple of hundred wires), and most passes change
@@ -142,6 +143,7 @@ struct GraphCanvas: View {
     /// For the debug panel's canvas state: what the last routing took, and whether one is under way.
     var lastSeconds: Double { seconds }
     var busy: Bool { working }
+    var pending: Bool { wanted != nil }
 
     private nonisolated static func seconds(_ d: Duration) -> Double {
       Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
@@ -363,7 +365,18 @@ struct GraphCanvas: View {
           let arranged = settledLayout
           arranged.placeNewCardViews(in: geo.size, afterArrange: true)
           arranged.fitAll()
+          arrangingPanelsIn = routes.pending && !shownCardViewOpenings.isEmpty ? scopeKey : nil
         }
+      }
+      // Large graphs initially draw provisional wires. Check the panels once
+      // against the finished routes before framing the final arrangement.
+      .onChange(of: redrawn) { _, _ in
+        guard let scope = arrangingPanelsIn, !routes.pending else { return }
+        arrangingPanelsIn = nil
+        guard scope == scopeKey else { return }
+        let arranged = settledLayout
+        arranged.placeNewCardViews(in: geo.size, afterArrange: true)
+        arranged.fitAll()
       }
       .onReceive(NotificationCenter.default.publisher(for: .canvasAddNote)) { n in
         if (n.object as? UUID) == tab.id { addNote() }
@@ -501,6 +514,7 @@ struct GraphCanvas: View {
     let clearance = CardViewPanelPlacer.clearance
     var rects = cardKeys.map { settled.cardRect($0).insetBy(dx: -14 - clearance, dy: -14 - clearance) }
     rects += session.notes(in: tab.scope).map { settled.noteRect($0).insetBy(dx: -clearance, dy: -clearance) }
+    rects += session.groups(in: tab.scope).map { settled.groupRect($0).insetBy(dx: -clearance, dy: -clearance) }
     if let b = settled.boundary { rects += [b.top, b.bottom] }
     let obstacles = CardViewPanelPlacer.Obstacles(rects: rects, wires: settled.routedWires().map(\.path))
     // A view whose Card is no longer here starts in the middle of what the canvas shows.
@@ -595,12 +609,7 @@ struct GraphCanvas: View {
     var rects = cardKeys.map { cardRect($0).insetBy(dx: -14, dy: -14) }
     rects += session.notes(in: tab.scope).map { noteRect($0).insetBy(dx: -12, dy: -12) }
     rects += canvasCardViewRects.map(\.1)
-    for g in session.groups(in: tab.scope) {
-      let members = (g["cards"]?.array ?? []).compactMap { $0.string }.map { key(tab.scope + [$0]) }.filter { session.instance($0) != nil }
-      var rect = members.reduce(CGRect.null) { $0.union(cardRect($1)) }
-      if rect.isNull { rect = CGRect(x: 0, y: 0, width: 200, height: 100) }
-      rects.append(rect.insetBy(dx: -18, dy: -18).insetBy(dx: 0, dy: -11).offsetBy(dx: 0, dy: -11))
-    }
+    rects += session.groups(in: tab.scope).map { groupRect($0) }
     if let b = boundary { rects += [b.top, b.bottom] }
     let dot = (junctionDot / 2 + 6) / camera.zoom
     rects += junctionPoints().map { CGRect(x: $0.at.x, y: $0.at.y, width: 0, height: 0).insetBy(dx: -dot, dy: -dot) }
@@ -716,7 +725,7 @@ struct GraphCanvas: View {
   /// Every wire of the scope, routed once per update and used for drawing,
   /// hover and clicks alike.
   private func routedWires() -> [RoutedWire] {
-    var obstacles = cardKeys.map(cardRect)
+    var obstacles = cardKeys.map(cardRect) + session.notes(in: tab.scope).map(noteRect)
     let b = boundary
     if let b { obstacles += [b.top, b.bottom] }
     // Routed together: a wire's path must not depend on the order of the connections.
@@ -1069,15 +1078,26 @@ struct GraphCanvas: View {
     }
   }
 
+  private func groupMembers(_ group: JSONValue) -> [CardKey] {
+    (group["cards"]?.array ?? []).compactMap { $0.string }.map { key(tab.scope + [$0]) }.filter { session.instance($0) != nil }
+  }
+
+  private func groupRect(_ group: JSONValue) -> CGRect {
+    let members = Set(groupMembers(group))
+    var rect = members.reduce(CGRect.null) { $0.union(cardRect($1)) }
+    for note in session.notes(in: tab.scope) {
+      if let id = note["card"]?.string, members.contains(key(tab.scope + [id])) {
+        rect = rect.union(noteRect(note))
+      }
+    }
+    if rect.isNull { rect = CGRect(x: 0, y: 0, width: 200, height: 100) }
+    return rect.insetBy(dx: -18, dy: -29).offsetBy(dx: 0, dy: -11)
+  }
+
   private func groupFrame(_ id: String) -> some View {
     let g = session.groups(in: tab.scope).first { $0["id"]?.string == id } ?? .object([])
-    let members = (g["cards"]?.array ?? []).compactMap { $0.string }.map { key(tab.scope + [$0]) }.filter { session.instance($0) != nil }
-    var rect = CGRect.null
-    for m in members { rect = rect.union(cardRect(m)) }
-    if rect.isNull { rect = CGRect(x: 0, y: 0, width: 200, height: 100) }
-    rect = rect.insetBy(dx: -18, dy: -18)
-    rect.origin.y -= 22
-    rect.size.height += 22
+    let members = groupMembers(g)
+    let rect = groupRect(g)
     return GroupFrameView(session: session, group: g, scope: tab.scope)
       .place(at: screen(rect.origin), size: rect.size, zoom: camera.zoom)
       .onTapGesture(count: 2) { editingGroup = id }
@@ -1667,10 +1687,7 @@ struct GraphCanvas: View {
     var rect = cardKeys.reduce(CGRect.null) { $0.union(cardRect($1)) }
     for n in session.notes(in: tab.scope) { rect = rect.union(noteRect(n)) }
     for (_, view) in canvasCardViewRects { rect = rect.union(view) }
-    for g in session.groups(in: tab.scope) {
-      let members = (g["cards"]?.array ?? []).compactMap { $0.string }.map { key(tab.scope + [$0]) }.filter { session.instance($0) != nil }
-      for m in members { rect = rect.union(cardRect(m).insetBy(dx: -18, dy: -40)) }
-    }
+    for g in session.groups(in: tab.scope) { rect = rect.union(groupRect(g)) }
     if let b = boundary { rect = rect.union(b.top).union(b.bottom) }
     for w in routedWires() { rect = rect.union(w.path.boundingRect) }
     let viewport = viewport ?? size

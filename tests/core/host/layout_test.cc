@@ -67,7 +67,7 @@ TEST(Layout, ArrangeReservesMeasuredNotesBesideTheirCards) {
     const auto& p = positions.at(n.id);
     if (!n.card.empty()) {
       const auto& card = positions.at(n.card);
-      EXPECT_EQ(p.x, card.x + 260);
+      EXPECT_GE(p.x, card.x + 260);
       EXPECT_GE(p.y, card.y);
     }
     for (const auto& r : occupied)
@@ -76,6 +76,14 @@ TEST(Layout, ArrangeReservesMeasuredNotesBesideTheirCards) {
           << n.id;
     occupied.push_back({p.x, p.y, n.width, n.height});
   }
+  // Card 0's two notes wrap into adjacent columns aligned with its top.
+  const auto& card = positions.at("0");
+  const auto& first = positions.at("note-0");
+  const auto& second = positions.at("note-1");
+  EXPECT_EQ(first.x, card.x + 260);
+  EXPECT_EQ(first.y, card.y);
+  EXPECT_EQ(second.x, first.x + 200);  // 180-wide note and a 20-unit gap.
+  EXPECT_EQ(second.y, card.y);
   EXPECT_EQ(positions.at("free").x, -800);
   EXPECT_EQ(positions.at("free").y, -800);
   for (auto& n : scene.notes) {

@@ -69,13 +69,15 @@ auto PlacementScene(const json::Members& graph, const LayoutRead& read,
     // A host reservation is independent of a window's zoom and grid. Leave
     // room for the normal expanded Card; Arrange uses measured UI geometry.
     size_t ports = 0;
+    bool merge = false;
     if (read)
       if (const auto file = read("definitions/" + id + "/_card.json")) {
         const auto definition =
             json::Object(file->text, "definitions/" + id + "/_card.json");
-        ports = json::Array(json::Get(definition, "inputs", "[]"),
-                            "definitions/" + id + "/_card.json.inputs")
-                    .size();
+        merge = json::Text(definition, "type") == "merge";
+        for (const auto* side : {"inputs", "outputs"})
+          ports = std::max(
+              ports, json::Array(json::Get(definition, side, "[]")).size());
       }
     std::set<std::string> incoming, outgoing;
     for (const auto& raw_wire :
@@ -89,16 +91,18 @@ auto PlacementScene(const json::Members& graph, const LayoutRead& read,
       }
     }
     ports = std::max({ports, incoming.size(), outgoing.size()});
-    const double width =
-        std::max(320.0, 64.0 * static_cast<double>(ports) + 24);
-    const double height = 240 + 30.0 * static_cast<double>(ports);
+    // Ports run across a Card. Only a Merge grows taller with its fan.
+    const double width = std::max(
+        240.0, (merge ? 30.0 : 12.0) * static_cast<double>(ports) + 24);
+    const double height = merge ? std::max(100.0, width / 4 + 30) : 100;
     scene.cards.push_back(
         {id, x.value_or(0), y.value_or(0), width, height, {}, {}, order_ports});
     if (order_ports) {
       auto add_ports = [&](const auto& names, auto& destination, bool output) {
         size_t n = 0;
         for (const auto& name : names) {
-          const auto along = 40.0 + 64.0 * static_cast<double>(n++);
+          const auto along =
+              width * static_cast<double>(++n) / (names.size() + 1);
           destination.push_back({name, along, output ? height : 0});
         }
       };
@@ -189,6 +193,15 @@ static auto TransformLayout(
     scene.notes.push_back({json::Text(b, "id"), number(b, "x", 0),
                            number(b, "y", 0), number(b, "width", 240),
                            number(b, "height", 120), json::Text(b, "card")});
+  }
+  if (action == 0) {
+    for (const auto& raw : json::Array(json::Get(doc, "groups", "[]"))) {
+      const auto group = json::Object(raw);
+      if (!json::Text(group, "scope").empty()) continue;
+      auto& members = scene.groups.emplace_back();
+      for (const auto& id : json::Array(json::Get(group, "cards", "[]")))
+        members.push_back(json::String(id));
+    }
   }
   if (action == 1) {
     // Moves and port sorting use the same positions as the displayed canvas.

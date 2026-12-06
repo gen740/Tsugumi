@@ -130,6 +130,14 @@ export class Scene {
   groupRect(members: CardKey[]): Rect {
     let r: Rect | null = null
     for (const m of members) r = r ? union(r, this.cardRect(m)) : this.cardRect(m)
+    const ids = new Set(members)
+    for (const n of this.session.notes(this.scope)) {
+      const owner = str(get(n, 'card'))
+      if (owner && ids.has(key([...this.scope, owner]))) {
+        const box = noteRect(n)
+        r = r ? union(r, box) : box
+      }
+    }
     const b = inset(r ?? { x: 0, y: 0, width: 200, height: 100 }, -18, -18)
     return { x: b.x, y: b.y - 22, width: b.width, height: b.height + 22 }
   }
@@ -212,7 +220,7 @@ export class Scene {
     if (this._wires) return this._wires
     const s = this.session
     const kind = (k: CardKey) => s.kind(k)
-    const obstacles = this.cardKeys.map((k) => this.cardRect(k))
+    const obstacles = this.cardKeys.map((k) => this.cardRect(k)).concat(this.session.notes(this.scope).map((n) => noteRect(n)))
     const b = this.boundary
     if (b) obstacles.push(b.top, b.bottom)
     // Routed together: a wire's path must not depend on the order of the connections.
@@ -314,7 +322,7 @@ export class Scene {
     const add = (x: Rect) => (r = r ? union(r, x) : x)
     for (const k of this.cardKeys) add(this.cardRect(k))
     for (const n of this.session.notes(this.scope)) add(noteRect(n))
-    for (const g of this.session.groups(this.scope)) for (const m of this.groupMembers(g)) add(inset(this.cardRect(m), -18, -40))
+    for (const g of this.session.groups(this.scope)) add(this.groupRect(this.groupMembers(g)))
     const b = this.boundary
     if (b) {
       add(b.top)

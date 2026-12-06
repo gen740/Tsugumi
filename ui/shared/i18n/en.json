@@ -558,6 +558,7 @@
   "グリッド間隔": "Grid spacing",
   "グリッド間隔 {0}": {"text": "Grid spacing {0}", "mac": ["lld"]},
   "グループ": "Group",
+  "所属グループ　{0}": {"text": "Groups: {0}", "mac": ["@"]},
   "グループ {0}": {"text": "Group {0}", "mac": ["@"]},
   "グループの公開出力": "Outputs exposed by the group",
   "グループは見た目のまとまりです。実行順序は変わらず、解除しても Card は残ります。": "Groups are visual only. Execution order does not change, and ungrouping keeps the Cards.",

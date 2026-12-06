@@ -400,7 +400,7 @@ TEST(HostCardPlacement, ConnectedIsolatedAndBulkCardsGetFreePlaces) {
         const auto ap = json::Object(a), bp = json::Object(b);
         const auto dx = std::abs(std::stod(ap.at("x")) - std::stod(bp.at("x")));
         const auto dy = std::abs(std::stod(ap.at("y")) - std::stod(bp.at("y")));
-        EXPECT_TRUE(dx >= 340 || dy >= 260) << id << " overlaps " << other;
+        EXPECT_TRUE(dx >= 260 || dy >= 120) << id << " overlaps " << other;
       }
   }
 }
@@ -457,9 +457,9 @@ TEST(HostCardPlacement, PlacesNearItsNeighbourAndAvoidsCardsAndNotes) {
   const auto x = std::stod(p.at("x")), y = std::stod(p.at("y"));
   EXPECT_LT(std::abs(x) + std::abs(y), 2000);
   auto disjoint = [&](double bx, double by, double w, double h) {
-    return x + 320 <= bx || bx + w <= x || y + 270 <= by || by + h <= y;
+    return x + 240 <= bx || bx + w <= x || y + 100 <= by || by + h <= y;
   };
-  EXPECT_TRUE(disjoint(0, 0, 320, 270));
+  EXPECT_TRUE(disjoint(0, 0, 240, 100));
   EXPECT_TRUE(disjoint(0, 300, 300, 200));
   EXPECT_FALSE(completed.contains("displays"));
   EXPECT_EQ(completed.at("notes"), json::Object(layout).at("notes"));
@@ -668,8 +668,9 @@ TEST(HostCardPlacement, NewWiredCardsAreDrawnByDataFlowBesideTheOthers) {
   };
   EXPECT_EQ(at("source"), (std::pair{0.0, 0.0}));
   EXPECT_EQ(at("other"), (std::pair{600.0, 0.0}));
-  // The host reserves at least 320 x 270 for a Card it has not measured.
-  EXPECT_GE(at("a").second, 270);
+  // The new chain starts close to the source and clears its reserved face.
+  EXPECT_GE(at("a").second, 100);
+  EXPECT_LE(at("a").second, 180);
   EXPECT_GT(at("b").second, at("a").second);
   EXPECT_GT(at("c").second, at("b").second);
   EXPECT_GT(at("d").second, at("a").second);
@@ -680,7 +681,7 @@ TEST(HostCardPlacement, NewWiredCardsAreDrawnByDataFlowBesideTheOthers) {
       if (id >= other) continue;
       const auto [ax, ay] = at(id);
       const auto [bx, by] = at(other);
-      EXPECT_TRUE(std::abs(ax - bx) >= 320 || std::abs(ay - by) >= 270)
+      EXPECT_TRUE(std::abs(ax - bx) >= 240 || std::abs(ay - by) >= 100)
           << id << " overlaps " << other;
     }
 }
