@@ -41,6 +41,15 @@ extension ProjectSession {
   /// What a Card says about itself on hover: a Draft's summary and content.
   func cardDetails(_ k: CardKey) -> (description: String?, lines: [String]) {
     var lines: [String] = []
+    let id = layoutKey(k)
+    let names = groups(in: Array(path(k).dropLast())).compactMap { group -> String? in
+      guard group["cards"]?.array?.contains(where: { $0.string == id }) == true else { return nil }
+      return group["name"]?.string ?? String(localized: "グループ")
+    }
+    if !names.isEmpty {
+      let list = names.joined(separator: " / ")
+      lines.append(String(localized: "所属グループ　\(list)"))
+    }
     if kind(k) == .draft, let c = cardMeta(k)?["content"]?.string, !c.isEmpty { lines.append(c) }
     lines += openComments(k).map {
       $0.author == "agent" ? String(localized: "コメント（Agent）: \($0.text)") : String(localized: "コメント: \($0.text)")
