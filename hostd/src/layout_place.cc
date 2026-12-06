@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <optional>
 
 #include "host/layout.hh"
@@ -49,9 +50,123 @@ struct Block {
   FlowRect box;
 };
 
+// Draw each visual group locally, then lay out its enclosing frame as one
+// node with the original external wires. Membership never changes a wire in
+// the project. Groups sharing a Card must share space, so pack them together.
+auto place_groups(const Scene& scene) -> Proposal {
+  std::map<std::string, int> index;
+  for (size_t i = 0; i < scene.cards.size(); ++i)
+    index.emplace(scene.cards[i].id, static_cast<int>(i));
+  Components membership(scene.cards.size());
+  std::vector<bool> grouped(scene.cards.size());
+  for (const auto& group : scene.groups) {
+    int first = -1;
+    for (const auto& id : group) {
+      const auto found = index.find(id);
+      if (found == index.end()) continue;
+      const int i = found->second;
+      grouped[i] = true;
+      if (first < 0) first = i;
+      membership.join(first, i);
+    }
+  }
+
+  Scene outer;
+  outer.grid = scene.grid;
+  outer.snap = scene.snap;
+  std::map<std::string, Proposal> contents;
+  const double grid = scene.snap && scene.grid > 0 ? scene.grid : 1;
+  // Both canvases draw an 18-unit border and a 22-unit title above it.
+  const double margin = ceil_to(18, grid);
+  const double top = ceil_to(40, grid);
+  for (const auto& members : membership.groups()) {
+    const auto& first = scene.cards[members.front()];
+    if (!grouped[members.front()]) {
+      outer.cards.push_back(first);
+      continue;
+    }
+    Scene inner;
+    inner.grid = scene.grid;
+    inner.snap = scene.snap;
+    auto inside = [&](const std::string& id) {
+      const auto it = index.find(id);
+      return it != index.end() &&
+             membership.find(it->second) == members.front();
+    };
+    for (int i : members) inner.cards.push_back(scene.cards[i]);
+    for (const auto& w : scene.wires)
+      if (inside(w.from) && inside(w.to)) inner.wires.push_back(w);
+    for (const auto& n : scene.notes)
+      if (inside(n.card)) inner.notes.push_back(n);
+    auto local = place(inner);
+    Card frame;
+    frame.id = first.id;
+    for (auto& p : local.cards) {
+      p.x += margin;
+      p.y += top;
+      const auto& c = scene.cards[index.at(p.id)];
+      frame.width = std::max(frame.width, p.x + c.width + margin);
+      frame.height = std::max(frame.height, p.y + c.height + margin);
+      auto expose = [&](const auto& ports, auto& edge) {
+        for (const auto& port : ports)
+          edge.push_back({c.id + "/" + port.name, p.x + port.x, 0});
+      };
+      expose(c.inputs, frame.inputs);
+      expose(c.outputs, frame.outputs);
+    }
+    for (auto& p : local.notes) {
+      p.x += margin;
+      p.y += top;
+      const auto& n = *std::ranges::find(inner.notes, p.id, &Box::id);
+      frame.width = std::max(frame.width, p.x + n.width + margin);
+      frame.height = std::max(frame.height, p.y + n.height + margin);
+    }
+    contents.emplace(frame.id, std::move(local));
+    outer.cards.push_back(std::move(frame));
+  }
+
+  auto project_end = [&](std::string& card, std::string& port) {
+    const auto it = index.find(card);
+    if (it == index.end() || !grouped[it->second]) return;
+    port = card + "/" + port;
+    card = scene.cards[membership.find(it->second)].id;
+  };
+  for (auto w : scene.wires) {
+    project_end(w.from, w.from_port);
+    project_end(w.to, w.to_port);
+    if (w.from != w.to) outer.wires.push_back(std::move(w));
+  }
+  outer.inputs = scene.inputs;
+  outer.outputs = scene.outputs;
+  for (auto* bar : {&outer.inputs, &outer.outputs})
+    for (auto& end : bar->ends) project_end(end.card, end.port);
+  for (const auto& n : scene.notes) {
+    const auto it = index.find(n.card);
+    if (it == index.end() || !grouped[it->second]) outer.notes.push_back(n);
+  }
+  auto packed = place(outer);
+  Proposal result;
+  result.notes = std::move(packed.notes);
+  for (const auto& p : packed.cards) {
+    const auto it = contents.find(p.id);
+    if (it == contents.end()) {
+      result.cards.push_back(p);
+      continue;
+    }
+    auto translate = [&](const auto& local, auto& out) {
+      for (const auto& item : local)
+        out.push_back({item.id, tenth(p.x + item.x), tenth(p.y + item.y)});
+    };
+    translate(it->second.cards, result.cards);
+    translate(it->second.notes, result.notes);
+  }
+  return result;
+}
+
 }  // namespace
 
 auto place(const Scene& scene) -> Proposal {
+  if (!scene.groups.empty()) return place_groups(scene);
   const double grid = scene.grid > 0 ? scene.grid : 20;
   auto card_index = [&](const std::string& id) {
     for (size_t i = 0; i < scene.cards.size(); i++)
@@ -88,16 +203,29 @@ auto place(const Scene& scene) -> Proposal {
       free_notes.push_back(&note);
       continue;
     }
-    auto& column = attached[i];
-    const double x = ceil_to(scene.cards[i].width + kBoxGap, grid);
-    const double y =
-        column.empty()
-            ? 0
-            : ceil_to(column.back().y + column.back().note->height + kBoxGap,
-                      grid);
-    column.push_back({&note, x, y});
-    nodes[i].across = std::max(nodes[i].across, x + note.width);
-    nodes[i].along = std::max(nodes[i].along, y + note.height);
+    attached[i].push_back({&note, 0, 0});
+  }
+  // Fold long runs of notes into columns beside their Card. Use measured
+  // area so that a single tall note does not force every column to be tall.
+  for (size_t i = 0; i < attached.size(); ++i) {
+    double area = 0;
+    for (const auto& entry : attached[i])
+      area += (entry.note->width + kBoxGap) * (entry.note->height + kBoxGap);
+    const double height = std::max(scene.cards[i].height, std::sqrt(area));
+    double x = ceil_to(scene.cards[i].width + kBoxGap, grid);
+    double y = 0, width = 0;
+    for (auto& entry : attached[i]) {
+      if (y > 0 && y + entry.note->height > height) {
+        x = ceil_to(x + width + kBoxGap, grid);
+        y = width = 0;
+      }
+      entry.x = x;
+      entry.y = y;
+      width = std::max(width, entry.note->width);
+      nodes[i].across = std::max(nodes[i].across, x + entry.note->width);
+      nodes[i].along = std::max(nodes[i].along, y + entry.note->height);
+      y = ceil_to(y + entry.note->height + kBoxGap, grid);
+    }
   }
 
   std::vector<Edge> edges;
@@ -182,12 +310,14 @@ auto place(const Scene& scene) -> Proposal {
     blocks.push_back(std::move(b));
   }
 
-  // The biggest graph first, the others in rows beside it.
-  std::vector<size_t> block_order(blocks.size());
-  for (size_t i = 0; i < block_order.size(); i++) block_order[i] = i;
-  std::stable_sort(block_order.begin(), block_order.end(),
-                   [&](size_t a, size_t b) {
-                     return blocks[a].list.size() > blocks[b].list.size();
+  // Pack the tallest components first. Later, smaller components can use the
+  // free end of any earlier row, including rows occupied by a group frame.
+  auto row_height = [&](const Block& b) {
+    return b.box.along + b.box.along_size - floor_to(b.box.along, grid);
+  };
+  std::stable_sort(blocks.begin(), blocks.end(),
+                   [&](const Block& a, const Block& b) {
+                     return row_height(a) > row_height(b);
                    });
   double area = 0;
   double shelf = kShelfMin;
@@ -196,19 +326,27 @@ auto place(const Scene& scene) -> Proposal {
     shelf = std::max(shelf, b.box.across_size);
   }
   shelf = std::max(shelf, std::sqrt(area) * 1.4);
-  double row_across = 0;
-  double row_along = 0;
-  double row_end = 0;
+  struct Row {
+    double top, next;
+  };
+  std::vector<Row> rows;
+  double bottom = 0;
   std::vector<FlowRect> room;
   std::vector<Line> lines;
-  for (const size_t k : block_order) {
-    auto& b = blocks[k];
-    if (row_across > 0 && row_across + b.box.across_size > shelf) {
-      row_across = 0;
-      row_along = ceil_to(row_end + kLayerGap + kSideGap, grid);
+  for (auto& b : blocks) {
+    const double left = floor_to(b.box.across, grid);
+    const double top = floor_to(b.box.along, grid);
+    const double width = b.box.across + b.box.across_size - left;
+    auto row = std::ranges::find_if(
+        rows, [&](const Row& r) { return r.next + width <= shelf; });
+    if (row == rows.end()) {
+      rows.push_back({bottom, 0});
+      bottom = ceil_to(bottom + row_height(b) + kSideGap, grid);
+      row = std::prev(rows.end());
     }
-    const double dc = row_across - floor_to(b.box.across, grid);
-    const double da = row_along - floor_to(b.box.along, grid);
+    const double dc = row->next - left;
+    const double da = row->top - top;
+    row->next = ceil_to(row->next + width + kSideGap, grid);
     for (const int i : b.list) {
       nodes[i].at += dc;
       nodes[i].layer_at += da;
@@ -220,8 +358,6 @@ auto place(const Scene& scene) -> Proposal {
     }
     for (const auto& l : b.lines)
       lines.push_back({l.a + dc, l.b + da, l.c + dc, l.d + da});
-    row_across = ceil_to(row_across + b.box.across_size + kSideGap * 2, grid);
-    row_end = std::max(row_end, b.box.along + da + b.box.along_size);
   }
 
   auto at = [&](const std::string& id, double across, double along) {

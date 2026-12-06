@@ -92,6 +92,7 @@ struct Scene {
   std::vector<Box> notes;
   Bar inputs;
   Bar outputs;
+  std::vector<std::vector<std::string>> groups{};
 };
 
 struct Place {
