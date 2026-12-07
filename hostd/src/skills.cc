@@ -23,16 +23,9 @@
 #include <unicode/unistr.h>
 #endif
 
-extern const unsigned char tsugumi_agent_helpers_skill[];
-extern const unsigned long tsugumi_agent_helpers_skill_size;
-extern const unsigned char tsugumi_agent_demo_skill[];
-extern const unsigned long tsugumi_agent_demo_skill_size;
-extern const unsigned char tsugumi_agent_review_skill[];
-extern const unsigned long tsugumi_agent_review_skill_size;
-extern const unsigned char tsugumi_agent_rerun_compare_skill[];
-extern const unsigned long tsugumi_agent_rerun_compare_skill_size;
-
 namespace tsugumi::host {
+auto BundledSkills() -> const std::map<std::string_view, std::string_view>&;
+
 namespace {
 namespace H = Tsugumi::Host;
 namespace fs = std::filesystem;
@@ -412,19 +405,9 @@ auto SelectScopedSkill(const H::SkillsListT& catalog,
 }
 
 auto BundledSkill(const std::string& path) -> std::string {
-  if (path == "builtin:helpers")
-    return {reinterpret_cast<const char*>(tsugumi_agent_helpers_skill),
-            tsugumi_agent_helpers_skill_size};
-  if (path == "builtin:demo")
-    return {reinterpret_cast<const char*>(tsugumi_agent_demo_skill),
-            tsugumi_agent_demo_skill_size};
-  if (path == "builtin:review")
-    return {reinterpret_cast<const char*>(tsugumi_agent_review_skill),
-            tsugumi_agent_review_skill_size};
-  if (path == "builtin:rerun-compare")
-    return {reinterpret_cast<const char*>(tsugumi_agent_rerun_compare_skill),
-            tsugumi_agent_rerun_compare_skill_size};
-  return {};
+  const auto& skills = BundledSkills();
+  const auto found = skills.find(path);
+  return found == skills.end() ? std::string{} : std::string(found->second);
 }
 
 auto ReadSkill(const fs::path& root, const fs::path& file) -> std::string {
@@ -546,29 +529,17 @@ auto ListSkills(const fs::path& project,
                 const std::vector<std::string>& folders, bool trusted)
     -> H::SkillsListT {
   H::SkillsListT out;
-  {
-    auto demo = std::make_unique<H::SkillT>();
-    demo->name = "demo";
-    demo->path = "builtin:demo";
-    demo->status = H::SkillStatus::ready;
-    out.skills.push_back(std::move(demo));
-    for (const auto* name : {"review", "rerun-compare"}) {
-      auto skill = std::make_unique<H::SkillT>();
-      skill->name = name;
-      skill->path = std::string("builtin:") + name;
-      skill->status = H::SkillStatus::ready;
+  for (const auto& [path, body] : BundledSkills()) {
+    auto skill = std::make_unique<H::SkillT>();
+    skill->name = path.substr(std::string_view("builtin:").size());
+    skill->path = path;
+    skill->description = FrontmatterDescription(body);
+    skill->status = H::SkillStatus::ready;
+    if (auto scope = SkillScope(body)) {
       skill->scoped = true;
-      skill->scope = *SkillScope(BundledSkill(skill->path));
-      skill->description = FrontmatterDescription(BundledSkill(skill->path));
-      if (skill->description.empty()) skill->description = name;
-      out.skills.push_back(std::move(skill));
+      skill->scope = std::move(*scope);
     }
-    auto helpers = std::make_unique<H::SkillT>();
-    helpers->name = "helpers";
-    helpers->path = "builtin:helpers";
-    helpers->description = "How to delegate when the person asks";
-    helpers->status = H::SkillStatus::ready;
-    out.skills.push_back(std::move(helpers));
+    out.skills.push_back(std::move(skill));
   }
   if (!project.empty()) Scan(project / "skills", out);
   for (const auto& folder : folders)

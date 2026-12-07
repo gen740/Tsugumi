@@ -1,7 +1,5 @@
 # Project and Card files
 
-Read with `read demo:reference/project-files.md`. Card examples and Draft implementation: `read demo:reference/cards.md`.
-
 ## Layout
 
 A Card lives in definitions/<id>/: _card.json, README.md (front matter title and description, then Markdown),
@@ -13,17 +11,19 @@ joins sources.
 
 Every _card.json requires type. Merge also requires inputs (at least one {"name": "..."}). Other allowed fields are optional.
 
-- All Cards: symbol defaults to "none" (the UI's icon for the kind).
-- Code, Merge, Collect and Checkpoint: maxRuns defaults to 1 and recordIO to "project" (the project's setting). recordIO "on"
-  keeps the Card's inputs and outputs in the run's log.
-- Code: inputs and secrets default to [], reuseWorker to false, timeoutSeconds and buildTimeoutSeconds to 0, and
-  recordLogs and pushOutputs to "project". Omitted sandbox settings default to filesystem, pid, ipc and identity
-  all true and limits.cpu and limits.memoryMiB both 0. Omitted grants default to network and gui false and hostPaths and devices [].
-  systems defaults to ["aarch64-linux", "x86_64-linux", "aarch64-darwin"]. A worker uses its native system if listed,
-  otherwise the first entry through emulation.
+For all Cards, symbol defaults to "none" (the UI's icon for the kind).
+
+For Code, Merge, Collect and Checkpoint, maxRuns defaults to 1 and recordIO to "project" (the project's setting). recordIO "on"
+keeps the Card's inputs and outputs in the run's log.
+
+For Code Cards, inputs and secrets default to [], reuseWorker to false, timeoutSeconds and buildTimeoutSeconds to 0, and
+recordLogs and pushOutputs to "project". Omitted sandbox settings default to filesystem, pid, ipc and identity
+all true and limits.cpu and limits.memoryMiB both 0. Omitted grants default to network and gui false and hostPaths and devices [].
+systems defaults to ["aarch64-linux", "x86_64-linux", "aarch64-darwin"]. A worker uses its native system if listed,
+otherwise the first entry through emulation.
 
 Checkpoint, host paths, devices, secrets, limits, records, probes and Card in Card:
-`read demo:reference/card-settings.md`.
+`read reference:card-settings.md`.
 
 ## tsugumi.json
 

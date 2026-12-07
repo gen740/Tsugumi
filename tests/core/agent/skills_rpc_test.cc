@@ -322,6 +322,26 @@ TEST_F(SkillsFixture, OnlyNamedSkillsReachTheModel) {
 
   EXPECT_FALSE(model.Requests()[2].contains("PROJECT_HELPERS_POLICY"));
   EXPECT_FALSE(model.Requests()[2].contains("PROJECT_AUTOMATIC_POLICY"));
+
+  model.Queue(AnthropicText("I received the trial Skill."));
+  ASSERT_TRUE(Call(*external, A::RequestPayload::ConversationSendRequest,
+                   [&](Builder& b) {
+                     return A::CreateConversationSendRequest(
+                                b, b.CreateString(trusted),
+                                b.CreateString("builtin-trial"),
+                                b.CreateString("$run-trial"), 0, 0,
+                                b.CreateVector(
+                                    std::vector{b.CreateString("run-trial")}))
+                         .Union();
+                   })
+                  .Code()
+                  .empty());
+  ASSERT_TRUE(model.WaitForRequests(4));
+  WaitUntilIdle(trusted);
+  EXPECT_FALSE(model.Requests()[2].contains("# Run a trial"));
+  EXPECT_TRUE(model.Requests()[3].contains("# Run a trial"));
+  EXPECT_FALSE(
+      model.Requests()[3].contains("# Trace results through the Run record"));
 }
 
 TEST_F(SkillsFixture, NoProjectStillHasDemoAndMissingFoldersHaveStatus) {

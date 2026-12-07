@@ -1,7 +1,5 @@
 # Card settings
 
-Read with `read demo:reference/card-settings.md`. The files themselves: `read demo:reference/project-files.md`.
-
 ## Checkpoint
 
 One input "in", passed on unchanged as "out". notification defaults to {"title": "", "body": "", "sound": "dekita"}.
@@ -13,13 +11,15 @@ sounds.
 
 ## Host paths, devices and secrets
 
-- Each grants.hostPaths entry supplies name and write. Declare each name with its description in the containing
-  tsugumi.json's hostPaths. For an unbound path, ask the user to choose its folder in Project Settings > Host Paths.
-- Each grants.devices entry names a device declared with description and kind (serial or usb) in the containing
-  tsugumi.json's devices. The person binds it in Project Settings > Host Devices; the Card reads the device's path
-  from TSUGUMI_DEVICE_<NAME>. A device grant needs sandbox.filesystem and runs only on a native local worker.
-- Each secrets entry names a credential the person sets in Settings > Card secrets. The Card reads it as an
-  environment variable of that name.
+Each grants.hostPaths entry supplies name and write. Declare each name with its description in the containing
+tsugumi.json's hostPaths. For an unbound path, ask the user to choose its folder in Project Settings > Host Paths.
+
+Each grants.devices entry names a device declared with description and kind (serial or usb) in the containing
+tsugumi.json's devices. The person binds it in Project Settings > Host Devices; the Card reads the device's path
+from TSUGUMI_DEVICE_<NAME>. A device grant needs sandbox.filesystem and runs only on a native local worker.
+
+Each secrets entry names a credential the person sets in Settings > Card secrets. The Card reads it as an
+environment variable of that name.
 
 ## Limits, records and workers
 

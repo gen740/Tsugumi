@@ -430,7 +430,7 @@ def test_tools_instructions_and_demo_catalog(plugin):
     # Outside agents have their own subagents, so delegate is omitted from tools/list.
     assert "delegate" not in names
     # The rest is behind read's paths and the `tools` families.
-    assert not {"add_note", "project_edit", "run_record", "run_history", "demo_list", "demo_read"} & set(names)
+    assert not {"add_note", "project_edit", "run_record", "run_history", "demo_list", "demo_read", "reference_read"} & set(names)
     assert not any(name.startswith(("guide_", "agent_guide_")) for name in names)
     shared = json.loads((ROOT / "hostd/agent/Shared/agent.json").read_text())
     assert set(shared["modelTools"]["core"]) - {"delegate"} <= set(names)
@@ -464,8 +464,12 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert not error, text
     report = next(demo for demo in json.loads(text) if demo['path'] == 'en/report')
     assert report['name'] and report['description']
-    text, error = mcp.call("read", {"path": "demo:reference/cards.md"})
-    assert not error and text.strip(), text
+    for name in ("cards", "project-files", "card-settings", "start", "helpers"):
+        text, error = mcp.call("read", {"path": f"reference:{name}.md"})
+        source = "helpers-skill" if name == "helpers" else name
+        assert not error and text == (ROOT / f"hostd/agent/Shared/{source}.md").read_text(), text
+    text, error = mcp.call("read", {"path": "reference:en/index.json"})
+    assert error and "Unknown bundled reference" in text, text
     for path in ("en/index.json", "en/report/definitions/generate/src/main.py"):
         text, error = mcp.call("read", {"path": "demo:" + path})
         assert not error, text
@@ -571,7 +575,7 @@ def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     _, _, instructions = text.partition("\n\n")
     # The working rules name the tools that reach the person and the references read reads.
     assert {"agent_decision_list", "tsugumi_close", "read"} <= set(re.findall(r"[a-z_]+", instructions))
-    assert "demo:reference/" in instructions
+    assert "reference:" in instructions
     # The external principal gets the Web UI's origin, never the page key.
     assert "key=" not in text
     user = UserAgent(root)

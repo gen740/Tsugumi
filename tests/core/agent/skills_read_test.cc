@@ -90,6 +90,19 @@ TEST(HostSkillScope, CatalogExposesDeclarationsButNeverSkillBodies) {
     EXPECT_NE(named(builtin).description, builtin);
     EXPECT_FALSE(named(builtin).description.empty());
   }
+  for (const auto* name :
+       {"run-trial", "continue-trials", "design-comparison", "trace-evidence",
+        "visualize-results", "build-html-view", "build-wasm-view",
+        "organize-canvas", "group-cards", "attach-note", "make-subgraph"}) {
+    SCOPED_TRACE(name);
+    const auto& skill = named(name);
+    EXPECT_EQ(skill.path, std::string("builtin:") + name);
+    EXPECT_EQ(skill.status, Tsugumi::Host::SkillStatus::ready);
+    EXPECT_FALSE(skill.scoped);
+    EXPECT_FALSE(skill.description.empty());
+    EXPECT_TRUE(host::BundledSkill(skill.path)
+                    .contains(std::string("\nname: ") + name + "\n"));
+  }
   EXPECT_TRUE(named("custom").scoped);
   const auto& scope = named("custom").scope;
   EXPECT_EQ((std::set<std::string>{scope.begin(), scope.end()}),

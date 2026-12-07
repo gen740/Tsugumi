@@ -342,8 +342,10 @@ TEST(AgentCatalog, ReadPathsNameTheRecordTheyRead) {
   EXPECT_EQ(resolve("definitions/a/main.py").first, "project_file_read");
   EXPECT_EQ(resolve("/Users/x/data/a.csv").first, "attached_folder_read");
   EXPECT_EQ(resolve("demo:").first, "demo_list");
-  EXPECT_EQ(json::Text(resolve("demo:reference/cards.md").second, "path"),
-            "reference/cards.md");
+  EXPECT_EQ(resolve("demo:en/index.json").first, "demo_read");
+  const auto [ref_tool, ref_args] = resolve("reference:cards.md");
+  EXPECT_EQ(ref_tool, "reference_read");
+  EXPECT_EQ(json::Text(ref_args, "path"), "cards.md");
   EXPECT_EQ(resolve("result:12").first, "tool_result_read");
   EXPECT_EQ(resolve("run:").first, "run_history");
   EXPECT_EQ(resolve("run:7").first, "run_status");
