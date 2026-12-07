@@ -1121,7 +1121,7 @@ auto IsReadOnlyProjectRequest(std::string_view name) -> bool {
       "project_file_stat", "project_file_read", "run_plan", "run_status",
       "run_history", "run_invocations", "run_record", "run_value_read",
       "artifact_list", "artifact_read", "log_range", "input_types", "output_types",
-      "version_graph", "version_canvas", "version_diff", "version_comments",
+      "version_graph", "version_canvas", "version_diff", "version_comments", "version_source",
       "version_note", "nix_path_lock_source", "rewrite_param_literal", "run_latest_invocations",
       "project_cache_usage", "project_host_requirements", "project_activity",
       "run_definition_paths", "card_view_read", "run_view_pictures",

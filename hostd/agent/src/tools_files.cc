@@ -212,12 +212,25 @@ auto Tools::FileOperation(const std::string& conversation,
     std::lock_guard lock(mutex);
     root = registry.Root(project);
   }
+  const bool version =
+      name == "project_copy" && json::Text(args, "source") == "version";
+  const auto from_commit = json::Text(args, "from_commit");
+  if (version != args.contains("from_commit") ||
+      (version && from_commit.empty()))
+    throw Failure(FailureCode::invalid_request,
+                  "from_commit is required only for source version");
+  const bool version_card = version && args.contains("card");
+  if (version && (version_card == args.contains("files") ||
+                  version_card != args.contains("id")))
+    throw Failure(FailureCode::invalid_request,
+                  "Choose card + new id or files");
   const bool attached_card =
       json::Text(args, "source") == "attached" && args.contains("card");
   const bool attached_project = json::Text(args, "source") == "attached" &&
                                 !attached_card && args.contains("id");
-  if (name == "project_copy" && (json::Text(args, "source") == "demo" ||
-                                 attached_card || attached_project)) {
+  if (name == "project_copy" &&
+      (json::Text(args, "source") == "demo" || version_card || attached_card ||
+       attached_project)) {
     H::ProjectOperateRequestT request;
     request.project_id = project;
     request.op_id = operation;
@@ -233,7 +246,10 @@ auto Tools::FileOperation(const std::string& conversation,
       H::ProjectCopyT copy;
       copy.project_path = json::Text(args, "project_path");
       auto item = std::make_unique<H::ProjectCopyItemT>();
-      if (attached_card)
+      copy.expected_rev = inspected.revision;
+      if (version_card)
+        item->from_commit = from_commit;
+      else if (attached_card)
         item->folder = json::Text(args, "folder");
       else
         item->demo = json::Text(args, "demo");
@@ -241,7 +257,8 @@ auto Tools::FileOperation(const std::string& conversation,
       item->id = json::Text(args, "id");
       item->x = std::stod(json::Get(args, "x", "0"));
       item->y = std::stod(json::Get(args, "y", "0"));
-      if (attached_card ? item->folder.empty() : item->demo.empty())
+      if (!version_card &&
+          (attached_card ? item->folder.empty() : item->demo.empty()))
         throw Failure(FailureCode::invalid_request, attached_card
                                                         ? "folder is required"
                                                         : "demo is required");
@@ -251,7 +268,11 @@ auto Tools::FileOperation(const std::string& conversation,
     host::OperationContext context;
     context.origin = "agent";
     context.authorize_file = [&](const auto& path, const auto& base) {
-      host::AgentExclude(root, base.files.at("tsugumi.json")).Check(path);
+      policy.Check(path);
+      if (version_card && boundary && boundary->scoped() &&
+          (path.starts_with("definitions/") || path.starts_with("externals/")))
+        boundary->CheckFile(path, false,
+                            HelperReader(project, stop, revision, &base));
     };
     context.authorize = [&](auto& plan, const auto& base) {
       host::AgentExclude(root, base.files.at("tsugumi.json"))
@@ -315,6 +336,7 @@ auto Tools::FileOperation(const std::string& conversation,
     check(path, true);
     json::Members transfer{{"path", json::Quote(path)},
                            {"from", json::Quote(from)}};
+    if (version) transfer["from_commit"] = json::Quote(from_commit);
     if (!source_root.empty())
       transfer["source_root"] = json::Quote(source_root);
     if (!expected_hash.empty())
@@ -352,6 +374,12 @@ auto Tools::FileOperation(const std::string& conversation,
         const auto attached = registry.AttachedRoot(project, folder);
         policy.Check(std::filesystem::path(folder) / from);
         stage(to, from, attached);
+      } else if (version) {
+        if (CardRoot(from).empty())
+          throw Failure(FailureCode::invalid_path,
+                        "Choose a file inside a versioned Card");
+        check(from, false);
+        stage(to, from);
       } else if (source == "card") {
         check(from, false);
         if (!hashes.contains(from)) {
@@ -382,8 +410,7 @@ auto Tools::FileOperation(const std::string& conversation,
                         "Invalid scratch path: " + from);
         stage(to, scratch_path + '/' + from);
       } else
-        throw Failure(FailureCode::invalid_request,
-                      "source must be attached, card or scratch");
+        throw Failure(FailureCode::invalid_request, "Unknown file copy source");
     }
   } else {
     const auto work_path = private_path + "/commands/" + operation;
@@ -634,14 +661,17 @@ auto Tools::FileOperation(const std::string& conversation,
   if (transfers.empty() && removals.empty()) return json::Encode(shell_result);
   const bool scratch_copy =
       name == "project_copy" && json::Text(args, "source") == "scratch";
-  args = {{"base_rev", revision},
+  json::Members save_args = {{"base_rev", revision},
           {"op_id", json::Quote(operation)},
           {"origin", json::Quote("agent")},
           {"changes", json::Encode(removals)},
           {"transfers", json::Encode(transfers)}};
+  if (args.contains("approved_permissions"))
+    save_args["approved_permissions"] = args.at("approved_permissions");
+  if (!version) args = save_args;
   if (stop.stop_requested()) throw Cancelled();
   auto saved =
-      json::Object(SaveProject(project, host::ReadSavePlan(args), stop));
+      json::Object(SaveProject(project, host::ReadSavePlan(save_args), stop));
   if (json::Text(saved, "reply") == "Failure") {
     if (scratch_copy) {
       auto failure = json::Object(json::Get(saved, "value", "{}"));

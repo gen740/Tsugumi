@@ -12,8 +12,12 @@
         "attached",
         "card",
         "scratch",
-        "demo"
+        "demo",
+        "version"
       ]
+    },
+    "from_commit": {
+      "type": "string"
     },
     "folder": {
       "type": "string"

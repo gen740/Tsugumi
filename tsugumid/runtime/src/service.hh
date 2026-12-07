@@ -266,6 +266,7 @@ class Service : public RequestSink {
   void version_checkout(RequestIn& req);
   // Read pool handlers.
   void version_graph(RequestIn& req);
+  void version_source(RequestIn& req);
   void version_canvas(RequestIn& req);
   void version_note(RequestIn& req);
   void version_diff(RequestIn& req);

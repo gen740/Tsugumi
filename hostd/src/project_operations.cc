@@ -67,6 +67,59 @@ auto ReadLayouts(TemplateFiles files) -> TemplateFiles {
                   LayoutView(layout.layout, layout.notes));
   return files;
 }
+// Read only the selected definition and, for a subgraph, its contained project.
+auto ReadVersionCard(const std::string& commit, const std::string& id,
+                     const OperationCall& call,
+                     const std::function<void(const std::string&)>& authorize)
+    -> TemplateFiles {
+  TemplateFiles files{{"tsugumi.json", "{}"}};
+  const auto read = [&](const std::string& path, uint64_t offset = 0) {
+    return Value(call("version_source", {{"commit", json::Quote(commit)},
+                                         {"path", json::Quote(path)},
+                                         {"offset", std::to_string(offset)}}));
+  };
+  size_t total = 0;
+  const auto directory = [&](const std::string& path) {
+    if (authorize) authorize(path);
+    const auto listing = read(path);
+    if (!listing.contains("entries"))
+      throw Failure(FailureCode::invalid_path,
+                    "Expected a version directory: " + path);
+    for (const auto& entry : json::Array(listing.at("entries"))) {
+      const auto file = json::Text(json::Object(entry), "path");
+      if (authorize) authorize(file);
+      // Copy source blobs by reference in the save. Only structural documents
+      // need to reach the host to remap the Card and its contained canvas.
+      auto& bytes = files[file];
+      if (!Document::is_document_file(file) &&
+          !Document::is_external_document_file(file) &&
+          !Document::is_note_file(file))
+        continue;
+      for (;;) {
+        const auto page = read(file, bytes.size());
+        const auto chunk = DecodeFilePageBytes(page.at("bytes"));
+        total += chunk.size();
+        if (total > (64u << 20) || files.size() > 65536)
+          throw Failure(FailureCode::project_too_large,
+                        "The Card exceeds the import limit");
+        bytes += chunk;
+        if (json::Bool(json::Get(page, "eof"))) break;
+        if (chunk.empty())
+          throw Failure(FailureCode::unavailable,
+                        "Incomplete version file: " + file);
+      }
+    }
+  };
+  const auto definition = "definitions/" + id;
+  directory(definition);
+  const auto card = files.find(definition + "/_card.json");
+  if (card == files.end())
+    throw Failure(FailureCode::not_found, "Card not found: " + id);
+  if (json::Text(json::Object(card->second), "type") == "subgraph")
+    directory("externals/" + id);
+  return ReadLayouts(std::move(files));
+}
+
 auto Intent(const H::ProjectOperateRequestT& operation,
             const std::string& origin) -> std::string {
   auto semantic = operation;
@@ -179,6 +232,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     return PrepareProjectEdits(edits, base, read, authorize);
   }
   EditFiles staged, originals;
+  decltype(SavePlan::transfers) transfers;
   const auto paths = ProjectPaths(base);
   auto original =
       [&](const std::string& path) -> const std::optional<std::string>& {
@@ -714,6 +768,9 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     link(imported->id);
     place(imported->id, imported->x, imported->y);
   } else if (const auto* copy = body.AsProjectCopy()) {
+    if (copy->expected_rev && *copy->expected_rev != base.revision)
+      throw Failure(FailureCode::revision_conflict,
+                    "The destination revision changed");
     if (copy->items.empty())
       throw Failure(FailureCode::invalid_request, "choose Cards to copy");
     const auto state = document_state(base.files);
@@ -738,16 +795,27 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
       std::map<std::string, std::string> imported_files;
       std::filesystem::path source_root;
       auto from = item->from;
-      const bool imported = !item->demo.empty() || !item->folder.empty();
+      const bool version = !item->from_commit.empty();
+      const bool imported =
+          version || !item->demo.empty() || !item->folder.empty();
       if (imported) {
         if ((!item->demo.empty() && (!context.demo || !item->folder.empty())) ||
             copy->copy_connections || !valid_name(item->from))
           throw Failure(FailureCode::invalid_request,
                         "Choose a source project and a Card id");
-        source_root = item->demo.empty() ? std::filesystem::path(item->folder)
-                                         : context.demo(item->demo);
-        imported_files = ReadLayouts(ReadProjectFiles(
-            source_root.string(), item->folder.empty() ? nullptr : authorize));
+        if (version) {
+          if (!item->folder.empty() || !item->demo.empty())
+            throw Failure(FailureCode::invalid_request,
+                          "Choose one Card source");
+          imported_files =
+              ReadVersionCard(item->from_commit, item->from, call, authorize);
+        } else {
+          source_root = item->demo.empty() ? std::filesystem::path(item->folder)
+                                           : context.demo(item->demo);
+          imported_files = ReadLayouts(
+              ReadProjectFiles(source_root.string(),
+                               item->folder.empty() ? nullptr : authorize));
+        }
         source_paths.clear();
         for (const auto& [path, bytes] : imported_files) {
           (void)bytes;
@@ -770,7 +838,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
       }
       for (const auto& path : source_paths)
         for (const auto& dir : closure)
-          if (path.starts_with(dir) && authorize)
+          if (!version && path.starts_with(dir) && authorize)
             authorize(imported ? (source_root / path).string() : path);
       const auto patch = CopyDocuments(source_state, source_paths, from,
                                        destination);
@@ -783,9 +851,18 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
         empty(dir);
         external(dir, raw);
       }
-      for (const auto& file : patch.files)
-        put(file.to,
-            imported ? imported_files.at(file.from) : required(file.from));
+      for (const auto& file : patch.files) {
+        if (version && !Document::is_lock_file(file.from)) {
+          auto transfer = std::make_unique<Tsugumi::RPC::SourceTransferT>();
+          transfer->from = file.from;
+          transfer->from_commit = item->from_commit;
+          transfer->path = file.to;
+          transfers.push_back(std::move(transfer));
+        } else {
+          put(file.to,
+              imported ? imported_files.at(file.from) : required(file.from));
+        }
+      }
       if (is_external)
         link(item->id);
       double x = item->x, y = item->y;
@@ -937,7 +1014,9 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     }
     removed_definitions.insert(dir.substr(12, dir.size() - 13));
   }
-  return ProjectSaveChanges(base, originals, staged, removed_definitions);
+  auto plan = ProjectSaveChanges(base, originals, staged, removed_definitions);
+  plan.transfers = std::move(transfers);
+  return plan;
 }
 // Preserve policy/placement changes relative to the bytes explicitly authored
 // by this operation, so even an exact whitespace replacement is retained.

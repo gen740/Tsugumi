@@ -87,7 +87,7 @@
     },
     {
       "name": "project_copy",
-      "description": "Copy without passing bytes through the model. source attached: folder + files, folder + id (a project into externals) or folder + card + id (a Card); card or scratch: files; demo: demo (a demo: path) + card + id. Card and project copies take project_path, x, y. Returns paths, sizes and hashes.",
+      "description": "Copy without passing bytes through the model. source attached: folder + files, folder + id (a project into externals) or folder + card + id (a Card); card or scratch: files; version: from_commit (commit ID from versions/graph) + either card + new id or files; reads from that version into the open branch. base_rev guards the destination. demo: demo (a demo: path) + card + id. Card and project copies take project_path, x, y. Returns paths, sizes and hashes.",
       "mutating": true
     },
     {

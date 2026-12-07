@@ -1832,9 +1832,13 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
           json::Encode(permissions | std::views::transform(json::Quote));
       if (call.name == "project_copy" &&
           (json::Text(args, "source") == "demo" ||
+           json::Text(args, "source") == "version" ||
            (json::Text(args, "source") == "attached" &&
             (args.contains("card") || args.contains("id"))))) {
-        result = FileOperation(conversation, project, call.name, args, op_id,
+        // File transfers have a durable receipt for the unapproved save.
+        const auto attempt = json::Text(args, "source") == "version" && args.contains("files")
+                                 ? op_id + "-approved" : op_id;
+        result = FileOperation(conversation, project, call.name, args, attempt,
                                boundary, stop, file_resources);
       } else if (call.name == "project_edit" || call.name == "add_note" ||
                  call.name == "project_connect" ||

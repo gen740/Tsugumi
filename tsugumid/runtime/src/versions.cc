@@ -448,6 +448,63 @@ auto Versions::graph(size_t limit, bool include_comments) -> VersionGraphData {
   return g;
 }
 
+auto Versions::source(const std::string& commit, const std::string& path,
+                      uint64_t offset, uint64_t limit) -> Source {
+  if (!Document::valid_version_path(path) ||
+      !(path.starts_with("definitions/") || path.starts_with("externals/")))
+    throw Failed(FailureKind::invalid_path, "Choose a Card definition path");
+  Repo repo;
+  open(repo, root_);
+  const auto version = version_git::lookup_version(repo.get(), commit);
+  Tree tree;
+  check(git_commit_tree(GitOut(tree), version.get()), "version tree");
+  version_git::TreeEntry entry;
+  if (git_tree_entry_bypath(GitOut(entry), tree.get(), path.c_str()) != 0)
+    throw Failed(FailureKind::not_found,
+                 "No such path in the version: " + path);
+  Source result;
+  const auto mode = git_tree_entry_filemode(entry.get());
+  if (mode == GIT_FILEMODE_TREE) {
+    result.directory = true;
+    Tree subtree;
+    check(git_tree_lookup(GitOut(subtree), repo.get(),
+                          git_tree_entry_id(entry.get())),
+          "version source directory");
+    check(
+        git_tree_walk(
+            subtree.get(), GIT_TREEWALK_PRE,
+            [](const char* prefix, const git_tree_entry* child, void* payload) {
+              const std::string relative =
+                  std::string(prefix) + git_tree_entry_name(child);
+              if (!Document::valid_version_path(relative)) return 1;
+              const auto kind = git_tree_entry_filemode(child);
+              if (kind == GIT_FILEMODE_BLOB ||
+                  kind == GIT_FILEMODE_BLOB_EXECUTABLE)
+                static_cast<Source*>(payload)->paths.push_back(relative);
+              return 0;
+            },
+            &result),
+        "list version sources");
+    return result;
+  }
+  if (mode != GIT_FILEMODE_BLOB && mode != GIT_FILEMODE_BLOB_EXECUTABLE)
+    throw Failed(FailureKind::invalid_path, "Choose a regular version file");
+  version_git::Blob blob;
+  check(
+      git_blob_lookup(GitOut(blob), repo.get(), git_tree_entry_id(entry.get())),
+      "version source file");
+  result.size = git_blob_rawsize(blob.get());
+  if (offset > result.size)
+    throw Failed(FailureKind::invalid_request,
+                 "Offset exceeds version file size");
+  const auto size = std::min(limit, result.size - offset);
+  if (size)
+    result.bytes.assign(
+        static_cast<const char*>(git_blob_rawcontent(blob.get())) + offset,
+        size);
+  return result;
+}
+
 auto Versions::canvas(const std::string& commit) -> VersionCanvasData {
   std::lock_guard<std::mutex> l(mu_);
   VersionCanvasData out;
