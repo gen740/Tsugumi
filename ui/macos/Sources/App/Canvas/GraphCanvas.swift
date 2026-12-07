@@ -150,6 +150,9 @@ struct GraphCanvas: View {
     }
   }
   @State private var routes = Routes()
+  // Place panels against the graph alone so a previous panel position
+  // cannot influence its next placement when Arrange is repeated.
+  @State private var placementRoutes = Routes()
   /// How far beyond the canvas, on every side, the content is laid out (CanvasPanHost).
   private static let overscan: CGFloat = 300
   /// Child view builders may be evaluated later by the hosting view. Capture
@@ -365,13 +368,13 @@ struct GraphCanvas: View {
           let arranged = settledLayout
           arranged.placeNewCardViews(in: geo.size, afterArrange: true)
           arranged.fitAll()
-          arrangingPanelsIn = routes.pending && !shownCardViewOpenings.isEmpty ? scopeKey : nil
+          arrangingPanelsIn = placementRoutes.pending && !shownCardViewOpenings.isEmpty ? scopeKey : nil
         }
       }
       // Large graphs initially draw provisional wires. Check the panels once
       // against the finished routes before framing the final arrangement.
       .onChange(of: redrawn) { _, _ in
-        guard let scope = arrangingPanelsIn, !routes.pending else { return }
+        guard let scope = arrangingPanelsIn, !placementRoutes.pending else { return }
         arrangingPanelsIn = nil
         guard scope == scopeKey else { return }
         let arranged = settledLayout
@@ -516,7 +519,7 @@ struct GraphCanvas: View {
     rects += session.notes(in: tab.scope).map { settled.noteRect($0).insetBy(dx: -clearance, dy: -clearance) }
     rects += session.groups(in: tab.scope).map { settled.groupRect($0).insetBy(dx: -clearance, dy: -clearance) }
     if let b = settled.boundary { rects += [b.top, b.bottom] }
-    let obstacles = CardViewPanelPlacer.Obstacles(rects: rects, wires: settled.routedWires().map(\.path))
+    let obstacles = CardViewPanelPlacer.Obstacles(rects: rects, wires: settled.routedWires(placingPanels: true).map(\.path))
     // Anchor orphaned views to the arranged graph on Arrange so that fitting
     // the camera afterwards cannot shift them on the next Arrange.
     let middle = afterArrange ? cardKeys.reduce(CGRect.null) { $0.union(settled.cardRect($1)) }.center
@@ -724,8 +727,12 @@ struct GraphCanvas: View {
 
   /// Every wire of the scope, routed once per update and used for drawing,
   /// hover and clicks alike.
-  private func routedWires() -> [RoutedWire] {
+  private func routedWires(placingPanels: Bool = false) -> [RoutedWire] {
     var obstacles = cardKeys.map(cardRect) + session.notes(in: tab.scope).map(noteRect)
+    if !placingPanels {
+      let gap = CardViewPanelPlacer.clearance
+      obstacles += canvasCardViewRects.map { $0.1.insetBy(dx: -gap, dy: -gap) }
+    }
     let b = boundary
     if let b { obstacles += [b.top, b.bottom] }
     // Routed together: a wire's path must not depend on the order of the connections.
@@ -772,7 +779,8 @@ struct GraphCanvas: View {
       out.append(RoutedWire(connection: nil, path: Path(), style: style(from: fk, port: fp, to: nil),
                             dotted: session.isDraftWire(from: fk, to: nil), executionList: batch.executionList, trunk: true))
     }
-    for (i, path) in routes.paths(obstacles: obstacles, ends: ends, onRouted: { redrawn += 1 }).enumerated() { out[i].path = path }
+    let cache = placingPanels ? placementRoutes : routes
+    for (i, path) in cache.paths(obstacles: obstacles, ends: ends, onRouted: { redrawn += 1 }).enumerated() { out[i].path = path }
     return out
   }
 

@@ -116,8 +116,10 @@ class Router {
 
  private:
   auto controls(Point a, Point b) const -> std::pair<Point, Point> {
-    const double d = std::max(std::abs(b.y - a.y) / 2,
-                              std::min(30.0, std::abs(b.x - a.x) / 2));
+    const double half = std::abs(b.y - a.y) / 2;
+    const double d =
+        b.y > a.y ? half
+                  : std::max(half, std::min(30.0, std::abs(b.x - a.x) / 2));
     return {{a.x, a.y + d}, {b.x, b.y - d}};
   }
   auto curve(Point a, Point b) const -> std::vector<Point> {
@@ -217,7 +219,8 @@ class Router {
     return near;
   }
   static auto run_cost(double u0, double u1, double v, bool horizontal,
-                       const Near& near) -> double {
+                       const Near& near, double crossing = kCrossing)
+      -> double {
     double cost = u1 - u0;
     for (auto o : near.cards) {
       const double lo = horizontal ? o.x : o.y,
@@ -241,7 +244,7 @@ class Router {
                      tu = horizontal ? t.x : t.y, tv = horizontal ? t.y : t.x;
         if ((sv <= v) != (tv <= v)) {
           const double at = su + ((v - sv) * (tu - su)) / (tv - sv);
-          if (at >= u0 && at < u1) cost += kCrossing;
+          if (at >= u0 && at < u1) cost += crossing;
         } else if (std::abs(sv - v) < kLane / 2 &&
                    std::abs(tv - v) < kLane / 2) {
           cost += kOverlap * std::max(0.0, std::min(u1, std::max(su, tu)) -
@@ -279,17 +282,56 @@ class Router {
     ys.insert(ys.end(), {first.y, last.y, (first.y + last.y) / 2});
     std::vector<const Run*> others;
     for (const auto& w : routed_)
-      if (!equal(w.a, a)) {
-        others.push_back(&w);
-        if (w.curved) continue;
-        for (size_t i = 1; i < w.pts.size(); ++i) {
-          auto p = w.pts[i];
-          if (p.x == w.pts[i - 1].x)
-            xs.insert(xs.end(), {p.x - kLane, p.x + kLane});
-          else
-            ys.insert(ys.end(), {p.y - kLane, p.y + kLane});
+      if (!equal(w.a, a)) others.push_back(&w);
+    std::vector<Point> lane_path;
+    double lane_cost = kInfinity;
+    // Use a clear single lane as an upper bound for the grid search.
+    if (first.y < last.y &&
+        std::ranges::any_of(
+            obstacles,
+            [&](Rect r) { return r.y > a.y && r.y + r.height < b.y; })) {
+      const auto top = near_line(first.y, true, obstacles, others);
+      const auto bottom = near_line(last.y, true, obstacles, others);
+      auto distance = [&](double x) {
+        return std::abs(x - first.x) + std::abs(x - last.x);
+      };
+      auto lanes = sorted_unique(xs);
+      const auto limit = std::abs(first.x - last.x) + along;
+      std::erase_if(lanes, [&](double x) { return distance(x) > limit; });
+      std::ranges::sort(lanes, {},
+                        [&](double x) { return std::pair{distance(x), x}; });
+      auto clear_run = [](double lo, double hi, double v, bool horizontal,
+                          const Near& near) {
+        return lo == hi || run_cost(std::min(lo, hi), std::max(lo, hi), v,
+                                    horizontal, near) <= std::abs(hi - lo);
+      };
+      for (double x : lanes) {
+        if (clear_run(first.x, x, first.y, true, top) &&
+            clear_run(x, last.x, last.y, true, bottom) &&
+            clear_run(first.y, last.y, x, false,
+                      near_line(x, false, obstacles, others))) {
+          lane_path =
+              straightened({a, first, {x, first.y}, {x, last.y}, last, b});
+          const int bends = (x == first.x ? 0 : 2) + (x == last.x ? 0 : 2);
+          lane_cost = last.y - first.y + distance(x) + bends * kTurn;
+          if (distance(x) <= std::abs(first.x - last.x) + kClearance)
+            return lane_path;
+          break;
         }
       }
+    }
+    const double crossing = lane_path.empty() ? kCrossing : lane_cost;
+    for (const Run* run : others) {
+      const auto& w = *run;
+      if (w.curved) continue;
+      for (size_t i = 1; i < w.pts.size(); ++i) {
+        auto p = w.pts[i];
+        if (p.x == w.pts[i - 1].x)
+          xs.insert(xs.end(), {p.x - kLane, p.x + kLane});
+        else
+          ys.insert(ys.end(), {p.y - kLane, p.y + kLane});
+      }
+    }
     xs = sorted_unique(std::move(xs));
     ys = sorted_unique(std::move(ys));
     const int nx = static_cast<int>(xs.size()),
@@ -309,8 +351,10 @@ class Router {
         auto& near = horizontal ? near_y[iy] : near_x[ix];
         const double v = horizontal ? ys[iy] : xs[ix];
         if (!near) near = near_line(v, horizontal, obstacles, others);
-        stretch[k] = horizontal ? run_cost(xs[ix], xs[ix + 1], v, true, *near)
-                                : run_cost(ys[iy], ys[iy + 1], v, false, *near);
+        stretch[k] =
+            horizontal
+                ? run_cost(xs[ix], xs[ix + 1], v, true, *near, crossing)
+                : run_cost(ys[iy], ys[iy + 1], v, false, *near, crossing);
       }
       return stretch[k];
     };
@@ -329,6 +373,7 @@ class Router {
       open.pop();
       const int n = id >> 2, dir = id & 3, ix = n % nx, iy = n / nx;
       const double g = best[id];
+      if (f >= lane_cost) break;
       if (f > g + h(n, dir)) continue;
       if (n == goal) {
         end = id;
@@ -360,7 +405,7 @@ class Router {
         }
       }
     }
-    if (end < 0) return {};
+    if (end < 0) return lane_path;
     std::vector<Point> corners{b, into, last};
     for (int id = from[end]; id >= 0; id = from[id]) {
       const int n = id >> 2;

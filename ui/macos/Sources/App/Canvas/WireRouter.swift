@@ -80,7 +80,8 @@ struct WireRouter {
   /// Leaves and enters along the flow: by half the distance, and by more only
   /// as far as the ports are apart across it, so close ports are joined straight.
   private func controls(_ a: CGPoint, _ b: CGPoint) -> (CGPoint, CGPoint) {
-    let dy = max(abs(b.y - a.y) / 2, min(30, abs(b.x - a.x) / 2))
+    let half = abs(b.y - a.y) / 2
+    let dy = b.y > a.y ? half : max(half, min(30, abs(b.x - a.x) / 2))
     return (CGPoint(x: a.x, y: a.y + dy), CGPoint(x: b.x, y: b.y - dy))
   }
 
@@ -92,7 +93,7 @@ struct WireRouter {
   /// The wires of a frame, in the order given.
   mutating func routeAll(_ wires: [(a: CGPoint, b: CGPoint)]) -> [Path] {
     let corners = plan(wires)
-    return wires.indices.map { i in corners[i].map { orthogonal($0, radius: 10) } ?? curve(wires[i].a, wires[i].b) }
+    return wires.indices.map { i in corners[i].map { orthogonal($0, radius: WireCost.clearance) } ?? curve(wires[i].a, wires[i].b) }
   }
 
   /// The corners of each wire's path (nil: it is a curve). Curves depend on the
@@ -197,6 +198,32 @@ struct WireRouter {
     var xLines = lines.xs + [first.x, last.x, (first.x + last.x) / 2]
     var yLines = lines.ys + [first.y, last.y, (first.y + last.y) / 2]
     let others = routed.filter { $0.a.x != a.x || $0.a.y != a.y }
+    var lanePath: [CGPoint]?
+    var laneCost = CGFloat.infinity
+    // Before building the search grid, try a single vertical lane through or
+    // beside the intervening rows. Every stretch must clear both Cards and
+    // other wires. Try the shortest candidates first, with the left as tie-break.
+    if first.y < last.y && cards.contains(where: { $0.minY > a.y && $0.maxY < b.y }) {
+      let top = Self.nearLine(first.y, horizontal: true, cards, others)
+      let bottom = Self.nearLine(last.y, horizontal: true, cards, others)
+      func distance(_ x: CGFloat) -> CGFloat { abs(x - first.x) + abs(x - last.x) }
+      let limit = abs(first.x - last.x) + along
+      func clearRun(_ lo: CGFloat, _ hi: CGFloat, _ v: CGFloat, _ horizontal: Bool, _ near: Near) -> Bool {
+        lo == hi || Self.runCost(min(lo, hi), max(lo, hi), v, horizontal: horizontal, near) <= abs(hi - lo)
+      }
+      let lanes = Self.sortedUnique(xLines).filter { distance($0) <= limit }
+      for x in lanes.sorted(by: { (distance($0), $0) < (distance($1), $1) }) {
+        guard clearRun(first.x, x, first.y, true, top),
+              clearRun(x, last.x, last.y, true, bottom),
+              clearRun(first.y, last.y, x, false, Self.nearLine(x, horizontal: false, cards, others)) else { continue }
+        lanePath = Self.straightened([a, first, CGPoint(x: x, y: first.y), CGPoint(x: x, y: last.y), last, b])
+        let bends = (x == first.x ? 0 : 2) + (x == last.x ? 0 : 2)
+        laneCost = last.y - first.y + distance(x) + CGFloat(bends) * WireCost.turn
+        if distance(x) <= abs(first.x - last.x) + WireCost.clearance { return lanePath }
+        break
+      }
+    }
+    let crossing = lanePath == nil ? WireCost.crossing : laneCost
     for w in others where !w.curved {
       // A lane beside every run of another wire, for this one to take instead of sharing it.
       for i in w.pts.indices.dropFirst() {
@@ -223,10 +250,10 @@ struct WireRouter {
         let ix = n % nx, iy = n / nx
         if horizontal {
           if nearY[iy] == nil { nearY[iy] = Self.nearLine(ys[iy], horizontal: true, cards, others) }
-          stretch[k] = Self.runCost(xs[ix], xs[ix + 1], ys[iy], horizontal: true, nearY[iy]!)
+          stretch[k] = Self.runCost(xs[ix], xs[ix + 1], ys[iy], horizontal: true, nearY[iy]!, crossing: crossing)
         } else {
           if nearX[ix] == nil { nearX[ix] = Self.nearLine(xs[ix], horizontal: false, cards, others) }
-          stretch[k] = Self.runCost(ys[iy], ys[iy + 1], xs[ix], horizontal: false, nearX[ix]!)
+          stretch[k] = Self.runCost(ys[iy], ys[iy + 1], xs[ix], horizontal: false, nearX[ix]!, crossing: crossing)
         }
       }
       return stretch[k]
@@ -244,6 +271,7 @@ struct WireRouter {
     while let (f, id) = open.pop() {
       let n = id >> 2, dir = id & 3
       let g = best[id]
+      if f >= laneCost { break }
       if f > g + h(n, dir) { continue }
       if n == goal {
         end = id
@@ -270,7 +298,7 @@ struct WireRouter {
         }
       }
     }
-    if end < 0 { return nil }
+    if end < 0 { return lanePath }
 
     var corners = [b, into, last]
     var id = from[end]
@@ -292,7 +320,7 @@ struct WireRouter {
   }
 
   /// The cost of a stretch along a grid line, from `u0` to `u1` at `v`; infinity through a Card.
-  private static func runCost(_ u0: CGFloat, _ u1: CGFloat, _ v: CGFloat, horizontal: Bool, _ near: Near) -> CGFloat {
+  private static func runCost(_ u0: CGFloat, _ u1: CGFloat, _ v: CGFloat, horizontal: Bool, _ near: Near, crossing: CGFloat = WireCost.crossing) -> CGFloat {
     var cost = u1 - u0
     for o in near.cards {
       let lo = horizontal ? o.minX : o.minY, hi = lo + (horizontal ? o.width : o.height)
@@ -312,7 +340,7 @@ struct WireRouter {
         // Half open on both sides: a crossing at a node or a corner counts once.
         if (sv <= v) != (tv <= v) {
           let at = su + ((v - sv) * (tu - su)) / (tv - sv)
-          if at >= u0 && at < u1 { cost += WireCost.crossing }
+          if at >= u0 && at < u1 { cost += crossing }
         } else if abs(sv - v) < WireCost.lane / 2 && abs(tv - v) < WireCost.lane / 2 {
           cost += WireCost.overlap * max(0, min(u1, max(su, tu)) - max(u0, min(su, tu)))
         }

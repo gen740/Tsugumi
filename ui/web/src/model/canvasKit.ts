@@ -598,7 +598,8 @@ export class WireRouter {
   /** Leaves and enters along the flow: by half the distance, and by more only
    *  as far as the ports are apart across it, so close ports are joined straight. */
   private controls(a: Pt, b: Pt): [Pt, Pt] {
-    const dy = Math.max(Math.abs(b.y - a.y) / 2, Math.min(30, Math.abs(b.x - a.x) / 2))
+    const half = Math.abs(b.y - a.y) / 2
+    const dy = b.y > a.y ? half : Math.max(half, Math.min(30, Math.abs(b.x - a.x) / 2))
     return [{ x: a.x, y: a.y + dy }, { x: b.x, y: b.y - dy }]
   }
 
@@ -630,7 +631,7 @@ export class WireRouter {
         continue
       }
       this.remember(a, pts, false)
-      out[i] = { d: orthogonal(pts, 10), pts, curved: false }
+      out[i] = { d: orthogonal(pts, WIRE.clearance), pts, curved: false }
     }
     return out as WireRoute[]
   }
@@ -709,6 +710,27 @@ export class WireRouter {
     const xLines = [...cards.xs, first.x, last.x, (first.x + last.x) / 2]
     const yLines = [...cards.ys, first.y, last.y, (first.y + last.y) / 2]
     const others = this.routed.filter((w) => w.a.x !== a.x || w.a.y !== a.y)
+    let lanePath: Pt[] | null = null, laneCost = Infinity
+    // Prefer a short, clear vertical lane before paying for a grid search.
+    if (first.y < last.y && obstacles.some(o => o.y > a.y && o.y + o.height < b.y)) {
+      const top = nearLine(first.y, true, obstacles, others), bottom = nearLine(last.y, true, obstacles, others)
+      const distance = (x: number) => Math.abs(x - first.x) + Math.abs(x - last.x)
+      const limit = Math.abs(first.x - last.x) + along
+      const lanes = sortedUnique(xLines).filter(x => distance(x) <= limit).sort((p, q) => distance(p) - distance(q) || p - q)
+      const clearRun = (lo: number, hi: number, v: number, horizontal: boolean, near: Near) =>
+        lo === hi || this.runCost(Math.min(lo, hi), Math.max(lo, hi), v, horizontal, near) <= Math.abs(hi - lo)
+      for (const x of lanes) {
+        if (clearRun(first.x, x, first.y, true, top) && clearRun(x, last.x, last.y, true, bottom)
+            && clearRun(first.y, last.y, x, false, nearLine(x, false, obstacles, others))) {
+          lanePath = straightened([a, first, { x, y: first.y }, { x, y: last.y }, last, b])
+          const bends = (x === first.x ? 0 : 2) + (x === last.x ? 0 : 2)
+          laneCost = last.y - first.y + distance(x) + bends * WIRE.turn
+          if (distance(x) <= Math.abs(first.x - last.x) + WIRE.clearance) return lanePath
+          break
+        }
+      }
+    }
+    const crossing = lanePath ? laneCost : WIRE.crossing
     for (const w of others) {
       if (w.curved) continue
       // A lane beside every run of another wire, for this one to take instead of sharing it.
@@ -735,8 +757,8 @@ export class WireRouter {
       if (stretch[k] < 0) {
         const ix = n % nx, iy = (n - ix) / nx
         stretch[k] = horizontal
-          ? this.runCost(xs[ix], xs[ix + 1], ys[iy], true, (nearY[iy] ??= nearLine(ys[iy], true, obstacles, others)))
-          : this.runCost(ys[iy], ys[iy + 1], xs[ix], false, (nearX[ix] ??= nearLine(xs[ix], false, obstacles, others)))
+          ? this.runCost(xs[ix], xs[ix + 1], ys[iy], true, (nearY[iy] ??= nearLine(ys[iy], true, obstacles, others)), crossing)
+          : this.runCost(ys[iy], ys[iy + 1], xs[ix], false, (nearX[ix] ??= nearLine(xs[ix], false, obstacles, others)), crossing)
       }
       return stretch[k]
     }
@@ -755,6 +777,7 @@ export class WireRouter {
       const { f, id } = heapPop(open)
       const n = id >> 2, dir = id & 3
       const g = best[id]
+      if (f >= laneCost) break
       if (f > g + h(n, dir)) continue
       if (n === goal) {
         end = id
@@ -781,7 +804,7 @@ export class WireRouter {
         }
       }
     }
-    if (end < 0) return null
+    if (end < 0) return lanePath
 
     const corners: Pt[] = [b, into, last]
     for (let id = from[end]; id >= 0; id = from[id]) {
@@ -793,7 +816,7 @@ export class WireRouter {
   }
 
   /** The cost of a stretch along a grid line, from `u0` to `u1` at `v`; Infinity through a Card. */
-  private runCost(u0: number, u1: number, v: number, horizontal: boolean, near: Near) {
+  private runCost(u0: number, u1: number, v: number, horizontal: boolean, near: Near, crossing = WIRE.crossing) {
     let cost = u1 - u0
     for (const o of near.cards) {
       const lo = horizontal ? o.x : o.y, hi = lo + (horizontal ? o.width : o.height)
@@ -813,7 +836,7 @@ export class WireRouter {
         // Half open on both sides: a crossing at a node or a corner counts once.
         if ((sv <= v) !== (tv <= v)) {
           const at = su + ((v - sv) * (tu - su)) / (tv - sv)
-          if (at >= u0 && at < u1) cost += WIRE.crossing
+          if (at >= u0 && at < u1) cost += crossing
         } else if (Math.abs(sv - v) < WIRE.lane / 2 && Math.abs(tv - v) < WIRE.lane / 2) {
           cost += WIRE.overlap * Math.max(0, Math.min(u1, Math.max(su, tu)) - Math.max(u0, Math.min(su, tu)))
         }

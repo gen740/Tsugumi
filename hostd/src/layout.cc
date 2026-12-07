@@ -78,8 +78,8 @@ auto with_bars(const Scene& scene, std::vector<Card>& cards,
     cards.push_back(std::move(c));
   }
 }
-auto orders(std::vector<Card> cards, const std::vector<Wire>& wires)
-    -> std::vector<PortOrder> {
+auto orders(std::vector<Card> cards, const std::vector<Wire>& wires,
+            bool arrange) -> std::vector<PortOrder> {
   const auto original = cards;
   auto score = [&](std::vector<Card>& cs) {
     std::vector<WireEnds> ends;
@@ -94,28 +94,38 @@ auto orders(std::vector<Card> cards, const std::vector<Wire>& wires)
     }
     std::vector<Rect> obstacles;
     for (const auto& c : cs) obstacles.push_back({c.x, c.y, c.width, c.height});
-    return crossing_pairs(route_wires(obstacles, ends), ends);
+    const auto paths = route_wires(obstacles, ends);
+    double length = 0;
+    for (const auto& path : paths)
+      for (size_t j = 1; j < path.size(); ++j)
+        length +=
+            std::hypot(path[j].x - path[j - 1].x, path[j].y - path[j - 1].y);
+    return std::pair{crossing_pairs(paths, ends), length};
   };
-  int best = score(cards), trials = 0;
+  auto best = score(cards);
+  int trials = 0;
   bool done = false;
-  for (int pass = 0; pass < 4 && best > 0 && !done; ++pass) {
+  for (int pass = 0; pass < 4 && !done; ++pass) {
     bool improved = false;
     for (bool output : {true, false}) {
-      if (done) break;
+      if (done || (best.first == 0 && (output || !arrange))) continue;
       for (size_t i = 0; i < cards.size() && !done; ++i) {
         const auto& c = cards[i];
         if (!c.reorderable) continue;
         const auto& ports = output ? c.outputs : c.inputs;
+        if (ports.size() < 2 || (best.first == 0 && ports.size() < 3)) continue;
         struct Attached {
           std::string name;
           size_t slot;
           double value;
+          double source_y;
         };
         std::vector<Attached> attached;
         for (size_t slot = 0; slot < ports.size(); ++slot) {
           const auto& p = ports[slot];
           double sum = 0;
           size_t count = 0;
+          double source_y = 0;
           for (const auto& w : wires) {
             if (output ? w.from != c.id || w.from_port != p.name
                        : w.to != c.id || w.to_port != p.name)
@@ -127,12 +137,13 @@ auto orders(std::vector<Card> cards, const std::vector<Wire>& wires)
                       : nullptr;
             if (port) {
               sum += other->x + port->x;
+              source_y += other->y + port->y;
               ++count;
             }
           }
           if (count)
-            attached.push_back(
-                {p.name, slot, sum / static_cast<double>(count)});
+            attached.push_back({p.name, slot, sum / static_cast<double>(count),
+                                source_y / static_cast<double>(count)});
         }
         auto sorted = attached;
         std::sort(sorted.begin(), sorted.end(),
@@ -140,24 +151,49 @@ auto orders(std::vector<Card> cards, const std::vector<Wire>& wires)
                     return a.value != b.value ? a.value < b.value
                                               : a.slot < b.slot;
                   });
-        bool same = true;
-        for (size_t j = 0; j < attached.size(); ++j)
-          if (attached[j].name != sorted[j].name) same = false;
-        if (same) continue;
-        if (trials++ >= 96) {
-          done = true;
-          break;
+        auto consider = [&](const std::vector<Attached>& order) {
+          const auto& current = output ? cards[i].outputs : cards[i].inputs;
+          bool changed = false;
+          for (size_t j = 0; j < order.size(); ++j) {
+            const auto slot = attached[j].slot;
+            changed |= current[slot].name != order[j].name;
+          }
+          if (!changed || trials >= 96) return;
+          ++trials;
+          auto proposed = cards;
+          auto& moved = output ? proposed[i].outputs : proposed[i].inputs;
+          for (size_t j = 0; j < order.size(); ++j)
+            moved[attached[j].slot].name = order[j].name;
+          const auto candidate = score(proposed);
+          if (candidate.first > best.first ||
+              (candidate.first == best.first &&
+               (!arrange || candidate.second >= best.second - 0.01)))
+            return;
+          cards = std::move(proposed);
+          best = candidate;
+          improved = true;
+        };
+        // An input from above the nearest row of parents can bypass the
+        // whole fan. Try its two outside slots as well as horizontal order.
+        // Keep the connection names and the relative order of the other inputs.
+        if (arrange && !output && sorted.size() >= 3) {
+          const auto [early, late] =
+              std::minmax_element(sorted.begin(), sorted.end(),
+                                  [](const Attached& a, const Attached& b) {
+                                    return a.source_y < b.source_y;
+                                  });
+          if (late->source_y - early->source_y > cards[i].height) {
+            auto outside = sorted;
+            std::rotate(outside.begin(),
+                        outside.begin() + (early - sorted.begin()),
+                        outside.begin() + (early - sorted.begin()) + 1);
+            consider(outside);
+            std::rotate(outside.begin(), outside.begin() + 1, outside.end());
+            consider(outside);
+          }
         }
-        auto proposed = cards;
-        auto& moved = output ? proposed[i].outputs : proposed[i].inputs;
-        for (size_t j = 0; j < attached.size(); ++j)
-          moved[attached[j].slot].name = sorted[j].name;
-        const int count = score(proposed);
-        if (count >= best) continue;
-        cards = std::move(proposed);
-        best = count;
-        improved = true;
-        if (best == 0) done = true;
+        if (best.first > 0) consider(sorted);
+        done = trials >= 96;
       }
     }
     if (!improved) break;
@@ -192,7 +228,7 @@ auto untangle(const Scene& scene, const std::vector<std::string>& around)
       c.reorderable = c.reorderable && neighbors.contains(c.id);
   }
   Proposal out;
-  out.port_orders = orders(std::move(cards), wires);
+  out.port_orders = orders(std::move(cards), wires, false);
   return out;
 }
 auto arrange(const Scene& scene) -> Proposal {
@@ -211,7 +247,7 @@ auto arrange(const Scene& scene) -> Proposal {
     }
   }
   with_bars(scene, cards, wires, false);
-  auto reordered = orders(std::move(cards), wires);
+  auto reordered = orders(std::move(cards), wires, true);
   if (!reordered.empty()) {
     auto input = scene;
     for (const auto& o : reordered) {
