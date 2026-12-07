@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -96,6 +97,44 @@ TEST(Layout, ArrangeReservesMeasuredNotesBesideTheirCards) {
   }
 }
 
+TEST(Layout, BypassUsesTheClearOutsideLaneAtAThreeInputJoin) {
+  const std::vector<Rect> boxes{{120, 37, 106, 36},  {120, 124, 106, 36},
+                                {50, 220, 106, 36},  {203, 220, 106, 36},
+                                {124, 347, 106, 36}, {345, 62, 225, 141},
+                                {250, 316, 123, 74}};
+  const std::vector<WireEnds> wires{
+      {{173, 73}, {173, 124}},  {{173, 73}, {150.5, 347}},
+      {{173, 160}, {103, 220}}, {{173, 160}, {256, 220}},
+      {{103, 256}, {177, 347}}, {{256, 256}, {203.5, 347}}};
+  const auto paths = route_wires(boxes, wires);
+  EXPECT_EQ(crossing_pairs(paths, wires), 0);
+  EXPECT_TRUE(std::ranges::any_of(paths[1], [](Point p) { return p.x < 50; }));
+}
+
+TEST(Layout, ArrangeMovesTheBypassInputOutsideTheTwoBranches) {
+  Scene scene;
+  for (const auto id : {"read", "prep", "left", "right", "join"}) {
+    Card card;
+    card.id = id;
+    card.width = 106;
+    card.height = 36;
+    card.reorderable = true;
+    card.inputs = {{"in", 53, 0}};
+    if (card.id == "join")
+      card.inputs = {{"left", 26.5, 0}, {"bypass", 53, 0}, {"right", 79.5, 0}};
+    card.outputs = {{"out", 53, 36}};
+    scene.cards.push_back(card);
+  }
+  scene.wires = {
+      {"read", "out", "prep", "in"},     {"prep", "out", "left", "in"},
+      {"prep", "out", "right", "in"},    {"left", "out", "join", "left"},
+      {"read", "out", "join", "bypass"}, {"right", "out", "join", "right"}};
+  const auto result = arrange(scene);
+  const auto it = std::ranges::find(result.port_orders, "join", &PortOrder::id);
+  ASSERT_NE(it, result.port_orders.end());
+  ASSERT_EQ(it->inputs.size(), 3u);
+  EXPECT_TRUE(it->inputs.front() == "bypass" || it->inputs.back() == "bypass");
+}
 TEST(Layout, RouterMatchesPresentationPaths) {
   for (const auto& j : fixture("wire-routes.json")) {
     const auto c = object(j);

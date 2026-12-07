@@ -87,7 +87,7 @@ for (const echoFirst of [false, true]) {
 // The browser's Host RPC carries inverse bytes and exact 64-bit revisions.
 {
   const input = new H.ProjectOperateRequestT('p', 'an-operation-id', H.ProjectOperationBody.ProjectLayout,
-    new H.ProjectLayoutT('', H.ProjectLayoutAction.Untangle))
+    new H.ProjectLayoutT('', H.ProjectLayoutAction.Arrange))
   const saved = result(delta(1n << 60n, 'mine', 'new'))
   const connection = new HostConnection({
     async call(frame) {

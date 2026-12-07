@@ -401,10 +401,10 @@ auto CompleteLayout(const std::string& project, const std::string& text,
   return TransformLayout(project, text, read, -1);
 }
 auto ArrangeProjectLayout(const std::string& project, const std::string& text,
-                          const LayoutRead& read, bool untangle,
+                          const LayoutRead& read,
                           const Tsugumi::Host::LayoutSceneT* measurements)
     -> std::string {
-  return TransformLayout(project, text, read, untangle ? 1 : 0, measurements);
+  return TransformLayout(project, text, read, 0, measurements);
 }
 
 auto MoveProjectLayout(const std::string& project, const std::string& text,

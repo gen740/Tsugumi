@@ -28,7 +28,7 @@ auto CompleteLayout(const std::string& project, const std::string& layout,
 // Explicit Agent operation, using the same host geometry as missing placement.
 auto ArrangeProjectLayout(
     const std::string& project, const std::string& layout,
-    const LayoutRead& read, bool untangle,
+    const LayoutRead& read,
     const Tsugumi::Host::LayoutSceneT* measurements = nullptr) -> std::string;
 // Move a selection and reorder its neighbouring ports in the same save.
 auto MoveProjectLayout(const std::string& project, const std::string& layout,

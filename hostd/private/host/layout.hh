@@ -1,8 +1,4 @@
-// Arrange and Untangle Wires: the two operations that rewrite where a
-// project's Cards sit (layout.bin) are worked out here, once, for every
-// client (LayoutArrange / LayoutUntangle of protocol/host.fbs).
-//
-// Both are functions of a Scene, what a canvas draws in one scope: a Card's
+// Layout operations use a measured Scene for one canvas scope. A Card's
 // size and the places of its ports depend on how the window draws them and on
 // its grid, so the client measures and the core decides. Nothing here reads or
 // writes a document: the answer is a proposal the client saves as one edit.
@@ -157,7 +153,7 @@ auto junctions(const Scene& scene, const Proposal& arranged,
 auto untangle(const Scene& scene, const std::vector<std::string>& around)
     -> Proposal;
 
-// The steps of Arrange and Untangle Wires (layout_place.cc, layout_wires.cc).
+// Card placement and port ordering (layout_place.cc, layout_wires.cc).
 
 auto sorted_unique(std::vector<double> coordinates) -> std::vector<double>;
 

@@ -988,12 +988,10 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     put(layout_path,
         MoveProjectLayout(project, read_layout(), read_geometry, *move));
   } else if (const auto* layout = body.AsProjectLayout()) {
-    if (layout->action != H::ProjectLayoutAction::Arrange &&
-        layout->action != H::ProjectLayoutAction::Untangle)
+    if (layout->action != H::ProjectLayoutAction::Arrange)
       throw Failure(FailureCode::invalid_request, "unknown layout action");
     put(layout_path,
         ArrangeProjectLayout(project, read_layout(), read_geometry,
-                             layout->action == H::ProjectLayoutAction::Untangle,
                              layout->scene.get()));
   }
   std::set<std::string> removed_definitions;

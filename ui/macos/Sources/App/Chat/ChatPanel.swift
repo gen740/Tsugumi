@@ -893,7 +893,7 @@ struct ToolStep {
     if n == "project_reload" { return (String(localized: "プロジェクトを再読込しています"), String(localized: "プロジェクトを再読込")) }
     if n == "project_shell" { return (String(localized: "シェルコマンドを実行しています"), String(localized: "シェルコマンドを実行")) }
     if n == "evaluate_nix" { return (String(localized: "Nix 式を評価しています"), String(localized: "Nix 式を評価")) }
-    if n == "layout_arrange" || n == "layout_untangle" { return (String(localized: "配置を整えています"), String(localized: "配置を整理")) }
+    if n == "layout_arrange" { return (String(localized: "配置を整えています"), String(localized: "配置を整理")) }
     if n == "project_cache_clear" { return (String(localized: "ビルドキャッシュを削除しています"), String(localized: "ビルドキャッシュを削除")) }
     if n == "version_find" { return (String(localized: "過去の試行を探しています"), String(localized: "過去の試行を探しました")) }
     if n == "version_checkout" { return (String(localized: "版を切り替えています"), String(localized: "版を切替")) }

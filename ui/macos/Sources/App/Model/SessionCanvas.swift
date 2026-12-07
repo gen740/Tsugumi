@@ -3,7 +3,7 @@ import TsugumiAgentClient
 import TsugumiRPC
 
 /// The layout operations made from the canvas scene of a ProjectSession:
-/// arrange, untangle, move, port order and junctions, and what a marquee
+/// arrange, move, port order and junctions, and what a marquee
 /// touches. Each Card's node (ports, size, placement) is worked out by the
 /// canvas itself (Canvas/CardNode.swift).
 extension ProjectSession {
@@ -102,17 +102,6 @@ extension ProjectSession {
     }
     scene.inputs = bar("inputs"); scene.outputs = bar("outputs")
     return scene
-  }
-
-  /// Reduces crossings while keeping all positions, as one undo step.
-  func untangle(_ scope: [String]) async {
-    guard let prefix = projectPrefix(scope) else { return }
-    let body = Tsugumi_Host_ProjectLayoutT()
-    body.projectPath = prefix.isEmpty ? "" : String(prefix.dropLast())
-    body.action = .untangle
-    body.scene = layoutScene(scope)
-    do { try await operate(.projectlayout, body: body) }
-    catch { notice = .error(error.localizedDescription) }
   }
 
   /// Whether the canvas shows this Card's ports in an order of its own.

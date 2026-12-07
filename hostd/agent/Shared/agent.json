@@ -112,7 +112,7 @@
     },
     {
       "name": "project_layout",
-      "description": "Arrange Card positions or untangle port order atomically; returns the save result. project_path: externals/<id>; omitted means the root.",
+      "description": "Arrange Cards atomically; returns the save result. project_path: externals/<id>; omitted means the root.",
       "mutating": true
     },
     {

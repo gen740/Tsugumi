@@ -324,11 +324,9 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
     } else {
       H::ProjectLayoutT value;
       value.project_path = json::Text(args, "project_path");
-      const auto action = json::Text(args, "action");
-      if (action != "arrange" && action != "untangle")
+      if (json::Text(args, "action") != "arrange")
         throw Failure(FailureCode::invalid_request, "unknown layout action");
-      value.action = action == "arrange" ? H::ProjectLayoutAction::Arrange
-                                         : H::ProjectLayoutAction::Untangle;
+      value.action = H::ProjectLayoutAction::Arrange;
       request.body.Set(std::move(value));
     }
     std::optional<host::AgentExclude> policy;

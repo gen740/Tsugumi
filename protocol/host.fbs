@@ -492,7 +492,7 @@ table ProjectCopy { project_path:string; items:[ProjectCopyItem]; copy_connectio
 table ProjectImport { project_path:string; path:string (required); id:string (required); x:double; y:double; }
 enum BuiltinCard:ubyte { Draft, Trigger, Merge, Collect, Checkpoint }
 table ProjectCreateCard { project_path:string; id:string (required); kind:BuiltinCard; x:double; y:double; automatic_placement:bool; }
-enum ProjectLayoutAction:ubyte { Arrange, Untangle }
+enum ProjectLayoutAction:ubyte { Arrange }
 table ProjectLayout {
   project_path:string;
   action:ProjectLayoutAction;
@@ -623,12 +623,7 @@ table DemoList { demos:[Demo]; }
 table Model { id:string; name:string; }
 table ModelList { models:[Model]; }
 // ---- Layout ----------------------------------------------------------------------
-// Arrange and Untangle Wires are worked out here, once, for every client. A
-// client says what its canvas draws in one scope (a Card's size and where its
-// ports are depend on how the window draws them and on its grid), the answer is
-// a proposal, and the client saves it with ProjectSave as one edit, as it saves
-// any change of layout.bin. Nothing is read from or written to the document.
-
+// Canvas measurements used for placing Cards and ordering their ports.
 table LayoutPort {
   name:string (id: 0, required);
   /// Where the port is on its Card, from the Card's top-left corner.
@@ -699,7 +694,6 @@ table LayoutScene {
 
 /// The order a Card's ports are drawn in (layout.bin's inputOrder / outputOrder).
 
-/// What LayoutArrange or LayoutUntangle would change; the client saves it.
 
 table VersionCanvasCard {
   id:string (id: 0, required);

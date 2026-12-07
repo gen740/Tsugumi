@@ -263,7 +263,8 @@ TEST_F(AgentProjectFixture,
                   .contains("\"a\""));
   const auto untangled = Tool(conversation, "project_layout",
                               R"({"action":"untangle"})", "untangle");
-  ASSERT_FALSE(JsonBool(untangled.View(), "/isError")) << untangled.View();
+  ASSERT_TRUE(!untangled.Code().empty() || JsonBool(untangled.View(), "/isError"))
+      << untangled.View();
   const auto nested = Tool(conversation, "project_make_subgraph",
                            R"({"cards":["a","b"],"id":"group"})", "subgraph");
   ASSERT_TRUE(nested.Code().empty()) << nested.View();
