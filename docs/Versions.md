@@ -21,8 +21,7 @@ Choosing data here fixes it as part of the computation's definition. Removing a 
 
 In the Mac app, open it with "Version History…" (⌥⌘Y) in the Workflow menu; in the Web UI, with the button at the bottom of the sidebar.
 
-- Branches and merges are drawn as lines, and each version shows the name of a version kept by hand (a tag), branch names, the Cards that changed and the number and results of its whole runs: runs of the whole Workflow that did not use saved inputs. Only a whole trial settles a result, so only these colour the dot (green succeeded, red failed) and count as succeeded or failed.
-- Partial runs (from or only one Card, or with saved inputs) check and explore. They are counted separately as not settled, and a dashed ring around the dot marks a version that has them; they never colour the dot or get the completed-trial mark.
+- Each version shows its tags, branches, changed Cards and Run count. Workflow and Experiment runs both count. The row lists successes and failures, and the dot shows the latest Run's status. Select the version to see each Run's scope and whether it used saved inputs.
 - Hover a version's dot or row to see a short note on what changed in that version and a minimap of that version's Cards and connections, in which the Cards that changed in that version are highlighted.
 - Select a version to see its message, its note and its runs' results and summaries. "Start from This Version" keeps the current definitions and additional selected paths as a version and then returns to that version's content.
 - From chat or MCP, ask the Agent to return to the version used by a particular run. It can use the run’s commit with the **versions → checkout** action. The default exclusions for repository internals and Finder metadata apply to file access and allow this action. A checkout that would change the project’s Agent exclusions or an excluded file is refused.

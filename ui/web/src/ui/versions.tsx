@@ -66,9 +66,6 @@ function versionLayout(commits: { id: string; parents: string[] }[]): { rows: Ro
 const LANE_COLORS = ['#3b82f6', '#a855f7', '#14b8a6', '#ec4899', '#6366f1', '#a16207']
 const stateColor = (s: D.RunState) => (s === D.RunState.succeeded ? 'var(--green)' : s === D.RunState.failed ? 'var(--red)' : 'var(--secondary)')
 const stateLabel = (s: D.RunState) => (s === D.RunState.succeeded ? L('成功') : s === D.RunState.failed ? L('失敗') : s === D.RunState.cancelled ? L('停止') : D.RunState[s])
-/** Only a whole run that did not reuse saved inputs settles a result; any
- *  other run checks or explores and never gets the completed-trial mark. */
-const settles = (r: R.VersionRunT) => !!r.facts?.whole && !r.facts.savedInputs
 const str = (v: string | Uint8Array | null | undefined) => (v == null ? '' : typeof v === 'string' ? v : new TextDecoder().decode(v))
 const list = (v: (string | Uint8Array | null)[] | undefined) => (v ?? []).map(str)
 
@@ -258,14 +255,12 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
               {layout.rows.map((r, i) => {
                 const c = commits[i]
                 const runs = (c.runs ?? []).filter((x): x is R.VersionRunT => !!x)
-                const whole = runs.filter(settles)
-                const last = whole[whole.length - 1]
+                const last = runs[runs.length - 1]
                 return (
                   <g key={str(c.id)}>
                     {last
                       ? <circle cx={x(r.lane)} cy={y(i)} r={6} fill={stateColor(last.state)} />
                       : <circle cx={x(r.lane)} cy={y(i)} r={6} fill="var(--bg, #fff)" stroke={LANE_COLORS[r.lane % LANE_COLORS.length]} strokeWidth={2} />}
-                    {whole.length < runs.length && <circle cx={x(r.lane)} cy={y(i)} r={8.5} fill="none" stroke="var(--secondary)" strokeWidth={1} strokeDasharray="2 2" />}
                     {str(c.id) === head && <circle cx={x(r.lane)} cy={y(i)} r={10} fill="none" stroke="var(--accent)" strokeWidth={2} />}
                   </g>
                 )
@@ -275,11 +270,9 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
               {commits.map((c) => {
                 const id = str(c.id)
                 const runs = (c.runs ?? []).filter((x): x is R.VersionRunT => !!x)
-                const whole = runs.filter(settles)
-                const last = whole[whole.length - 1]
-                const ok = whole.filter((x) => x.state === D.RunState.succeeded).length
-                const ng = whole.filter((x) => x.state === D.RunState.failed).length
-                const partial = runs.length - whole.length
+                const last = runs[runs.length - 1]
+                const ok = runs.filter((x) => x.state === D.RunState.succeeded).length
+                const ng = runs.filter((x) => x.state === D.RunState.failed).length
                 return (
                   <div key={id} className={`version-row${selected === id ? ' selected' : ''}`} style={{ height: ROW }}>
                     <div className="row gap6">
@@ -290,8 +283,7 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                       <span className="caption secondary">{ago(Number(c.time ?? 0n))}</span>
                     </div>
                     <div className="row gap8 caption">
-                      {last && <span style={{ color: stateColor(last.state) }}>{L('全体の実行 {0} 回（成功 {1}・失敗 {2}）· 最後: {3}', whole.length, ok, ng, stateLabel(last.state))}</span>}
-                      {partial > 0 && <span className="secondary">{L('部分実行 {0} 回（未確定）', partial)}</span>}
+                      {last && <span style={{ color: stateColor(last.state) }}>{L('実行 {0} 回（成功 {1}・失敗 {2}）· 最後: {3}', runs.length, ok, ng, stateLabel(last.state))}</span>}
                       {list(c.changed).length > 0 && <span className="secondary ellipsis">{changedText(list(c.changed).map(card => versionCardTitle(session, id, card)))}</span>}
                     </div>
                   </div>
@@ -338,11 +330,8 @@ export function VersionTreeView({ session }: { session: ProjectSession }) {
                   {(sel.runs ?? []).filter((x): x is R.VersionRunT => !!x).map((r, i) => (
                     <div key={i} className="col caption">
                       <div className="row gap6">
-                        {settles(r)
-                          ? <span style={{ width: 8, height: 8, borderRadius: 4, background: stateColor(r.state) }} />
-                          : <span style={{ width: 6, height: 6, borderRadius: 4, border: '1px dashed var(--secondary)' }} />}
+                        <span style={{ width: 8, height: 8, borderRadius: 4, background: stateColor(r.state) }} />
                         <span>{stateLabel(r.state)}</span>
-                        {!settles(r) && <span className="secondary">{L('部分実行・未確定')}</span>}
                         <span className="secondary">{L('{0} 秒', r.seconds.toFixed(1))}</span>
                         <span className="flex1" />
                         <span className="secondary mono">{str(r.ended)}</span>
