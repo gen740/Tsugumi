@@ -815,8 +815,11 @@ auto Catalog::AllSpecs() const -> std::vector<ToolSpec> {
        R"({"type":"object","properties":{},"additionalProperties":false})"});
   specs.push_back(
       {"demo_read",
-       "Read a bundled demo or reference file; path is relative to the "
-       "demos folder (reference/<name>.md for references).",
+       "Read a bundled demo file by its path relative to the demos folder.",
+       R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
+  specs.push_back(
+      {"reference_read",
+       "Read a bundled reference by file name.",
        R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
   {
     const auto* definition = SharedCatalog().guide()->showTool();
@@ -860,7 +863,7 @@ auto Families() -> std::map<std::string, std::map<std::string, std::string>> {
 auto Catalog::Allows(std::string_view name, ModelRole role) const -> bool {
   if (role == ModelRole::Guide) {
     return name == "guide_show" || name == "demo_list" || name == "demo_read" ||
-           name == "tool_result_read" ||
+           name == "reference_read" || name == "tool_result_read" ||
            ContainsName(SharedCatalog().guide()->tools(), name);
   }
   if (name == "guide_show") return false;
@@ -937,6 +940,8 @@ auto ReadCall(const json::Members& args) -> std::pair<std::string, json::Members
   const auto rest = [&](std::string_view scheme) {
     return path.substr(scheme.size());
   };
+  if (path.starts_with("reference:"))
+    return {"reference_read", {{"path", json::Quote(rest("reference:"))}}};
   if (path.starts_with("demo:")) {
     if (rest("demo:").empty()) return {"demo_list", {}};
     return {"demo_read", {{"path", json::Quote(rest("demo:"))}}};

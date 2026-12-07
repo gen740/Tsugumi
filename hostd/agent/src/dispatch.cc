@@ -91,7 +91,7 @@ auto ReadLines(const std::string& text, const json::Members& args,
 auto ReadView(std::string_view name, const json::Members& args,
               ToolResult result) -> ToolResult {
   if (result.is_error || !result.images.empty()) return result;
-  if (name == "demo_read") {
+  if (name == "demo_read" || name == "reference_read") {
     result.text = ReadLines(result.text, args, {});
     return result;
   }

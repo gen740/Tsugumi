@@ -42,7 +42,7 @@
 #include "tsugumi/util/text.hh"
 
 // The host's own references (Shared/project-files.md, card-settings.md,
-// start.md, cards.md and helpers-skill.md), read on demand as demo_read reference/<name>.md.
+// start.md, cards.md and helpers-skill.md), read on demand with read reference:<name>.md.
 extern const unsigned char tsugumi_agent_project_files[];
 extern const unsigned long tsugumi_agent_project_files_size;
 extern const unsigned char tsugumi_agent_start[];
@@ -1354,7 +1354,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   auto* boundary = scope.get();
   auto args = request.args;
   const bool guide = request.role == ModelRole::Guide;
-  if (call.name == "demo_read") {
+  if (call.name == "reference_read") {
     const auto path = json::Text(args, "path");
     const auto reference = [&](const unsigned char* bytes, unsigned long size) {
       return ProjectToolOutcome{
@@ -1364,19 +1364,20 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                      {}},
           "", false, false};
     };
-    if (path == "reference/project-files.md")
+    if (path == "project-files.md")
       return reference(tsugumi_agent_project_files,
                        tsugumi_agent_project_files_size);
-    if (path == "reference/start.md")
+    if (path == "start.md")
       return reference(tsugumi_agent_start, tsugumi_agent_start_size);
-    if (path == "reference/cards.md")
+    if (path == "cards.md")
       return reference(tsugumi_agent_cards, tsugumi_agent_cards_size);
-    if (path == "reference/card-settings.md")
+    if (path == "card-settings.md")
       return reference(tsugumi_agent_card_settings,
                        tsugumi_agent_card_settings_size);
-    if (path == "reference/helpers.md")
+    if (path == "helpers.md")
       return reference(tsugumi_agent_helpers_skill,
                        tsugumi_agent_helpers_skill_size);
+    throw Failure(FailureCode::not_found, "Unknown bundled reference: " + path);
   }
   if (call.name == "demo_list" || call.name == "demo_read") {
     const auto policy = Exclusions(project, stop);

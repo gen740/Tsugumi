@@ -1,7 +1,5 @@
 # Starting from a demo or template
 
-Read with `read demo:reference/start.md`.
-
 ## Demos
 
 read demo: lists each bundled demo's language-qualified path (for example en/<name>), name and description.

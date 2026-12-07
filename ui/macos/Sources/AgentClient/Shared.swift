@@ -16,10 +16,10 @@ extension Shared {
     "draftRequest": {
       "root": "the root workflow",
       "child": "the child workflow {scope}",
-      "text": "Implement these Draft Cards in {where}, keeping their ids and matching their README and wires (see demo:reference/cards.md). Save files and rebound wires together, verify with project.validate, run from the trigger Card, and read each result (run:<id>/<card>).\n{list}"
+      "text": "Implement these Draft Cards in {where}, keeping their ids and matching their README and wires (see reference:cards.md). Save files and rebound wires together, verify with project.validate, run from the trigger Card, and read each result (run:<id>/<card>).\n{list}"
     },
     "commentRequest": {
-      "text": "Apply the user's comments in {where} (ignore finding=true), keeping ids/wiring unless asked to add or split Cards. Implement any Draft per its comments. Resolve applied comments in _comments.json (\"resolved\": true, one-line \"resolution\" in the user's language) in the same save; leave others open and explain why. See demo:reference/cards.md. Validate with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
+      "text": "Apply the user's comments in {where} (ignore finding=true), keeping ids/wiring unless asked to add or split Cards. Implement any Draft per its comments. Resolve applied comments in _comments.json (\"resolved\": true, one-line \"resolution\" in the user's language) in the same save; leave others open and explain why. See reference:cards.md. Validate with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
     }
   },
   "connections": {

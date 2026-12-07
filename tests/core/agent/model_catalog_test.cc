@@ -100,7 +100,7 @@ TEST(ModelCatalog, EverySchemaIsStructuredAndEveryOperationIsReachableOnce) {
     // read and edit reach these by path; the rest are host operations that
     // external clients call by name.
     const std::set<std::string> resolved{
-        "project_file_read", "attached_folder_read", "demo_list", "demo_read",
+        "project_file_read", "attached_folder_read", "demo_list", "demo_read", "reference_read",
         "tool_result_read",  "run_history",          "run_status", "run_record",
         "log_range",         "artifact_list",        "artifact_read",
         "project_edit"};
