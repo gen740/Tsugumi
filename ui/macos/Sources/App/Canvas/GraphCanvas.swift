@@ -496,8 +496,8 @@ struct GraphCanvas: View {
   }
 
   /// Place the new view panels whose Cards are on this canvas: each beside
-  /// its Card, clear of the Cards, wires, notes and panels here. A panel is
-  /// placed again after Arrange if its area is occupied by the new graph.
+  /// its Card, clear of the Cards, wires, notes and panels here. Arrange
+  /// regroups all visible panels by their Card at its new position.
   private func placeNewCardViews(in viewport: CGSize, afterArrange: Bool = false) {
     guard showsCardViews, viewport.width > 0, viewport.height > 0 else { return }
     let kept = CardViewPanelPlacer.kept(workspace.cardViewPlacements, for: cardViewOpenings)
@@ -517,8 +517,10 @@ struct GraphCanvas: View {
     rects += session.groups(in: tab.scope).map { settled.groupRect($0).insetBy(dx: -clearance, dy: -clearance) }
     if let b = settled.boundary { rects += [b.top, b.bottom] }
     let obstacles = CardViewPanelPlacer.Obstacles(rects: rects, wires: settled.routedWires().map(\.path))
-    // A view whose Card is no longer here starts in the middle of what the canvas shows.
-    let middle = world(CGPoint(x: viewport.width / 2, y: viewport.height / 2))
+    // Anchor orphaned views to the arranged graph on Arrange so that fitting
+    // the camera afterwards cannot shift them on the next Arrange.
+    let middle = afterArrange ? cardKeys.reduce(CGRect.null) { $0.union(settled.cardRect($1)) }.center
+      : world(CGPoint(x: viewport.width / 2, y: viewport.height / 2))
     workspace.cardViewPlacements = CardViewPanelPlacer.placeNew(
       openings, in: scopeKey, placements: kept,
       cardRect: { shown.contains($0) ? settled.outlineRect($0) : CGRect(origin: middle, size: .zero) },

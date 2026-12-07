@@ -4,7 +4,7 @@ import TsugumiViewPresentation
 /// Where a Card's view panels first appear (world units). A panel belongs to
 /// the canvas that shows its Card and starts next to it, in room that no
 /// Card, wire, note or other panel there takes. A placed panel keeps its
-/// place until Arrange moves the graph into it.
+/// place until the user chooses Arrange.
 enum CardViewPanelPlacer {
   /// The canvas a view's Card is on: the scope that holds the Card.
   static func scope(of card: [String]) -> CardKey { key(Array(card.dropLast())) }
@@ -107,31 +107,64 @@ enum CardViewPanelPlacer {
     panels.filter { !folded.contains($0.id) }
   }
 
-  /// Place new panels and, after Arrange, visible panels that the graph now
-  /// covers. Folded panels and other scopes retain their placements.
+  /// New panels take a free spot individually. Arrange lays out each Card's
+  /// visible panels together, using their current sizes in canvas units.
   static func placeNew(_ openings: [CardViewOpening], in scope: CardKey,
                        placements previous: [UUID: CanvasCardViewPlacement],
                        cardRect: (CardKey) -> CGRect?,
                        obstacles: Obstacles, afterArrange: Bool = false) -> [UUID: CanvasCardViewPlacement] {
     var placements = previous
     var obstacles = obstacles
-    // Reserve the visible panels that can stay first. When two old panels
-    // overlap, retain the first one and place the other near its Card again.
-    for opening in openings {
-      guard let panel = placements[opening.id], panel.scope == scope else { continue }
-      if afterArrange && obstacles.blocks(panel.rect) {
-        placements.removeValue(forKey: opening.id)
-      } else {
+    let local = openings.filter { self.scope(of: $0.card) == scope }
+    if afterArrange {
+      let byCard = Dictionary(grouping: local) { key($0.card) }
+      for owner in byCard.keys.sorted() {
+        guard let card = cardRect(owner), let panels = byCard[owner] else { continue }
+        let ordered = panels.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+        let sizes = ordered.map { previous[$0.id]?.rect.size ?? size(width: $0.width, height: $0.height) }
+        let frames = grid(sizes)
+        let bounds = frames.reduce(CGRect.null) { $0.union($1) }
+        let block = place(bounds.size, beside: card, avoiding: obstacles)
+        for (panel, frame) in zip(ordered, frames) {
+          let rect = frame.offsetBy(dx: block.minX, dy: block.minY)
+          placements[panel.id] = CanvasCardViewPlacement(scope: scope, rect: rect)
+        }
+        obstacles.rects.append(block.insetBy(dx: -clearance, dy: -clearance))
+      }
+    } else {
+      for panel in local.compactMap({ previous[$0.id] }) {
         obstacles.rects.append(panel.rect.insetBy(dx: -clearance, dy: -clearance))
       }
-    }
-    for opening in openings where placements[opening.id] == nil && self.scope(of: opening.card) == scope {
-      guard let card = cardRect(key(opening.card)) else { continue }
-      let panelSize = previous[opening.id]?.rect.size ?? size(width: opening.width, height: opening.height)
-      let rect = place(panelSize, beside: card, avoiding: obstacles)
-      placements[opening.id] = CanvasCardViewPlacement(scope: scope, rect: rect)
-      obstacles.rects.append(rect.insetBy(dx: -clearance, dy: -clearance))
+      for opening in local where previous[opening.id] == nil {
+        guard let card = cardRect(key(opening.card)) else { continue }
+        let rect = place(size(width: opening.width, height: opening.height), beside: card, avoiding: obstacles)
+        placements[opening.id] = CanvasCardViewPlacement(scope: scope, rect: rect)
+        obstacles.rects.append(rect.insetBy(dx: -clearance, dy: -clearance))
+      }
     }
     return placements
+  }
+
+  /// Rows share column starts even when the panels have been resized.
+  private static func grid(_ sizes: [CGSize]) -> [CGRect] {
+    let columns = Int(ceil(sqrt(Double(sizes.count))))
+    var widths = Array(repeating: CGFloat.zero, count: columns)
+    for (index, size) in sizes.enumerated() {
+      let column = index % columns
+      widths[column] = max(widths[column], size.width)
+    }
+    var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+    return sizes.enumerated().map { index, size in
+      let column = index % columns
+      if index > 0 && column == 0 {
+        x = 0
+        y += rowHeight + clearance
+        rowHeight = 0
+      }
+      let rect = CGRect(origin: CGPoint(x: x, y: y), size: size)
+      x += widths[column] + clearance
+      rowHeight = max(rowHeight, size.height)
+      return rect
+    }
   }
 }

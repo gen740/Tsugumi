@@ -683,19 +683,34 @@ func runPictureRendersTheWasmViewAtHigherDensity() async throws {
   #expect(placed[view.id]?.rect == moved)
 }
 
-@MainActor @Test func arrangeMovesOnlyThePanelThatTheGraphNowCovers() throws {
-  let blocked = CardViewOpening(id: UUID(), card: ["a"], name: "plot", type: .html, mode: .panel, width: 0, height: 0)
-  let clear = CardViewOpening(id: UUID(), card: ["b"], name: "plot", type: .html, mode: .panel, width: 0, height: 0)
-  let note = CGRect(x: 100, y: 200, width: 240, height: 120)
-  let far = CGRect(x: -820, y: 600, width: 340, height: 220)
-  let placements = CardViewPanelPlacer.placeNew(
-    [blocked, clear], in: "", placements: [
-      blocked.id: CanvasCardViewPlacement(scope: "", rect: note),
-      clear.id: CanvasCardViewPlacement(scope: "", rect: far)
-    ], cardRect: { _ in CGRect(x: 0, y: 0, width: 240, height: 80) },
-    obstacles: .init(rects: [note], wires: []), afterArrange: true)
-  #expect(placements[clear.id]?.rect == far)
-  let moved = try #require(placements[blocked.id]?.rect)
-  #expect(!moved.intersects(note) && !moved.intersects(far))
-  #expect(moved.size == note.size)
+@MainActor @Test func arrangeGroupsScatteredViewsBesideTheirCards() throws {
+  func panel(_ card: String, _ name: String) -> CardViewOpening {
+    CardViewOpening(id: UUID(), card: [card], name: name, type: .html, mode: .panel, width: 0, height: 0)
+  }
+  let views = ["image", "markdown", "plotly", "points", "table"].map { panel("a", $0) }
+  let other = panel("b", "image"), folded = panel("a", "hidden")
+  let a = CGRect(x: 0, y: 0, width: 240, height: 80)
+  let b = a.offsetBy(dx: 0, dy: 1500)
+  let note = a.offsetBy(dx: 320, dy: 0)
+  let openings = views + [other]
+  var previous: [UUID: CanvasCardViewPlacement] = [:]
+  for (i, view) in (openings + [folded]).enumerated() {
+    previous[view.id] = .init(scope: "", rect: CGRect(x: -4000, y: i * 500, width: 300 + i * 20, height: 200 + i * 5))
+  }
+  func arrange(_ panels: [CardViewOpening], _ placements: [UUID: CanvasCardViewPlacement]) -> [UUID: CanvasCardViewPlacement] {
+    CardViewPanelPlacer.placeNew(panels, in: "", placements: placements, cardRect: { $0 == "a" ? a : b },
+                                 obstacles: .init(rects: [a, b, note], wires: []), afterArrange: true)
+  }
+  let placed = arrange(openings, previous)
+  let rects = try openings.map { try #require(placed[$0.id]?.rect) }
+  #expect(rects[0].minY == rects[2].minY && rects[3].minY == rects[4].minY)
+  #expect(rects[0].minX == rects[3].minX && rects[1].minX == rects[4].minX)
+  #expect(rects[5].minX == b.maxX + CardViewPanelPlacer.cardGap && rects[5].minY == b.minY)
+  #expect(placed[folded.id]?.rect == previous[folded.id]?.rect)
+  let repeated = arrange(openings.reversed(), placed)
+  for (i, view) in openings.enumerated() {
+    #expect(rects[i].size == previous[view.id]?.rect.size && rects[i] != previous[view.id]?.rect)
+    #expect(!([a, b, note] + rects.prefix(i)).contains { $0.intersects(rects[i]) })
+    #expect(repeated[view.id]?.rect == rects[i])
+  }
 }
