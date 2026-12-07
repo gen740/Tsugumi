@@ -791,6 +791,8 @@ void Service::dispatch(RequestIn req) {
       return on_lane(m, std::move(req), &Service::version_checkout);
     case P::VersionGraphRequest:
       return on_lane(r, std::move(req), &Service::version_graph);
+    case P::VersionSourceRequest:
+      return on_lane(r, std::move(req), &Service::version_source);
     case P::VersionCanvasRequest:
       return on_lane(r, std::move(req), &Service::version_canvas);
     case P::VersionNoteRequest:
@@ -1540,6 +1542,20 @@ void Service::save(RequestIn& req) {
         change.path = transfer->path()->str();
         if (transfer->base_hash())
           change.base_hash = transfer->base_hash()->str();
+        if (transfer->from_commit()) {
+          if (transfer->source_root() || transfer->expected_hash())
+            throw Failed(FailureKind::invalid_request,
+                         "Choose one transfer source");
+          auto source =
+              versions().source(transfer->from_commit()->str(),
+                                transfer->from()->str(), 0, UINT64_MAX);
+          if (source.directory)
+            throw Failed(FailureKind::invalid_path,
+                         "Choose a regular version file");
+          change.bytes = std::move(source.bytes);
+          changes.push_back(std::move(change));
+          continue;
+        }
         auto root = transfer->source_root()
                         ? std::filesystem::path(transfer->source_root()->str())
                         : opts_.root;
@@ -1870,6 +1886,31 @@ void Service::version_graph(RequestIn& req) {
   auto bytes =
       wire::reply(b, req.request_id, R::ReplyPayload::VersionGraph, vg.Union());
   check_frame(bytes.size(), "the version graph");
+  reply(req, std::move(bytes));
+}
+
+void Service::version_source(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_VersionSourceRequest();
+  const auto path = r->path()->str();
+  if (!r->limit_bytes() || r->limit_bytes() > (1u << 20))
+    throw Failed(FailureKind::invalid_request,
+                 "Invalid version file page size");
+  const auto source = versions().source(r->commit()->str(), path, r->offset(),
+                                        r->limit_bytes());
+  if (!source.directory) {
+    reply(req, wire::file_page(req.request_id, path, source.bytes, r->offset(),
+                               source.size, source.hash));
+    return;
+  }
+  FBB b;
+  std::vector<flatbuffers::Offset<R::SourceInfo>> entries;
+  for (const auto& relative : source.paths)
+    entries.push_back(wire::source_info(b, path + "/" + relative,
+                                        D::SourceKind::file, true, std::nullopt,
+                                        std::nullopt));
+  auto page = R::CreateSourcePage(b, {}, b.CreateVector(entries));
+  auto bytes = wire::reply(b, req.request_id, R::ReplyPayload::SourcePage, page.Union());
+  check_frame(bytes.size(), "the version source directory");
   reply(req, std::move(bytes));
 }
 

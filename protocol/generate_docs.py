@@ -22,7 +22,7 @@ GROUPS = [
                  "RunDefinitionPaths", "ArtifactList", "ArtifactRead", "LogRange",
                  "RunViewPictures", "RunViewPictureRead", "RunCheckpoints"]),
     ("Views", ["ViewSave", "CardViewRead", "ViewSend", "ViewCredit", "ViewPicture"]),
-    ("Versions", ["VersionMark", "VersionCheckout", "VersionGraph", "VersionCanvas", "VersionNote", "VersionDiff", "VersionComments"]),
+    ("Versions", ["VersionMark", "VersionCheckout", "VersionGraph", "VersionCanvas", "VersionNote", "VersionDiff", "VersionComments", "VersionSource"]),
 ]
 
 

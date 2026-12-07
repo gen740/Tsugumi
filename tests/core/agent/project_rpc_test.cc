@@ -261,6 +261,77 @@ TEST_F(AgentProjectFixture, MissingCollectSchemaReportsTypedFailureAndPath) {
   EXPECT_FALSE(JsonBool(raw, "/value/exists"));
 }
 
+TEST_F(AgentProjectFixture, CopiesVersionCardAndFilesAcrossBranches) {
+  const auto root = directory.path / "project";
+  const std::string binary{"a\0b", 3};
+  Write(root / "definitions/data/_card.json",
+        R"({"type":"draft","symbol":"none"})");
+  Write(root / "definitions/data/seed.bin", binary);
+  StartProject();
+  const auto conversation = Conversation("copy-version");
+  const auto rev = [&] {
+    return JsonString(JsonString(Inspect(conversation).View(), "/text"),
+                      "/value/rev");
+  };
+  const auto invoke = [&](const std::string& name, json::Members args) {
+    const auto result = Tool(conversation, name, json::Encode(args));
+    EXPECT_TRUE(result.Code().empty()) << result.View();
+    EXPECT_FALSE(JsonBool(result.View(), "/isError")) << result.View();
+    return JsonString(result.View(), "/text");
+  };
+  const auto head = [&] {
+    return JsonString(invoke("version_graph", {}), "/value/head");
+  };
+  const auto mark = [&](const std::string& name) {
+    return JsonString(invoke("version_mark",
+                             {{"name", Quote(name)}, {"message", Quote(name)}}),
+                      "/value/commit");
+  };
+  const auto initial = head();
+  invoke(
+      "project_copy",
+      {{"source", Quote("card")},
+       {"base_rev", Quote(rev())},
+       {"files",
+        R"([{"from":"definitions/data/seed.bin","to":"definitions/data/other.bin"}])"}});
+  const auto other = mark("other");
+  ASSERT_NE(initial, other);
+  invoke("version_checkout",
+         {{"commit", Quote(initial)}, {"base_rev", Quote(rev())}});
+  ASSERT_FALSE(std::filesystem::exists(root / "definitions/data/other.bin"));
+  invoke(
+      "project_copy",
+      {{"source", Quote("version")},
+       {"from_commit", Quote(other)},
+       {"base_rev", Quote(rev())},
+       {"files",
+        R"([{"from":"definitions/data/other.bin","to":"definitions/data/selected.bin"}])"}});
+  const auto destination = mark("destination");
+  ASSERT_NE(destination, other);
+  const json::Members copy{{"source", Quote("version")},
+                           {"from_commit", Quote(other)},
+                           {"card", Quote("data")},
+                           {"id", Quote("candidate")}};
+  auto args = copy;
+  args["base_rev"] = Quote(rev());
+  invoke("project_copy", args);
+  EXPECT_EQ(head(), destination);
+  EXPECT_EQ(Read(root / "definitions/candidate/other.bin"), binary);
+  EXPECT_EQ(Read(root / "definitions/data/selected.bin"), binary);
+  EXPECT_FALSE(
+      std::filesystem::exists(root / "definitions/candidate/selected.bin"));
+  EXPECT_FALSE(std::filesystem::exists(root / "definitions/data/other.bin"));
+  const auto canvas =
+      json::Object(json::Object(Read(root / "tsugumi.json")).at("canvas"));
+  EXPECT_EQ(json::Array(canvas.at("cards")).size(), 2u);
+  const auto unchanged = rev();
+  args["base_rev"] = Quote(unchanged);
+  const auto collision = Tool(conversation, "project_copy", json::Encode(args));
+  EXPECT_TRUE(!collision.Code().empty() ||
+              JsonBool(collision.View(), "/isError"));
+  EXPECT_EQ(rev(), unchanged);
+}
+
 TEST_P(CancelledCopy, StopOrDisconnectCancelsThePublicCopyBeforeItCommits) {
   namespace json = tsugumi::json;
   Write(directory.path / "project/definitions/data/_card.json",

@@ -137,14 +137,16 @@ extension View {
   }
 }
 
-/// A Card view's contents are laid out in world units. The enclosing canvas
-/// supplies its position and scale, including during a live camera gesture.
+/// The title and saved picture draw at the panel's actual screen size.
+/// A live Card keeps its logical viewport as the canvas zooms.
 /// One surface: a thin title line (dragging it moves the panel, a double
 /// click shows the view in a window) over the view. It has no close button:
 /// the Card's menu folds it away.
 struct CanvasCardPanel: View {
   let presentation: CardViewPresentation
   let opening: CardViewOpening
+  let size: CGSize
+  let zoom: CGFloat
   let onPress: () -> Void
   let onDrag: (CGSize) -> Void
   let onRelease: (CGSize) -> Void
@@ -155,7 +157,7 @@ struct CanvasCardPanel: View {
         Text(verbatim: "\(opening.card.joined(separator: "/")) / \(opening.name)")
           .lineLimit(1)
           .truncationMode(.middle)
-          .padding(.leading, 8)
+          .padding(.leading, 8 * zoom)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
           .overlay {
             CardViewDragHandle(onPress: onPress, onDrag: onDrag, onRelease: onRelease,
@@ -165,28 +167,32 @@ struct CanvasCardPanel: View {
           .help("ドラッグで移動、ダブルクリックで別ウインドウに表示")
         Button(action: detach) {
           Image(systemName: "arrow.up.left.and.arrow.down.right")
-            .frame(width: 26, height: 20)
+            .frame(width: 26 * zoom, height: 20 * zoom)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("別ウインドウで開く")
         .help("別ウインドウで開く")
       }
-      .font(.caption)
+      .font(.system(size: NSFont.preferredFont(forTextStyle: .caption1).pointSize * zoom))
       .foregroundStyle(.secondary)
-      .frame(height: 20)
-      CardViewPanelContent(presentation: presentation, id: opening.id)
-        .overlay {
-          if presentation.isPicture(opening.id) {
-            CardViewDragHandle(onDoubleClick: detach)
-              .accessibilityHidden(true)
-          }
+      .frame(height: 20 * zoom)
+      if presentation.isPicture(opening.id) {
+        CardViewPanelContent(presentation: presentation, id: opening.id)
+          .overlay { CardViewDragHandle(onDoubleClick: detach).accessibilityHidden(true) }
+      } else {
+        GeometryReader { geometry in
+          CardViewPanelContent(presentation: presentation, id: opening.id)
+            .frame(width: geometry.size.width / zoom, height: geometry.size.height / zoom)
+            .scaleEffect(zoom, anchor: .topLeading)
         }
+      }
     }
+    .frame(width: size.width * zoom, height: size.height * zoom)
     .background(.regularMaterial)
-    .clipShape(RoundedRectangle(cornerRadius: 9))
-    .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.25)).allowsHitTesting(false) }
-    .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
+    .clipShape(RoundedRectangle(cornerRadius: 9 * zoom))
+    .overlay { RoundedRectangle(cornerRadius: 9 * zoom).strokeBorder(.secondary.opacity(0.25), lineWidth: zoom).allowsHitTesting(false) }
+    .shadow(color: .black.opacity(0.22), radius: 12 * zoom, y: 4 * zoom)
   }
 
   private func detach() { presentation.detachPanel(opening.id) }

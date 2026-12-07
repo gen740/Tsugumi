@@ -118,6 +118,15 @@ class Versions {
   // Writes the files of `commit` into the empty directory `dest`.
   auto export_commit(const std::string& commit,
                      const std::filesystem::path& dest) -> void;
+  struct Source {
+    bool directory = false;
+    std::vector<std::string> paths;
+    std::string hash;
+    std::string bytes;
+    uint64_t size = 0;
+  };
+  auto source(const std::string& commit, const std::string& path,
+              uint64_t offset, uint64_t limit) -> Source;
   // Raw layout and definition data of `commit`, without presentation logic.
   auto canvas(const std::string& commit) -> VersionCanvasData;
   // Neutral factual changes, cached in refs/notes/tsugumi-record.

@@ -261,6 +261,21 @@ enum CardViewFileError: LocalizedError {
   }
 }
 
+private struct CardViewPicture: View {
+  let image: NSImage
+  let name: String
+
+  var body: some View {
+    Image(nsImage: image)
+      .resizable()
+      .interpolation(.high)
+      .aspectRatio(contentMode: .fit)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .accessibilityLabel(Text("\(name) の実行終了時の画像"))
+      .help("実行終了時の画像")
+  }
+}
+
 @MainActor private struct CardViewContent: View {
   weak var view: OpenCardView?
 
@@ -268,12 +283,7 @@ enum CardViewFileError: LocalizedError {
     if let view {
       VStack(spacing: 0) {
         if let picture = view.picture {
-          Image(nsImage: picture)
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityLabel(Text("\(view.opening.name) の実行終了時の画像"))
-            .help("実行終了時の画像")
+          CardViewPicture(image: picture, name: view.opening.name)
         } else if let dawn = view.dawn {
           DawnViewRepresentable(host: dawn)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -631,7 +641,12 @@ public struct CardViewPanelContent: View {
 
   public var body: some View {
     if let view = presentation.panel(id) {
-      PanelContent(view: view).frame(maxWidth: .infinity, maxHeight: .infinity)
+      if let picture = view.picture {
+        CardViewPicture(image: picture, name: view.opening.name)
+      } else {
+        PanelContent(view: view).id(id)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
     }
   }
 }

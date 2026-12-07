@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 54 requests.
+There are 55 requests.
 
 ## Connection
 
@@ -240,7 +240,7 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`RunPlan`](#runplan) | RunPlanResult | List the Cards a run from card would reach. propagate default true. |
+| [`RunPlan`](#runplan) | RunPlanResult | List reachable Cards and optionally preview saved I/O reuse for an Experiment. propagate default true. |
 | [`Run`](#run) | RunAccepted | Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone. |
 | [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. |
 | [`RunStatus`](#runstatus) | RunStatus | Read a run's state: run_id, or omitted, the active run, else the latest started run. |
@@ -253,6 +253,7 @@ No fields.
 | `at_rev` | `uint64` |  |  |
 | `card` | `CardPath` | yes |  |
 | `propagate` | `bool` |  |  |
+| `preview_reuse` | `bool` |  |  |
 
 ### Run
 
@@ -490,6 +491,7 @@ No fields.
 | [`VersionNote`](#versionnote) | VersionNote | Neutral facts, cached in refs/notes/tsugumi-record. |
 | [`VersionDiff`](#versiondiff) | VersionDiff | Read a bounded patch of workflow, definitions and code. |
 | [`VersionComments`](#versioncomments) | VersionComments | Read a version’s comment changes from its first parent. |
+| [`VersionSource`](#versionsource) | SourcePage or FileContent | Read a saved definition tree without switching versions. A directory lists its regular files recursively; a file returns one page. |
 
 ### VersionMark
 
@@ -508,6 +510,7 @@ No fields.
 | `op_id` | `string` | yes |  |
 | `origin` | `string` | yes |  |
 | `commit` | `string` | yes |  |
+| `protected_paths` | `[string]` |  | Host-owned checkout constraint. Preserve these project paths and the current Agent exclusions when restoring a version on an Agent's behalf. |
 
 ### VersionGraph
 
@@ -540,6 +543,15 @@ No fields.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `commit` | `string` | yes |  |
+
+### VersionSource
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `commit` | `string` | yes |  |
+| `path` | `string` | yes |  |
+| `offset` | `uint64` |  |  |
+| `limit_bytes` | `uint32` |  |  |
 
 ## Notifications
 

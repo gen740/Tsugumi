@@ -360,6 +360,8 @@ table SourceTransfer {
   source_root:string;
   /// Confirmed source hash, when copying from another Card.
   expected_hash:string;
+  /// Read from this immutable project commit instead of a filesystem root.
+  from_commit:string;
 }
 
 /// -> SaveResult. Apply whole-document changes atomically at base_rev.
@@ -501,6 +503,15 @@ table VersionGraphRequest {
   limit:uint32 = null (id: 0);
   /// Include each commit's comment changes.
   include_comments:bool (id: 1);
+}
+
+/// -> SourcePage or FileContent. Read a saved definition tree without switching versions.
+/// A directory lists its regular files recursively; a file returns one page.
+table VersionSourceRequest {
+  commit:string (required);
+  path:string (required);
+  offset:uint64;
+  limit_bytes:uint32 = 1048576;
 }
 
 /// -> VersionCanvas. Read a version's layout, definition kinds and connections.
@@ -869,6 +880,7 @@ union RequestPayload {
   RunViewPicturesRequest = 68,
   RunViewPictureReadRequest = 69,
   RunCheckpointsRequest = 71,
+  VersionSourceRequest = 72,
 }
 
 /// -> WorkerProbeMeasurement. Replay the identified probe with the Card's current permissions.

@@ -247,6 +247,42 @@ private func onePixelPNG() throws -> Data {
   return try #require(bitmap.representation(using: .png, properties: [:]))
 }
 
+@MainActor @Test func zoomedCanvasPicturePreservesSourceDetail() throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  defer { presentation.closeAll() }
+  let panel = opening(type: .picture)
+  // Two-point stripes at the displayed size would blend in a 1x panel backing.
+  let source = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 180,
+    bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  let pixels = try #require(source.bitmapData)
+  for y in 0..<source.pixelsHigh {
+    for x in 0..<source.pixelsWide {
+      let channel: UInt8 = (x / 2).isMultiple(of: 2) ? 0 : 255
+      let start = y * source.bytesPerRow + x * 3
+      for i in start..<(start + 3) { pixels[i] = channel }
+    }
+  }
+  presentation.showPicture(panel, png: try #require(source.representation(using: .png, properties: [:])), run: "r")
+  let canvas = NSHostingView(rootView: CanvasCardPanel(presentation: presentation, opening: panel,
+    size: CGSize(width: 200, height: 80), zoom: 3, onPress: {}, onDrag: { _ in }, onRelease: { _ in }))
+  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 240),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+  window.contentView = canvas
+  canvas.layoutSubtreeIfNeeded()
+  window.displayIfNeeded()
+  let image = try #require(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+  canvas.cacheDisplay(in: canvas.bounds, to: image)
+  let scale = Double(image.pixelsWide) / 600
+  func brightness(_ x: Int) throws -> CGFloat {
+    try #require(image.colorAt(x: Int((Double(x) + 0.5) * scale), y: image.pixelsHigh / 2)?
+      .usingColorSpace(.deviceRGB)).redComponent
+  }
+  let light = try brightness(302), dark = try brightness(300)
+  #expect(light - dark > 0.65)
+}
+
 @MainActor @Test(arguments: [false, true])
 func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
@@ -256,8 +292,8 @@ func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
   defer { presentation.closeAll() }
 
   let canvas = NSHostingView(rootView:
-    CanvasCardPanel(presentation: presentation, opening: panel, onPress: {}, onDrag: { _ in }, onRelease: { _ in })
-      .frame(width: 400, height: 280).scaleEffect(0.65))
+    CanvasCardPanel(presentation: presentation, opening: panel, size: CGSize(width: 400, height: 280), zoom: 0.65, onPress: {}, onDrag: { _ in }, onRelease: { _ in })
+      .frame(width: 400, height: 280))
   let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 280),
                         styleMask: [.borderless], backing: .buffered, defer: false)
   window.contentView = canvas
@@ -647,19 +683,34 @@ func runPictureRendersTheWasmViewAtHigherDensity() async throws {
   #expect(placed[view.id]?.rect == moved)
 }
 
-@MainActor @Test func arrangeMovesOnlyThePanelThatTheGraphNowCovers() throws {
-  let blocked = CardViewOpening(id: UUID(), card: ["a"], name: "plot", type: .html, mode: .panel, width: 0, height: 0)
-  let clear = CardViewOpening(id: UUID(), card: ["b"], name: "plot", type: .html, mode: .panel, width: 0, height: 0)
-  let note = CGRect(x: 100, y: 200, width: 240, height: 120)
-  let far = CGRect(x: -820, y: 600, width: 340, height: 220)
-  let placements = CardViewPanelPlacer.placeNew(
-    [blocked, clear], in: "", placements: [
-      blocked.id: CanvasCardViewPlacement(scope: "", rect: note),
-      clear.id: CanvasCardViewPlacement(scope: "", rect: far)
-    ], cardRect: { _ in CGRect(x: 0, y: 0, width: 240, height: 80) },
-    obstacles: .init(rects: [note], wires: []), afterArrange: true)
-  #expect(placements[clear.id]?.rect == far)
-  let moved = try #require(placements[blocked.id]?.rect)
-  #expect(!moved.intersects(note) && !moved.intersects(far))
-  #expect(moved.size == note.size)
+@MainActor @Test func arrangeGroupsScatteredViewsBesideTheirCards() throws {
+  func panel(_ card: String, _ name: String) -> CardViewOpening {
+    CardViewOpening(id: UUID(), card: [card], name: name, type: .html, mode: .panel, width: 0, height: 0)
+  }
+  let views = ["image", "markdown", "plotly", "points", "table"].map { panel("a", $0) }
+  let other = panel("b", "image"), folded = panel("a", "hidden")
+  let a = CGRect(x: 0, y: 0, width: 240, height: 80)
+  let b = a.offsetBy(dx: 0, dy: 1500)
+  let note = a.offsetBy(dx: 320, dy: 0)
+  let openings = views + [other]
+  var previous: [UUID: CanvasCardViewPlacement] = [:]
+  for (i, view) in (openings + [folded]).enumerated() {
+    previous[view.id] = .init(scope: "", rect: CGRect(x: -4000, y: i * 500, width: 300 + i * 20, height: 200 + i * 5))
+  }
+  func arrange(_ panels: [CardViewOpening], _ placements: [UUID: CanvasCardViewPlacement]) -> [UUID: CanvasCardViewPlacement] {
+    CardViewPanelPlacer.placeNew(panels, in: "", placements: placements, cardRect: { $0 == "a" ? a : b },
+                                 obstacles: .init(rects: [a, b, note], wires: []), afterArrange: true)
+  }
+  let placed = arrange(openings, previous)
+  let rects = try openings.map { try #require(placed[$0.id]?.rect) }
+  #expect(rects[0].minY == rects[2].minY && rects[3].minY == rects[4].minY)
+  #expect(rects[0].minX == rects[3].minX && rects[1].minX == rects[4].minX)
+  #expect(rects[5].minX == b.maxX + CardViewPanelPlacer.cardGap && rects[5].minY == b.minY)
+  #expect(placed[folded.id]?.rect == previous[folded.id]?.rect)
+  let repeated = arrange(openings.reversed(), placed)
+  for (i, view) in openings.enumerated() {
+    #expect(rects[i].size == previous[view.id]?.rect.size && rects[i] != previous[view.id]?.rect)
+    #expect(!([a, b, note] + rects.prefix(i)).contains { $0.intersects(rects[i]) })
+    #expect(repeated[view.id]?.rect == rects[i])
+  }
 }

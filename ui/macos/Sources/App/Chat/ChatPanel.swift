@@ -393,6 +393,7 @@ struct ChatPanel: View {
       // A pill: "+", the text, send. Text beyond its one line: a rounded box,
       // the text over a row with "+" and send.
       let multiline = composerMultiline
+      let textHeight = inputHeight(multiline: multiline)
       ComposerLayout(multiline: multiline, spacing: Self.composerSpacing) {
         Menu {
           Button("選択した Card を参照に追加") { if let tab { for k in tab.selection.sorted() { chat.addReference(.card(k)) } } }
@@ -406,20 +407,20 @@ struct ChatPanel: View {
           .help("参照・フォルダを添付")
           .accessibilityLabel("参照・フォルダを添付")
         // Starts one line high and grows with the text (up to a limit).
-        ZStack(alignment: .topLeading) {
+        ZStack(alignment: multiline ? .topLeading : .leading) {
           // Gone while typing (and while an input method composes, which the
           // text binding does not see yet).
           if input.isEmpty && !inputFocused {
             Text("メッセージ（\(prefs.sendKey == .returnKey ? "Return" : "⌘Return") で送信）")
               .lineLimit(1)
-              .foregroundStyle(.tertiary).padding(.leading, 5).padding(.top, 1)
+              .font(.body).foregroundStyle(.tertiary).padding(.leading, 5)
               .allowsHitTesting(false)
           }
           TextEditor(text: $input)
             .font(.body)
             .scrollContentBackground(.hidden)
-            .frame(height: min(160, max(22, inputHeight)))
-            .scrollIndicators(inputHeight > 160 ? .automatic : .never)
+            .frame(height: min(160, textHeight))
+            .scrollIndicators(textHeight > 160 ? .automatic : .never)
             .focused($inputFocused)
             .onChange(of: input) { updateSkillQuery(); commandIndex = 0 }
             .onKeyPress(.return, phases: .down) { press in
@@ -602,23 +603,20 @@ struct ChatPanel: View {
 
   private static let inputFont = NSFont.preferredFont(forTextStyle: .body)
 
-  /// The lines the text takes at a width (paragraphs wrapped by their measured width).
-  private func inputLines(width: CGFloat) -> Int {
-    input.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { lines, paragraph in
-      let w = (String(paragraph) as NSString).size(withAttributes: [.font: Self.inputFont]).width
-      return lines + max(1, Int((w / width).rounded(.up)))
-    }
-  }
+  private static let inputLineHeight = NSLayoutManager().defaultLineHeight(for: inputFont)
 
-  /// The text no longer fits on the pill's one line.
   private var composerMultiline: Bool {
-    input.contains("\n") || inputLines(width: lineWidth(multiline: false)) > 1
+    input.contains("\n") || (input as NSString).size(withAttributes: [.font: Self.inputFont]).width > lineWidth(multiline: false)
   }
 
-  /// Text height for the growing input (17 pt per line).
-  private var inputHeight: CGFloat {
-    // (a little narrower than measured: lines break between words)
-    CGFloat(inputLines(width: lineWidth(multiline: composerMultiline) - 12)) * 17 + 4
+  private func inputHeight(multiline: Bool) -> CGFloat {
+    guard multiline else { return Self.inputLineHeight }
+    // Give a trailing empty line its insertion point when measuring the editor.
+    let text = input.hasSuffix("\n") ? input + "\u{200B}" : input
+    let bounds = (text as NSString).boundingRect(
+      with: CGSize(width: lineWidth(multiline: true), height: .greatestFiniteMagnitude),
+      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: Self.inputFont])
+    return max(Self.inputLineHeight, ceil(bounds.height))
   }
 
   private var canSend: Bool {
