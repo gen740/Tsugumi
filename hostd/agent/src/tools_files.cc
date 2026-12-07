@@ -268,7 +268,7 @@ auto Tools::FileOperation(const std::string& conversation,
     host::OperationContext context;
     context.origin = "agent";
     context.authorize_file = [&](const auto& path, const auto& base) {
-      policy.Check(path);
+      host::AgentExclude(root, base.files.at("tsugumi.json")).Check(path);
       if (version_card && boundary && boundary->scoped() &&
           (path.starts_with("definitions/") || path.starts_with("externals/")))
         boundary->CheckFile(path, false,

@@ -1899,7 +1899,7 @@ void Service::version_source(RequestIn& req) {
                                         r->limit_bytes());
   if (!source.directory) {
     reply(req, wire::file_page(req.request_id, path, source.bytes, r->offset(),
-                               source.size, ""));
+                               source.size, source.hash));
     return;
   }
   FBB b;

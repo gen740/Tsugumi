@@ -13,6 +13,7 @@
 #include "tsugumi/document/text.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
 #include "tsugumi/protocol/version_state_generated.h"
+#include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/flat_file.hh"
 #include "tsugumi/util/fs.hh"
 #include "version_files.hh"
@@ -494,14 +495,14 @@ auto Versions::source(const std::string& commit, const std::string& path,
       git_blob_lookup(GitOut(blob), repo.get(), git_tree_entry_id(entry.get())),
       "version source file");
   result.size = git_blob_rawsize(blob.get());
+  const auto* data = static_cast<const char*>(git_blob_rawcontent(blob.get()));
+  if (limit != UINT64_MAX)
+    result.hash = crypto::sha256_hex({data ? data : "", result.size});
   if (offset > result.size)
     throw Failed(FailureKind::invalid_request,
                  "Offset exceeds version file size");
   const auto size = std::min(limit, result.size - offset);
-  if (size)
-    result.bytes.assign(
-        static_cast<const char*>(git_blob_rawcontent(blob.get())) + offset,
-        size);
+  if (size) result.bytes.assign(data + offset, size);
   return result;
 }
 

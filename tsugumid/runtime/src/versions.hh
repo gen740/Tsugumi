@@ -121,6 +121,7 @@ class Versions {
   struct Source {
     bool directory = false;
     std::vector<std::string> paths;
+    std::string hash;
     std::string bytes;
     uint64_t size = 0;
   };

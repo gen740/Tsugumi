@@ -91,6 +91,9 @@ auto ReadVersionCard(const std::string& commit, const std::string& id,
       // Copy source blobs by reference in the save. Only structural documents
       // need to reach the host to remap the Card and its contained canvas.
       auto& bytes = files[file];
+      if (files.size() > 65536)
+        throw Failure(FailureCode::project_too_large,
+                      "The Card exceeds the import limit");
       if (!Document::is_document_file(file) &&
           !Document::is_external_document_file(file) &&
           !Document::is_note_file(file))
@@ -99,7 +102,7 @@ auto ReadVersionCard(const std::string& commit, const std::string& id,
         const auto page = read(file, bytes.size());
         const auto chunk = DecodeFilePageBytes(page.at("bytes"));
         total += chunk.size();
-        if (total > (64u << 20) || files.size() > 65536)
+        if (total > (64u << 20))
           throw Failure(FailureCode::project_too_large,
                         "The Card exceeds the import limit");
         bytes += chunk;
