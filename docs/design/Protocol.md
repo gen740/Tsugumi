@@ -621,7 +621,7 @@ Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticat
 | `ConversationSummarizeRequest` | `conversation_id: string` (required), `provider: Tsugumi.Service.ProviderSelection` |
 | `ToolCallCancelRequest` | `request_id: ulong` |
 | `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string`, `project_id: string` |
-| `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool` |
+| `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool`, `hold_only: bool` |
 | `ConversationRunWakeRequest` | `conversation_id: string` (required), `run_wake: bool` |
 | `CloseRequest` | `path: string` (required) |
 | `SavedStateRequest` | `database: string`, `discard: [string]` |

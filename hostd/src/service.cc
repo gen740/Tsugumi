@@ -882,9 +882,11 @@ struct Service::State {
                                             : state.message);
       result.project_id = state.project_id;
     }
-    const auto shown = web->Show(result.path, card, p.browser());
-    result.shown = shown.shown;
-    result.opened = shown.opened;
+    if (!p.hold_only()) {
+      const auto shown = web->Show(result.path, card, p.browser());
+      result.shown = shown.shown;
+      result.opened = shown.opened;
+    }
     // The page key answers approvals: only the user gets a URL carrying it.
     result.url = human ? web->PageUrl(result.path) : url;
     return wire::AgentReply(request.request_id, std::move(result));

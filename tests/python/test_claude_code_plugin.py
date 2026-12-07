@@ -634,6 +634,36 @@ def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     assert (root / "fresh" / "tsugumi.json").exists()
 
 
+def test_reconnect_restores_project_without_raising_its_window(plugin):
+    from contextlib import closing
+    mcp, root = plugin
+    write_project(root / "a", {"canvas": {"cards": [{"id": "start"}], "connections": []}})
+    write_card(root / "a/definitions/start", "trigger")
+    write_project(root / "b")
+    text, error = mcp.call("tsugumi_open", {"folder": "a", "browser": False})
+    assert not error, text
+
+    # Keep the MCP client alive across a restart of its isolated host.
+    _stop_matching_processes(f" --state-dir {root / 'host-core'} ",
+                             f" --unix {_socket_directories[root].name}/")
+    with closing(page(root)) as canvas:
+        canvas.call("HostPageRequest", project=str((root / "a").resolve()))
+        text, error = mcp.call("edit", {"path": "definitions/start/README.md",
+                                        "old_string": "title: start", "new_string": "title: Begin"})
+        assert not error, text
+        revision = json.loads(text)["value"]["rev"]
+        text, error = mcp.call("run", {"base_rev": revision, "mode": "workflow", "wait_seconds": 10})
+        assert not error, text
+        assert json.loads(text)["value"]["run"]["state"] == "succeeded"
+
+        # The first PageShow must be the subsequent explicit open. A raise
+        # during reconnect would already have queued a PageShow for a.
+        canvas.call("HostPageRequest")
+        text, error = mcp.call("tsugumi_open", {"folder": "b", "browser": False})
+        assert not error, text
+        assert told(canvas) == str((root / "b").resolve())
+
+
 def test_open_shows_the_project_without_taking_another_tab_away(plugin):
     """Each page has its own project: Claude Code's goes to a page that has it
     or one on Home, never over the project of another page."""

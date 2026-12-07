@@ -83,8 +83,9 @@ table DecisionListRequest {
 // tells a page that shows it or is on Home (PageShow). With no UI free, it
 // opens the Web UI with the system's opener when browser is set. Without a
 // path it shows Home. url is the Web UI; only the user's principal gets one
-// that carries the page key.
-table ShowRequest { path:string; card:string; create:bool; browser:bool = true; }
+// that carries the page key. A reconnecting client uses hold_only to restore
+// its project without sending PageShow or opening a window.
+table ShowRequest { path:string; card:string; create:bool; browser:bool = true; hold_only:bool; }
 table Shown { path:string; project_id:string; shown:bool; opened:bool; url:string; stale_project_state:bool; }
 // Ends this connection's hold on a project it showed (a connection holds
 // the last project it showed until it closes). The environment stops, freeing

@@ -61,12 +61,12 @@ auto AgentTools::Agent() -> std::shared_ptr<C::Connection> {
     stale_ = stale;
     current = current_;
   }
-  // A new connection holds nothing: show the current project again, so that
-  // hostd keeps its environment for this session.
+  // A new connection holds nothing. Restore the project's environment
+  // without asking any window to show it.
   if (current) {
     A::ShowRequestT again;
     again.path = current->path;
-    again.browser = false;
+    again.hold_only = true;
     try {
       AgentCall<A::Shown>(*agent, std::move(again));
     } catch (const std::exception&) {
