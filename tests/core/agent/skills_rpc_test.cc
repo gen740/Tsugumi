@@ -59,6 +59,13 @@ class SkillsFixture : public AgentProjectFixture {
       if (skill->name()->string_view() == name) return skill;
     throw std::runtime_error("Missing fixture Skill: " + std::string(name));
   }
+  auto FileSkills(const H::SkillsList* result) {
+    std::vector<const H::Skill*> files;
+    for (const auto* skill : *result->skills())
+      if (!skill->path()->string_view().starts_with("builtin:"))
+        files.push_back(skill);
+    return files;
+  }
   auto List(const std::vector<std::string>& folders = {}, bool project = true,
             bool websocket = false, const std::string& conversation = {})
       -> Reply {
@@ -417,15 +424,15 @@ TEST_F(SkillsFixture, StrictSizeBoundaryAndUnreadableFilesAndFolders) {
   ::chmod(folder.c_str(), 0700);
   ASSERT_TRUE(reply.Code().empty());
   const auto* result = reply.HostValue()->value_as_SkillsList();
-  const auto* list = result->skills();
-  ASSERT_GE(ListSize(list), 7u);
-  EXPECT_EQ(list->Get(4)->status(), H::SkillStatus::ready);
-  EXPECT_EQ(list->Get(5)->status(), H::SkillStatus::too_large);
-  EXPECT_EQ(list->Get(6)->status(), H::SkillStatus::too_large);
+  const auto files = FileSkills(result);
+  ASSERT_GE(files.size(), 3u);
+  EXPECT_EQ(files[0]->status(), H::SkillStatus::ready);
+  EXPECT_EQ(files[1]->status(), H::SkillStatus::too_large);
+  EXPECT_EQ(files[2]->status(), H::SkillStatus::too_large);
   // Root can read the mode-0000 file and traverse the locked folder.
   if (::geteuid() != 0) {
-    ASSERT_EQ(ListSize(list), 8u);
-    EXPECT_EQ(list->Get(7)->status(), H::SkillStatus::unreadable);
+    ASSERT_EQ(files.size(), 4u);
+    EXPECT_EQ(files[3]->status(), H::SkillStatus::unreadable);
     EXPECT_EQ(result->folders()->Get(1)->status(), H::SkillStatus::unreadable);
   }
 }
@@ -441,13 +448,14 @@ TEST_F(SkillsFixture,
                                             first / "directory-link");
   std::filesystem::create_symlink(first / "same.md", first / "file-link.md");
   const auto reply = List({first.string(), second.string()});
-  const auto* list = reply.HostValue()->value_as_SkillsList()->skills();
-  ASSERT_EQ(ListSize(list), 9u);
-  EXPECT_EQ(list->Get(4)->source_folder()->str(), root.string());
-  EXPECT_EQ(list->Get(5)->path()->str(), (first / "file-link.md").string());
-  EXPECT_EQ(list->Get(6)->name()->str(), "real");
-  EXPECT_EQ(list->Get(7)->name()->str(), "same");
-  EXPECT_EQ(list->Get(8)->source_folder()->str(), second.string());
+  ASSERT_TRUE(reply.Code().empty());
+  const auto files = FileSkills(reply.HostValue()->value_as_SkillsList());
+  ASSERT_EQ(files.size(), 5u);
+  EXPECT_EQ(files[0]->source_folder()->str(), root.string());
+  EXPECT_EQ(files[1]->path()->str(), (first / "file-link.md").string());
+  EXPECT_EQ(files[2]->name()->str(), "real");
+  EXPECT_EQ(files[3]->name()->str(), "same");
+  EXPECT_EQ(files[4]->source_folder()->str(), second.string());
 }
 
 TEST_F(SkillsFixture,
