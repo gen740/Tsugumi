@@ -357,8 +357,7 @@ TEST(ProjectOperations,
 
 namespace tsugumi::host {
 namespace {
-TEST(ProjectOperationLayout,
-     UsesMeasurementsButKeepsCurrentPositions) {
+TEST(ProjectOperationLayout, ArrangeClearsSavedBoundaryPositions) {
   const std::string project =
       R"({"canvas":{"cards":[{"id":"a"}],"connections":[]}})";
   H::LayoutSceneT scene;
@@ -369,16 +368,10 @@ TEST(ProjectOperationLayout,
   card->width = 120;
   card->height = 60;
   scene.cards.push_back(std::move(card));
-  const auto untouched = ArrangeProjectLayout(
-      project, R"({"cards":{"a":{"x":10,"y":20}}})", {}, true, &scene);
-  const auto position =
-      json::Object(json::Object(json::Object(untouched).at("cards")).at("a"));
-  EXPECT_EQ(json::UInt(position.at("x")), 10);
-  EXPECT_EQ(json::UInt(position.at("y")), 20);
   const auto arranged = ArrangeProjectLayout(
       project,
       R"({"cards":{"a":{"x":10,"y":20}},"boundary":{"inputs":{"x":33,"y":44}}})",
-      {}, false, &scene);
+      {}, &scene);
   const auto layout = json::Object(arranged);
   EXPECT_FALSE(layout.contains("boundary"));
 }
@@ -437,7 +430,7 @@ TEST(ProjectOperationLayout, ArrangePlacesJunctionsOnOutputsWithThreeInputs) {
   const auto scene = FanScene();
   // The output with two inputs gets none of its own.
   const auto arranged = ArrangeProjectLayout(
-      kFanProject, R"({"cards":{"s":{"x":0,"y":0}}})", {}, false, &scene);
+      kFanProject, R"({"cards":{"s":{"x":0,"y":0}}})", {}, &scene);
   const auto cards = json::Object(json::Object(arranged).at("cards"));
   auto at = [&](const std::string& id, const char* axis) {
     return std::stod(json::Object(cards.at(id)).at(axis));
@@ -484,7 +477,7 @@ TEST(ProjectOperationLayout, ArrangePlacesJunctionsOnOutputsWithThreeInputs) {
       kFanProject,
       R"({"cards":{"s":{"x":0,"y":0,"junctions":[{"port":"few","x":5,"y":5}]},)"
       R"("t1":{"x":0,"y":400,"junctions":[{"port":"gone","x":5,"y":5}]}}})",
-      {}, false, &scene)).at("cards"));
+      {}, &scene)).at("cards"));
   EXPECT_FALSE(json::Object(rearranged.at("t1")).contains("junctions"));
   const auto kept = json::Array(json::Object(rearranged.at("s")).at("junctions"));
   ASSERT_EQ(kept.size(), 2U);
@@ -1052,13 +1045,13 @@ TEST(ProjectOperationTransform, ImportIncludesNestedBinaryPlacementAndUndo) {
   EXPECT_FALSE(project.files.contains("definitions/imported/_card.json"));
 }
 
-TEST(ProjectOperationTransform, UntangleThenAtomicMoveAndUndoRetainPortOrder) {
+TEST(ProjectOperationTransform, AtomicMoveAndUndoRetainPortOrder) {
   TransformationProject project;
   project.files = {
       {"tsugumi.json",
        R"({"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"d"}],"connections":[{"from":{"card":"a","port":"out"},"to":{"card":"d","port":"q"}},{"from":{"card":"b","port":"out"},"to":{"card":"d","port":"p"}}]}})"},
       {"layout.bin",
-       R"({"cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0},"d":{"x":100,"y":300}}})"},
+       R"({"cards":{"a":{"x":0,"y":0},"b":{"x":200,"y":0},"d":{"x":100,"y":300,"inputOrder":["q","p"]}}})"},
       {"definitions/a/_card.json", ::tsugumi::test::FixtureCodeCard()},
       {"definitions/b/_card.json", ::tsugumi::test::FixtureCodeCard()},
       {"definitions/d/_card.json",
@@ -1092,10 +1085,6 @@ TEST(ProjectOperationTransform, UntangleThenAtomicMoveAndUndoRetainPortOrder) {
         json::Object(json::Object(project.files.at("layout.bin")).at("cards"));
     return json::Encode(json::Array(json::Get(json::Object(positions.at("d")), "inputOrder", "[]")));
   };
-  H::ProjectLayoutT untangle;
-  untangle.action = H::ProjectLayoutAction::Untangle;
-  untangle.scene = std::make_unique<H::LayoutSceneT>(scene);
-  project.Apply(untangle);
   EXPECT_EQ(order(), R"(["q","p"])");
   const auto accepted = project.files.at("layout.bin");
   H::ProjectMoveT move;
@@ -1103,7 +1092,7 @@ TEST(ProjectOperationTransform, UntangleThenAtomicMoveAndUndoRetainPortOrder) {
   move.dx = 400;
   move.scene = std::make_unique<H::LayoutSceneT>(scene);
   const auto undo_move = project.Apply(move);
-  EXPECT_EQ(project.saves, 2);  // No later proposal/save can join this move.
+  EXPECT_EQ(project.saves, 1);  // No later proposal/save can join this move.
   EXPECT_EQ(order(), R"(["p","q"])");
   project.Apply(undo_move);
   EXPECT_TRUE(DocumentsEqual(project.files.at("layout.bin"), accepted));

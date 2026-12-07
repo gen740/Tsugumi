@@ -1,4 +1,4 @@
-// Arrange and Untangle Wires are pure operations on a measured document scope.
+// Placement and port ordering are pure operations on a measured document scope.
 #include "host/layout.hh"
 
 #include <algorithm>

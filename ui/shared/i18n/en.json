@@ -1602,8 +1602,6 @@
   "部分実行": "Partial run",
   "部分実行の結果を使用": "Uses a partial run's result",
   "部品 プラグイン": "component plugin",
-  "配線の交差を減らす": "Untangle Wires",
-  "配線の交差を減らす（Card の位置は保持）": "Untangle wires (keep Card positions)",
   "配置されていない定義": "Definitions not placed",
   "配置を整えています": "Arranging the layout",
   "配置を整理": "Arranged the layout",

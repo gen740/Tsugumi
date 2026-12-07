@@ -25,7 +25,7 @@ interface CardWires {
 // What the canvas draws of a ProjectSession: each Card's node (ports, state,
 // summary), where it is placed, the shown order of its ports and the
 // junctions where wires split; and the layout operations made from that
-// scene (arrange, untangle, move). Presentation is worked out here, in the UI.
+// scene (arrange, move). Presentation is worked out here, in the UI.
 export abstract class SessionCanvas extends SessionRuns {
   /** True once the arranged layout is applied. */
   async arrange(scope: string[]): Promise<boolean> {
@@ -290,14 +290,6 @@ export abstract class SessionCanvas extends SessionRuns {
     if (!['code', 'draft', 'subgraph'].includes(this.kind(k))) return ports
     const saved = arr(get(this.layoutOf(path(k).slice(0, -1)), 'cards', this.layoutKey(k), output ? 'outputOrder' : 'inputOrder')) ?? []
     return orderedPorts(ports, saved.flatMap(v => typeof v === 'string' ? [v] : []))
-  }
-
-  /** Keep the layout while reducing crossings (LayoutUntangle); one undo restores every port. */
-  async untangle(scope: string[]) {
-    const prefix = this.projectPrefix(scope)
-    if (prefix === undefined) return
-    try { await this.operate(H.ProjectOperationBody.ProjectLayout, new H.ProjectLayoutT(prefixFolder(prefix), H.ProjectLayoutAction.Untangle, sceneRequest(this.layoutScene(scope)))) }
-    catch (error) { this.cardEditFailed(error) }
   }
 
   async moveSelection(scope: string[], cards: Set<CardKey>, notes: Set<string>, dx: number, dy: number, snap = 0): Promise<void> {

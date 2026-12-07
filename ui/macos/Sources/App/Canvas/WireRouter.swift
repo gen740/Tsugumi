@@ -18,8 +18,7 @@ private enum WireCost {
   static let portDepth: CGFloat = 44
 }
 
-// Drawn routes are each UI's own work. hostd's route_wires is for Untangle,
-// which edits the layout, not for drawing.
+// The UI draws the wires. The host uses routes when choosing port order.
 /// Routes wires in world units around the Cards. A wire going along the flow
 /// whose curve touches no Card stays that curve. Any other wire takes the
 /// cheapest path on a grid of lines beside the Cards: by length, bends and
