@@ -247,6 +247,42 @@ private func onePixelPNG() throws -> Data {
   return try #require(bitmap.representation(using: .png, properties: [:]))
 }
 
+@MainActor @Test func zoomedCanvasPicturePreservesSourceDetail() throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let presentation = CardViewPresentation()
+  defer { presentation.closeAll() }
+  let panel = opening(type: .picture)
+  // Two-point stripes at the displayed size would blend in a 1x panel backing.
+  let source = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 180,
+    bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  let pixels = try #require(source.bitmapData)
+  for y in 0..<source.pixelsHigh {
+    for x in 0..<source.pixelsWide {
+      let channel: UInt8 = (x / 2).isMultiple(of: 2) ? 0 : 255
+      let start = y * source.bytesPerRow + x * 3
+      for i in start..<(start + 3) { pixels[i] = channel }
+    }
+  }
+  presentation.showPicture(panel, png: try #require(source.representation(using: .png, properties: [:])), run: "r")
+  let canvas = NSHostingView(rootView: CanvasCardPanel(presentation: presentation, opening: panel,
+    size: CGSize(width: 200, height: 80), zoom: 3, onPress: {}, onDrag: { _ in }, onRelease: { _ in }))
+  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 240),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+  window.contentView = canvas
+  canvas.layoutSubtreeIfNeeded()
+  window.displayIfNeeded()
+  let image = try #require(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+  canvas.cacheDisplay(in: canvas.bounds, to: image)
+  let scale = Double(image.pixelsWide) / 600
+  func brightness(_ x: Int) throws -> CGFloat {
+    try #require(image.colorAt(x: Int((Double(x) + 0.5) * scale), y: image.pixelsHigh / 2)?
+      .usingColorSpace(.deviceRGB)).redComponent
+  }
+  let light = try brightness(302), dark = try brightness(300)
+  #expect(light - dark > 0.65)
+}
+
 @MainActor @Test(arguments: [false, true])
 func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
@@ -256,8 +292,8 @@ func doubleClickOpensCanvasPictureInAWindow(clickTitle: Bool) throws {
   defer { presentation.closeAll() }
 
   let canvas = NSHostingView(rootView:
-    CanvasCardPanel(presentation: presentation, opening: panel, onPress: {}, onDrag: { _ in }, onRelease: { _ in })
-      .frame(width: 400, height: 280).scaleEffect(0.65))
+    CanvasCardPanel(presentation: presentation, opening: panel, size: CGSize(width: 400, height: 280), zoom: 0.65, onPress: {}, onDrag: { _ in }, onRelease: { _ in })
+      .frame(width: 400, height: 280))
   let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 280),
                         styleMask: [.borderless], backing: .buffered, defer: false)
   window.contentView = canvas

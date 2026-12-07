@@ -527,7 +527,7 @@ struct GraphCanvas: View {
 
   @ViewBuilder private var canvasCardViews: some View {
     ForEach(canvasCardViewRects, id: \.0.id) { opening, rect in
-      CanvasCardPanel(presentation: session.cardViews, opening: opening, onPress: {
+      CanvasCardPanel(presentation: session.cardViews, opening: opening, size: rect.size, zoom: camera.zoom, onPress: {
         frontCardView = opening.id
         clearHover()
       }, onDrag: { by in
@@ -535,8 +535,6 @@ struct GraphCanvas: View {
       }, onRelease: { by in
         moveCardView(opening.id, from: rect.origin, by: by)
       })
-      .frame(width: rect.width, height: rect.height)
-      .scaleEffect(camera.zoom)
       .position(screen(rect.center))
       .zIndex(frontCardView == opening.id ? 2 : 1)
     }
