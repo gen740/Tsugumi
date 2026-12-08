@@ -92,8 +92,8 @@ The lock below is an example of the pins for these declarations. Each entry reco
     {
       "name": "tsugumi-kit",
       "url": "github:gen740/tsugumi-kit/main",
-      "rev": "e0b1d2d3e93256653e08537605dbe2677e18e27b",
-      "narHash": "sha256-WykdjcdDEEWSxJIKcyw5qAQ9gzFfhxJ/x5PqTcR5vqA="
+      "rev": "dc4eb42abbeb9f18630dfae4db4d219ad22ea36c",
+      "narHash": "sha256-XFSjECRgU0+vtkZ3gWV74TW+smXjycL4GoPt+VVDjg0="
     }
   ]
 }

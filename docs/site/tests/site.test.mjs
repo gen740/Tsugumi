@@ -58,12 +58,17 @@ test('the app can detect published stories', () => {
   }
 })
 
-test('published player data points to available images', () => {
+test('published demos have playable runs and available output images', () => {
   for (const language of ['en', 'ja']) {
     const index = JSON.parse(read(`site/player-data/${language}-index.json`))
-    for (const { id } of index.demos) {
+    for (const { id, draftOnly, recorded } of index.demos) {
       const key = id === 'card-guide' ? id : `${language}-${id}`
       const demo = JSON.parse(read(`site/player-data/${key}.json`))
+      if (!draftOnly) {
+        assert.equal(recorded, true, `${key}: refresh the recording with harvest.py`)
+        assert.equal(demo.run?.state, 'succeeded', key)
+        assert.ok(demo.steps.length > 0, `${key}: no playback steps`)
+      }
       for (const output of Object.values(demo.outputs)) {
         if (output.src) assert.ok(fs.existsSync(path.join(site, 'site/player-data', output.src)), `${key}: ${output.src}`)
       }
