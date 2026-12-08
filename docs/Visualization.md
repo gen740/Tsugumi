@@ -1,5 +1,18 @@
 # Visualization Cards
 
+## Interactive views in Experiment Mode
+
+When a Card’s definition and inputs match a recorded invocation, Experiment Mode can forward its saved outputs and skip the Card. Any code in that Card that opens an HTML or WebAssembly (Wasm) view or sends data to it is skipped too.
+
+To open a live view each time its branch runs, split the work across two Cards.
+
+1. **Compute the data upstream.** Enable **Record input and output values** on the analysis Card. Give it an output containing just what the view needs. For a spectrum, pass the bin centers and counts.
+2. **Render in a downstream Card.** Connect that output to a Card whose only job is to open the view and send it the plotting data. In this Card’s settings, explicitly turn **Record input and output values** off (`"recordIO": "off"` in `_card.json`), even if the project records I/O by default.
+
+On the next Experiment run with the same inputs, the analysis can reuse the spectrum. The rendering Card receives it and opens a fresh interactive plot. The separate `recordViews` setting controls whether a still image is kept when the run ends. Zooming or selecting points in a live plot requires the rendering Card to run.
+
+## Matplotlib figures
+
 A Matplotlib Card can declare its environment in `default.nix` and save figures through an Artifact output. Set `kind` to change the figure. Each Card shows its figure live in its `image` view while it runs, and saves `plot.png`, `plot.svg` and `plot.pdf`; the saved files are what a later reader or a downstream Card uses. For an interactive chart, a Python Card can send a Plotly figure to the Python SDK's `plotly` view (`tsugumi.display.send(tsugumi.Plotly(fig))`, [Python SDK](https://github.com/gen740/tsugumi-kit/blob/main/docs/python-sdk.md)) and save its own HTML or JSON as an output. See the upstream [Matplotlib export API](https://matplotlib.org/stable/api/_as_gen/matplotlib.figure.Figure.savefig.html).
 
 `default.nix` takes NumPy and Matplotlib from the project’s locked `<nixpkgs>` source. The Python SDK gives Matplotlib the kit's IPAexGothic as the Japanese fallback font, so Japanese labels render offline, the same in the live view and the saved files.
@@ -41,6 +54,6 @@ copies with `tsugumi_view_copy` and receives pasted text as typed text.
 
 ## Results, history and reports
 
-Every successful output includes `plotted.csv` with the actual marks or histogram bins and `metadata.json` with the counts, library and kind. The invocation records its inputs. The `figure` Artifact directory is sealed and available from Run History. The live view is not saved: to look at an earlier result, open its saved figure. Change a parameter and run again to create a new result next to the earlier ones.
+The Matplotlib Card’s figure export includes `plotted.csv` with the actual marks or histogram bins and `metadata.json` with the counts, library and kind. With I/O recording enabled, the invocation also records its inputs. Open the sealed `figure` Artifact in Run History to inspect or export a previous result. Change a parameter and run again to create a new result next to the earlier ones.
 
 A downstream Python Card can collect saved figures and their plotted values in a self-contained HTML report.

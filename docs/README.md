@@ -28,7 +28,7 @@ pre-1.0 releases. Use matching versions of Tsugumi and tsugumi-kit.
 | --- | --- |
 | [Your first Card](CardGuide.md) | Build a C++ Card, change its parameters and inspect its outputs |
 | [Project files](Reference.md) | Project manifests, Card definitions, IDs, child projects and Nix exports |
-| [Visualization](Visualization.md) | Matplotlib figures, display messages and saved results |
+| [Visualization](Visualization.md) | Interactive HTML and WebAssembly views in Experiment Mode, Matplotlib figures and saved results |
 | [marimo notebooks](Marimo.md) | Committed cells, typed inputs and outputs, and saved results |
 | [R reports](Reports.md) | Render R Markdown and Quarto reports with parameters |
 

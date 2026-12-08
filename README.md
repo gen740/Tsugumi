@@ -25,7 +25,7 @@
 
 Tsugumi is a research workbench in which the specification a person draws, the thing an AI edits and the processing that actually runs are one and the same Workflow. You draw a computation as Cards and wires, implement it together with an AI, and run it in environments pinned with Nix. It runs on macOS, Linux and Windows (through WSL2).
 
-People ask the questions, give the results meaning and take responsibility; AI drives the trial and error forward. Tsugumi keeps that process in a form you can follow, so you can open the Card you are curious about, change a condition and run it again with the saved inputs ([Philosophy](docs/Philosophy.md), [the problem it addresses](docs/Problem.md)).
+People ask the questions, give the results meaning and take responsibility; AI drives the trial and error forward. Tsugumi keeps that process in a form you can follow, so you can open the Card you are curious about, change a condition and run the Workflow again ([Philosophy](docs/Philosophy.md), [the problem it addresses](docs/Problem.md)).
 
 > **Before v1.0.0, any release may break compatibility.** Project files, the Card ABI, the SDKs and settings can change from one release to the next, without migration. See [Project files](docs/Reference.md).
 
@@ -52,15 +52,17 @@ Use the [installation guide](docs/INSTALL.md) for the macOS app or the `tsugumi`
 ## First steps
 
 1. **Open a demo.** From "Browse Demos" on the home screen, choose "Open a Copy" on the demo you want. An editable copy is made for you; the bundled original is left unchanged.
-2. **Run it.** Once the first preparation is done, press ▶ on the start Card (or ⌘R); while it runs, the same button stops it (⌘.). Open a Card, change its code or its conditions, and rerun just that Card.
-3. **Let the thrush guide you.** Send `$demo` in the chat and the thrush points at the screen and guides you step by step. Without an API key, Data to report has a fixed script.
-4. **Connect the Agent (optional).** Register an Anthropic or OpenAI API key under "API" in the settings, or sign in with "Continue with ChatGPT", and the Agent can make Cards, and the thrush answers questions in any demo. The Agent is sent the conversation and what its tools read, such as sources and logs ([what is sent to the model](docs/design/security.md#what-is-sent-to-the-model)). Without the Agent, everything (making, editing and running Cards) can still be done on screen.
+2. **Run the Workflow.** Once preparation finishes, press ▶ on the trigger Card or press ⌘R. To stop the run, press the same button or ⌘.
+3. **Try a change.** Edit a Card’s code or parameters and start another run from the trigger. In Experiment Mode, matching steps can reuse recorded outputs. [Workflow and experiment modes](docs/Usage.md#workflow-and-experiment-modes)
+4. **Let the thrush guide you.** Send `$demo` in the chat and the thrush points at the screen and guides you step by step. Without an API key, Data to report has a fixed script.
+5. **Connect the Agent (optional).** Register an Anthropic or OpenAI API key under "API" in the settings, or sign in with "Continue with ChatGPT", and the Agent can make Cards, and the thrush answers questions in any demo. The Agent is sent the conversation and what its tools read, such as sources and logs ([what is sent to the model](docs/design/security.md#what-is-sent-to-the-model)). Without the Agent, everything (making, editing and running Cards) can still be done on screen.
 
 The app and the Web UI are in Japanese by default; choose English under "General" in the settings. The [demo guide](docs/Demos.md) says what to try in each bundled demo, and the [web gallery](https://gen740.github.io/Tsugumi/#demos) replays recorded runs without installing.
 
 ## Documentation
 
-- [User guides](docs/README.md): usage, demos, writing Cards, remote execution and the ideas behind Tsugumi
+- [User guides](docs/README.md) for using the workbench and writing Cards
+- [Interactive views in Experiment Mode](docs/Visualization.md#interactive-views-in-experiment-mode) for keeping a plot interactive when its data is reused
 - [Design index](docs/design/README.md): architecture, execution, storage and [security](docs/design/security.md)
 - Agents outside the app: [Claude Code plugin](docs/claude-code.md) and [Codex](docs/codex.md)
 - For contributors: [Repository map](AGENTS.md#map) · [Tests](tests/README.md) · [Releasing](RELEASING.md) · [Documentation site](docs/site/README.md)
