@@ -5,6 +5,8 @@ description: Build a Dawn wasm32 view for a Card that draws with WebGPU.
 
 # Build a Wasm view
 
+When Experiment Mode should reuse computation and reopen an interactive Wasm view, set `"recordIO": "on"` on the computation Card. Wire only the data the renderer consumes into a rendering Card with `"recordIO": "off"` in `_card.json`. Declare the Wasm view there and open and feed it on every trial.
+
 Put the C rendering source in `views/`. Build the Card with its usual language SDK and compile the view as freestanding wasm32. Declare the view type as `dawn`. The project's pinned kit includes a working Card and renderer in `templates/dawn-view/definitions/color`.
 
 In the Card's `default.nix`, declare the view alongside `run`. The builder compiles the Wasm module and declares the view.

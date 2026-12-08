@@ -196,6 +196,32 @@ def test_report_uses_the_requested_heading(tmp_path):
         env.cleanup()
 
 
+def test_report_preview_reopens_when_experiment_reuses_the_report(tmp_path):
+    env = demo_environment(tmp_path, "report", language="en")
+    try:
+        c = connect(env)
+        first = start_run(c, "start")
+        assert wait_run(c, first).state == RunState.succeeded
+
+        web = connect(env, client=Client.Web)
+        subscription = text(web.open().subscriptionId)
+        again = start_run(web, "start", reuse_recorded=True)
+        for name in ("table", "markdown"):
+            view = web.wait_notification(
+                lambda note: note.valueType == NotificationPayload.ViewOpened
+                and text(note.value.card.segments[-1]) == "preview"
+                and text(note.value.name) == name, timeout=90,
+            ).value
+            update = wait_for_display(web, again, lambda msg: text(msg.session) == text(view.session)).value.display
+            assert len(update.bytes) > 0
+            return_credit(web, subscription, update)
+        assert wait_run(web, again).state == RunState.succeeded
+        report = web.call("RunRecordRequest", runId=again, card=path("render")).record
+        assert text(report.summary.reusedRun) == first
+    finally:
+        env.cleanup()
+
+
 def chart_session(client):
     return text(client.wait_notification(
         lambda note: (note.valueType == NotificationPayload.ViewOpened

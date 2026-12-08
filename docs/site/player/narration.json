@@ -5,7 +5,8 @@
       "start": "The run begins at the start Card.",
       "generate": "Writes 500 rows of region, product, quantity and unit price as CSV, with random numbers from the seed. The same seed gives the same CSV.",
       "aggregate": "Totals sales and quantity per region.",
-      "render": "Writes the aggregate to report.md and summary.json and shows the report.",
+      "render": "Writes the aggregate to report.md and summary.json.",
+      "preview": "Opens the regional sales table and the Markdown report.",
       "archive": "The child Workflow inside duplicates the report's folder and files it away."
     },
     "finale": "The report was kept as an artifact. What each Card received and output is in the record too."

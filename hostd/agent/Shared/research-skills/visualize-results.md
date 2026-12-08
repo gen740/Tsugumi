@@ -5,6 +5,8 @@ description: Choose and draw a built-in Card view for the quantity a researcher 
 
 # Display Card outputs as figures or tables
 
+For a live view in Experiment Mode, compute reusable data upstream with `"recordIO": "on"`. Wire only the data the view consumes into a rendering Card and set `"recordIO": "off"` in its `_card.json`. When an invocation reuses saved outputs, its code never opens a view or sends display messages. A saved view picture is static.
+
 Use a table for exact values and missing observations. Give each subject or condition its own row, put the subject key first and include units in the column names. Distinguish missing values from zero.
 
 Use a line plot for change over time or distance. Sort each series by its horizontal coordinate and break the line across observation gaps.

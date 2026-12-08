@@ -48,8 +48,8 @@ input.
 
 ### Data to report (`report`)
 
-Makes a sales table from a seed, aggregates it by region into a Markdown report, and finally files it away in a child Workflow.
-The shortest Workflow, mostly Python Cards.
+Makes a sales table from a seed and aggregates it by region. `render` writes the report files,
+`preview` displays the table and Markdown, and `archive` files the report away in a child Workflow.
 
 **Try**
 - Change `seed` in `generate` or `heading` in `render` and run. With the same `seed` the aggregate is the same and only the heading changes.
@@ -79,8 +79,8 @@ thresholds (10, 14). **score** maps both lists in `params.nix` to six labelled
 implementations. Open the batch history to see the signal and threshold in
 each label.
 
-**collect** turns the six results into one `Collected` value. **summary** reads the
-vector and shows three detections out of six comparisons.
+**collect** turns the six results into one `Collected` value. **summary** counts the
+detections, and **preview** displays the result: three detections out of six comparisons.
 
 **Try**
 
@@ -126,9 +126,10 @@ It also draws the energy spectrum of the same photons, to check which element's 
 
 ### Interactive point cloud (`point-cloud`)
 
-`cloud` generates 400,000 points along a torus knot and sends them to the SDK's
-WebGPU points view. Drag to orbit and scroll to zoom. Change the point count
-in the Card's settings and run again to inspect how sampling density changes.
+`cloud` generates 400,000 points along a torus knot and saves their positions
+and colors. The downstream `viewer` opens the interactive WebGPU view, including
+when Experiment Mode reuses the saved points. Drag to orbit and scroll to zoom.
+Change the point count in the settings for `cloud` and run again to inspect how sampling density changes.
 
 ### GW150914 (`gw150914`)
 
