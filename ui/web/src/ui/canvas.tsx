@@ -593,12 +593,12 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
       })}
 
       <WireLayer wires={wires.map((w) => {
-        const countLabel = w.count !== undefined ? `×${w.count}` : w.executionList && session.runActive ? '×?' : undefined
+        const countLabel = w.count !== undefined ? `×${w.count}` : w.executionList && !w.fork && session.runActive ? '×?' : undefined
         const middle = countLabel ? midPoint(w.pts) : undefined
         const connection = w.connection === undefined ? undefined : session.connections(scope)[w.connection]
         const drawProgress = saveProgress !== undefined && connection && saveStep?.wires.has(connectionKey(connection)) ? saveProgress : undefined
         return { d: pathToScreen(w.d, cam), style: w.style, dotted: w.dotted, executionList: w.executionList, drawProgress,
-          countLabel, countAt: middle && screen(middle) }
+          countLabel, countAt: middle && screen(middle), fork: w.fork && screen(w.fork) }
       })}
         animate={prefs.animateLines && session.runActive} zoom={z} width={cv.size.width} height={cv.size.height} />
 

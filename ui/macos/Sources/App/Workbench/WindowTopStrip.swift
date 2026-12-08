@@ -162,6 +162,17 @@ struct WindowDragArea: NSViewRepresentable {
 }
 
 extension View {
+  /// AppKit can cover the title-bar overlay in full screen. Reserve a row
+  /// inside the detail's safe area so both capsules stay above its content.
+  func workbenchTopStrip(safeTop: CGFloat, isFullScreen: Bool, @ViewBuilder _ strip: () -> some View) -> some View {
+    safeAreaInset(edge: .top, spacing: 0) {
+      if isFullScreen { strip().frame(height: TopStrip.height(safeTop: 0)) }
+    }
+    .windowTopStrip(height: TopStrip.height(safeTop: safeTop)) {
+      if !isFullScreen { strip() }
+    }
+  }
+
   /// Lays `strip` over this view's top `height` points, from the window's top
   /// edge (under the title bar and toolbar). The rest of the view keeps its
   /// clicks.

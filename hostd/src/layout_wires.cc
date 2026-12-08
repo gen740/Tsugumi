@@ -65,7 +65,6 @@ auto straightened(const std::vector<Point>& ps) -> std::vector<Point> {
   return out;
 }
 struct Run {
-  Point a;
   std::vector<Point> pts;
   Rect box;
   bool curved;
@@ -88,7 +87,7 @@ class Router {
         std::vector<Point> sampled;
         for (size_t k = 0; k < out[i].size(); k += 4)
           sampled.push_back(out[i][k]);
-        remember(a, std::move(sampled), true);
+        remember(std::move(sampled), true);
       }
     }
     std::vector<size_t> order;
@@ -108,13 +107,46 @@ class Router {
         out[i] = curve(a, b);
         continue;
       }
-      remember(a, ps, false);
-      out[i] = std::move(ps);
+      remember(ps, false);
+      out[i] = smooth(ps);
     }
     return out;
   }
 
  private:
+  // A quadratic stays in the rectangle between the trimmed endpoints.
+  // Shorten both tangents just enough that the bend stays clear of each box.
+  auto smooth(const std::vector<Point>& corners) const -> std::vector<Point> {
+    std::vector<Point> out{corners.front()};
+    for (size_t i = 1; i + 1 < corners.size(); ++i) {
+      const auto a = corners[i - 1], c = corners[i], b = corners[i + 1];
+      const double dx = a.x - c.x + (b.x - c.x);
+      const double dy = a.y - c.y + (b.y - c.y);
+      // Leave the middle third of the searched lane straight.
+      double scale = 1.0 / 3;
+      for (const auto& r : obstacles_) {
+        const double x = c.x + dx * scale, y = c.y + dy * scale;
+        if (std::min(x, c.x) >= r.x + r.width || std::max(x, c.x) <= r.x ||
+            std::min(y, c.y) >= r.y + r.height || std::max(y, c.y) <= r.y)
+          continue;
+        const double tx = ((dx > 0 ? r.x : r.x + r.width) - c.x) / dx;
+        const double ty = ((dy > 0 ? r.y : r.y + r.height) - c.y) / dy;
+        scale = std::max({0.0, tx, ty});
+      }
+      const Point p{c.x + (a.x - c.x) * scale, c.y + (a.y - c.y) * scale};
+      const Point q{c.x + (b.x - c.x) * scale, c.y + (b.y - c.y) * scale};
+      if (!equal(out.back(), p)) out.push_back(p);
+      if (scale > 0) {
+        for (int j = 1; j <= 8; ++j) {
+          const double t = j / 8.0, u = 1 - t;
+          out.push_back({u * u * p.x + 2 * u * t * c.x + t * t * q.x,
+                         u * u * p.y + 2 * u * t * c.y + t * t * q.y});
+        }
+      }
+    }
+    out.push_back(corners.back());
+    return out;
+  }
   auto controls(Point a, Point b) const -> std::pair<Point, Point> {
     const double half = std::abs(b.y - a.y) / 2;
     const double d =
@@ -140,10 +172,17 @@ class Router {
              p.y < o.y + o.height - 2;
     };
     std::vector<Rect> near;
-    for (auto o : obstacles_)
+    for (auto o : obstacles_) {
+      // Keep a through wire visibly separate from an intermediate Card's
+      // border.
+      if (o.y > a.y && o.y + o.height < b.y) {
+        o.x -= kLane / 2;
+        o.width += kLane;
+      }
       if (x0 < o.x + o.width && x1 > o.x && y0 < o.y + o.height && y1 > o.y &&
           !inside(o, a) && !inside(o, b))
         near.push_back(o);
+    }
     Point p = a;
     for (int i = 1; i <= 32; ++i) {
       const auto q = bezier(a, c1, c2, b, static_cast<double>(i) / 32);
@@ -169,9 +208,9 @@ class Router {
     }
     return ab && ba;
   }
-  auto remember(Point a, std::vector<Point> ps, bool curved) -> void {
+  auto remember(std::vector<Point> ps, bool curved) -> void {
     auto box = bounds(ps);
-    routed_.push_back({a, std::move(ps), box, curved});
+    routed_.push_back({std::move(ps), box, curved});
   }
   static auto depth(Rect o, Point p, int dir) -> double {
     if (p.x <= o.x || p.x >= o.x + o.width || p.y <= o.y ||
@@ -281,8 +320,9 @@ class Router {
     xs.insert(xs.end(), {first.x, last.x, (first.x + last.x) / 2});
     ys.insert(ys.end(), {first.y, last.y, (first.y + last.y) / 2});
     std::vector<const Run*> others;
-    for (const auto& w : routed_)
-      if (!equal(w.a, a)) others.push_back(&w);
+    // Sibling wires may share the port, but a crossing farther along still
+    // obscures which input each branch reaches.
+    for (const auto& w : routed_) others.push_back(&w);
     std::vector<Point> lane_path;
     double lane_cost = kInfinity;
     // Use a clear single lane as an upper bound for the grid search.

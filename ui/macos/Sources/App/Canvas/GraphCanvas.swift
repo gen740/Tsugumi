@@ -432,9 +432,9 @@ struct GraphCanvas: View {
       CardViewLinkLayer(links: cardViewLinks, transform: toLayer, zoom: camera.zoom)
       WireLayer(wires: routed.map {
         let path = $0.path.applying(toLayer)
-        let count = $0.count.map { "×\($0)" } ?? ($0.executionList && session.runActive ? "×?" : nil)
+        let count = $0.count.map { "×\($0)" } ?? ($0.executionList && $0.fork == nil && session.runActive ? "×?" : nil)
         return WireDraw(path: path, style: $0.style, dotted: $0.dotted, executionList: $0.executionList,
-                        countLabel: count, countAt: count == nil ? nil : path.midPoint, thread: $0.thread)
+                        countLabel: count, countAt: count == nil ? nil : path.midPoint, thread: $0.thread, fork: $0.fork?.applying(toLayer))
       },
                 animate: prefs.animateLines && session.runActive, zoom: camera.zoom, presences: session.presences)
       ZStack(alignment: .topLeading) { panned(routed) }
@@ -595,7 +595,7 @@ struct GraphCanvas: View {
     let wires = routed.filter { $0.connection != nil }.count, trunks = routed.filter(\.trunk).count
     let lines = [
       String(format: "zoom %.3f · camera %.0f, %.0f · view %.0f×%.0f", c.zoom, c.x, c.y, size.width, size.height),
-      "cards \(cardKeys.count) · wires \(wires) (+\(routed.count - wires - trunks) boundary, \(trunks) junctions) · notes \(noteIds.count)",
+      "cards \(cardKeys.count) · wires \(wires) (+\(routed.count - wires - trunks) boundary, \(trunks) trunk segments) · notes \(noteIds.count)",
       String(format: "routing %.1f ms%@ · pass %d", routes.lastSeconds * 1000, routes.busy ? " (routing…)" : "", layoutPass.count),
       "scope /\(tab.scope.joined(separator: "/")) · selection \(tab.selection.count) · wire \(tab.selectedConnection.map(String.init) ?? "-")",
     ]
@@ -696,7 +696,8 @@ struct GraphCanvas: View {
     var executionList = false
     var count: UInt32?
     var thread: AgentPresence.Wire? = nil  // a connection, as the Agent's thread knows it
-    var trunk = false      // from an output to its junction (drawn once for all its connections)
+    var trunk = false      // a shared segment, drawn once per output
+    var fork: CGPoint? = nil
   }
 
   /// The junctions on this canvas (world units), following a Card being dragged.
@@ -740,15 +741,17 @@ struct GraphCanvas: View {
     var out: [RoutedWire] = []
     // An output with a junction: its wires branch there, and one trunk joins it to the output.
     var junctions: [String: CGPoint] = [:]
-    for j in junctionPoints() { junctions[j.id] = j.at }
-    var trunks: [(CardKey, String, CGPoint)] = []
+    let placed = junctionPoints()
+    for j in placed { junctions[j.id] = j.at }
+    var branches: [String: [Int]] = [:]
     for (i, c) in session.connections(in: tab.scope).enumerated() {
       guard let fc = c["from"]?["card"]?.string, let tc = c["to"]?["card"]?.string else { continue }
       let fp = c["from"]?["port"]?.string ?? "", tp = c["to"]?["port"]?.string ?? ""
       let fk = key(tab.scope + [fc]), tk = key(tab.scope + [tc])
       let batch = session.executionWire(fk, fp)
-      let junction = junctions[ProjectSession.JunctionPlace(card: fk, port: fp, at: .zero).id]
-      if let junction, !trunks.contains(where: { $0.0 == fk && $0.1 == fp }) { trunks.append((fk, fp, junction)) }
+      let id = ProjectSession.JunctionPlace(card: fk, port: fp, at: .zero).id
+      let junction = junctions[id]
+      if junction != nil { branches[id, default: []].append(ends.count) }
       ends.append((junction ?? portWorld(fk, fp, output: true), portWorld(tk, tp, output: false)))
       out.append(RoutedWire(connection: i, path: Path(),
                             style: i == tab.selectedConnection ? .selected : style(from: fk, port: fp, to: tk),
@@ -773,11 +776,21 @@ struct GraphCanvas: View {
                               dotted: session.isDraftWire(from: inner.0, to: nil), executionList: batch.executionList, count: batch.count))
       }
     }
-    for (fk, fp, at) in trunks {
-      let batch = session.executionWire(fk, fp)
-      ends.append((portWorld(fk, fp, output: true), at))
-      out.append(RoutedWire(connection: nil, path: Path(), style: style(from: fk, port: fp, to: nil),
-                            dotted: session.isDraftWire(from: fk, to: nil), executionList: batch.executionList, trunk: true))
+    for j in placed {
+      guard let members = branches[j.id] else { continue }
+      let trunk = branchTrunk(root: j.at, targets: members.map { ends[$0].b }, obstacles: obstacles)
+      for (i, at) in zip(members, trunk.starts) { ends[i].a = at }
+      let batch = session.executionWire(j.card, j.port)
+      let wire = RoutedWire(connection: nil, path: Path(), style: style(from: j.card, port: j.port, to: nil),
+                            dotted: session.isDraftWire(from: j.card, to: nil), executionList: batch.executionList, trunk: true)
+      ends.append((portWorld(j.card, j.port, output: true), j.at))
+      out.append(wire)
+      for segment in trunk.segments {
+        var shared = wire
+        shared.fork = segment.b
+        ends.append(segment)
+        out.append(shared)
+      }
     }
     let cache = placingPanels ? placementRoutes : routes
     for (i, path) in cache.paths(obstacles: obstacles, ends: ends, onRouted: { redrawn += 1 }).enumerated() { out[i].path = path }

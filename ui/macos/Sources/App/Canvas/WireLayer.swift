@@ -13,6 +13,7 @@ struct WireDraw {
   /// The connection, when the Agent may be threading it (drawn by the
   /// presence layer meanwhile).
   var thread: AgentPresence.Wire? = nil
+  var fork: CGPoint? = nil
 }
 
 /// Wires (screen paths). Carried ones are colored; active ones are animated.
@@ -65,6 +66,11 @@ struct WireLayer: View {
                                                                              dash: wire.dotted ? dots : anyActive ? Self.dash : [], dashPhase: phase))
           case .selected:
             ctx.stroke(wire.path, with: .color(.accentColor), style: StrokeStyle(lineWidth: width(w + 1.4), lineCap: .round, lineJoin: .round, dash: wire.dotted ? Self.dotSelected : []))
+          }
+          if let fork = wire.fork {
+            let radius = max(2, w * 1.6)
+            let dot = CGRect(x: fork.x - radius, y: fork.y - radius, width: 2 * radius, height: 2 * radius)
+            ctx.fill(Path(ellipseIn: dot), with: .color(wire.style == .normal ? .secondary : .orange))
           }
           if let count = wire.countLabel, let at = wire.countAt {
             let label = ctx.resolve(Text(verbatim: count).font(.system(size: 11, weight: .medium, design: .monospaced)))

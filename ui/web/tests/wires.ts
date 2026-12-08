@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { WireRouter } from '../src/model/canvasKit'
+import { WireRouter, branchTrunk } from '../src/model/canvasKit'
 
 const upper = { x: 0, y: 0, width: 80, height: 50 }
 const lower = { x: -70, y: 70, width: 220, height: 90 }
@@ -41,5 +41,32 @@ for (const [index, point] of blocked.slice(1).entries()) {
     if (p.x !== q.x || Math.max(p.y, q.y) <= bottom.y || Math.min(p.y, q.y) >= bottom.y + bottom.height) continue
     assert.ok(p.x >= bottom.x + bottom.width + 20 - 1e-6, `a loop keeps clear of the Card beside it (x ${p.x})`)
   }
+}
+// A wire that grazes an intermediate Card gets a clear straight lane and
+// curved transitions. Hit testing samples those same transitions.
+{
+  const card = { x: 0, y: 120, width: 120, height: 80 }
+  const path = new WireRouter([card]).route({ x: 120, y: 0 }, { x: 120, y: 320 })
+  assert.match(path.d, /Q/)
+  assert.ok(path.pts.some((q, i, pts) => i > 0 && q.x !== pts[i - 1].x && q.y !== pts[i - 1].y))
+  assert.ok(path.pts.some((q, i, pts) => i > 0 && pts[i - 1].y <= 160 && q.y >= 160 &&
+    Math.min(pts[i - 1].x, q.x) >= 140))
+}
+{
+  const root = { x: 50, y: 50 }
+  const targets = [80, 160, 270, 400, 400, 500].map((y, i) => ({ x: i * 70, y }))
+  const obstruction = { x: 20, y: 360, width: 80, height: 120 }
+  const { starts, segments } = branchTrunk(root, targets, [obstruction])
+  assert.deepEqual(starts, branchTrunk(root, targets.slice().reverse(), [obstruction]).starts.reverse())
+  assert.equal(segments.length, 4)
+  for (const [i, s] of segments.entries()) {
+    assert.deepEqual(s.a, i === 0 ? root : segments[i - 1].b)
+    assert.ok(s.b.y > s.a.y && s.b.y <= obstruction.y - 20)
+    assert.ok(starts.some(p => p.y === s.b.y))
+  }
+  assert.deepEqual(branchTrunk(root, targets, [{ ...obstruction, y: 50 }]).segments, [])
+  const row = [-200, -110, 180, 390].map(x => ({ x, y: 100 }))
+  assert.deepEqual(branchTrunk(root, row, []).segments.map(s => s.b.x), [-110, 180])
+  assert.deepEqual(branchTrunk(root, row, [{ x: 89, y: 40, width: 30, height: 20 }]).segments.map(s => s.b.x), [-110])
 }
 console.log('short wires: passed')

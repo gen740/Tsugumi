@@ -121,6 +121,10 @@ auto place_groups(const Scene& scene) -> Proposal {
       frame.width = std::max(frame.width, p.x + n.width + margin);
       frame.height = std::max(frame.height, p.y + n.height + margin);
     }
+    // The enclosing graph sees the ports across the frame, irrespective of
+    // the order in which its member Cards were declared.
+    std::ranges::stable_sort(frame.inputs, {}, &Port::x);
+    std::ranges::stable_sort(frame.outputs, {}, &Port::x);
     contents.emplace(frame.id, std::move(local));
     outer.cards.push_back(std::move(frame));
   }

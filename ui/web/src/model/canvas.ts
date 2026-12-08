@@ -3,7 +3,7 @@
 // controls, the menus and the shortcuts.
 import { arr, dbl, get, isObj, J, str } from '../../shared/json'
 import { D } from '../wire/rpc'
-import { Camera, CardGeometry, CardNodeData, fitCamera, isDraftWire, NEW_PORT, Pt, Rect, union, WireRouter } from './canvasKit'
+import { branchTrunk, Camera, CardGeometry, CardNodeData, fitCamera, isDraftWire, NEW_PORT, Pt, Rect, union, WireRouter } from './canvasKit'
 import { noteRect } from './noteGeometry'
 import { Observable } from './observable'
 import { ShortcutAction } from './prefs'
@@ -25,6 +25,7 @@ export interface RoutedWire {
   /** Index in the scope's connections (undefined: boundary wire). */
   connection?: number
   d: string
+  fork?: Pt
   pts: Pt[]
   style: WireStyle
   /** An end of it is a Draft: drawn dotted, whatever its style. */
@@ -226,15 +227,20 @@ export class Scene {
     // Routed together: a wire's path must not depend on the order of the connections.
     const ends: { a: Pt; b: Pt; wire: Omit<RoutedWire, 'd' | 'pts'> }[] = []
     // An output with a junction: its wires branch there, and one trunk joins it to the output.
-    const junctions = new Map(this.junctions.map((j) => [`${j.card}\0${j.port}`, j.at]))
-    const trunks = new Map<string, [CardKey, string, Pt]>()
+    const placed = this.junctions
+    const junctions = new Map(placed.map((j) => [`${j.card}\0${j.port}`, j.at]))
+    const branches = new Map<string, number[]>()
     s.connections(this.scope).forEach((c, i) => {
       const fc = str(get(c, 'from', 'card')), tc = str(get(c, 'to', 'card'))
       if (!fc || !tc) return
       const fp = str(get(c, 'from', 'port')) ?? NEW_PORT, tp = str(get(c, 'to', 'port')) ?? NEW_PORT
       const fk = key([...this.scope, fc]), tk = key([...this.scope, tc])
-      const junction = junctions.get(`${fk}\0${fp}`)
-      if (junction) trunks.set(`${fk}\0${fp}`, [fk, fp, junction])
+      const id = `${fk}\0${fp}`, junction = junctions.get(id)
+      if (junction) {
+        const members = branches.get(id)
+        if (members) members.push(ends.length)
+        else branches.set(id, [ends.length])
+      }
       ends.push({ a: junction ?? this.portWorld(fk, fp, true), b: this.portWorld(tk, tp, false), wire: {
         connection: i, style: i === this.selectedConnection ? 'selected' : this.style(fk, fp, tk),
         dotted: isDraftWire(kind, fk, tk), ...s.executionWire(fk, fp),
@@ -255,10 +261,14 @@ export class Scene {
         } })
       }
     }
-    for (const [fk, fp, at] of trunks.values()) {
-      ends.push({ a: this.portWorld(fk, fp, true), b: at, wire: {
-        style: this.style(fk, fp, undefined), dotted: isDraftWire(kind, fk), executionList: s.executionWire(fk, fp).executionList,
-      } })
+    for (const { card, port, at } of placed) {
+      const members = branches.get(`${card}\0${port}`)
+      if (!members) continue
+      const trunk = branchTrunk(at, members.map(i => ends[i].b), obstacles)
+      members.forEach((i, n) => { ends[i].a = trunk.starts[n] })
+      const wire = { style: this.style(card, port, undefined), dotted: isDraftWire(kind, card), executionList: s.executionWire(card, port).executionList }
+      ends.push({ a: this.portWorld(card, port, true), b: at, wire })
+      for (const segment of trunk.segments) ends.push({ ...segment, wire: { ...wire, fork: segment.b } })
     }
     const routes = new WireRouter(obstacles).routeAll(ends)
     const out: RoutedWire[] = ends.map((e, i) => ({ ...e.wire, d: routes[i].d, pts: routes[i].pts }))

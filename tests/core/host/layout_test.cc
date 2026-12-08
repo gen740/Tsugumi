@@ -97,6 +97,91 @@ TEST(Layout, ArrangeReservesMeasuredNotesBesideTheirCards) {
   }
 }
 
+TEST(Layout, AShortBranchCanContinueBesideATallGroup) {
+  Scene scene;
+  for (const auto id :
+       {"start", "first", "middle", "last", "side", "end", "join"})
+    scene.cards.push_back(
+        {id, 0, 0, 120, 60, {{"in", 60, 0}}, {{"out", 60, 60}}});
+  scene.groups = {{"first", "middle", "last"}};
+  scene.wires = {
+      {"start", "out", "first", "in"}, {"first", "out", "middle", "in"},
+      {"middle", "out", "last", "in"}, {"start", "out", "side", "in"},
+      {"side", "out", "end", "in"},    {"last", "out", "join", "in"}};
+  for (const bool snap : {false, true}) {
+    scene.snap = snap;
+    std::map<std::string, Place> at;
+    for (const auto& card : arrange(scene).cards) at[card.id] = card;
+    EXPECT_GT(at.at("end").y, at.at("side").y + 60);
+    EXPECT_LT(at.at("end").y, at.at("last").y);
+    EXPECT_TRUE(at.at("end").x + 120 < at.at("last").x - 18 ||
+                at.at("end").x > at.at("last").x + 120 + 18);
+    EXPECT_GT(at.at("join").y, at.at("last").y + 60 + 18);
+  }
+}
+
+TEST(Layout, ExternalBranchesFollowThePhysicalOrderOfGroupPorts) {
+  Scene scene;
+  for (const auto id : {"upRight", "upLeft", "root", "right", "left"})
+    scene.cards.push_back(
+        {id, 0, 0, 120, 60, {{"in", 60, 0}}, {{"out", 60, 60}}});
+  scene.cards[2].outputs = {{"left", 30, 60}, {"right", 90, 60}};
+  for (size_t i : {3, 4})
+    scene.cards[i].inputs = {{"in", 40, 0}, {"external", 80, 0}};
+  scene.groups = {{"root", "right", "left"}};
+  scene.wires = {{"root", "left", "left", "in"},
+                 {"root", "right", "right", "in"},
+                 {"upRight", "out", "right", "external"},
+                 {"upLeft", "out", "left", "external"}};
+  std::map<std::string, Place> at;
+  for (const auto& card : arrange(scene).cards) at[card.id] = card;
+  EXPECT_LT(at.at("left").x, at.at("right").x);
+  EXPECT_LT(at.at("upLeft").x, at.at("upRight").x);
+}
+
+TEST(Layout, ALongBranchStaysNearItsDestination) {
+  Scene scene;
+  scene.snap = true;
+  for (const auto id : {"start", "table", "map", "model", "view", "out"})
+    scene.cards.push_back({id, 0, 0, 200, 70, {}, {{"out", 100, 70}}});
+  auto connect = [&](size_t from, size_t to) {
+    const auto& source = scene.cards[from].id;
+    scene.cards[to].inputs.push_back({source, 0, 0});
+    scene.wires.push_back({source, "out", scene.cards[to].id, source});
+  };
+  connect(0, 1);
+  connect(1, 2);
+  connect(2, 3);
+  connect(0, 4);
+  connect(3, 5);
+  connect(1, 3);
+  connect(2, 4);
+  connect(1, 5);
+  for (auto& card : scene.cards)
+    for (size_t i = 0; i < card.inputs.size(); ++i)
+      card.inputs[i].x = card.width * (i + 1) / (card.inputs.size() + 1);
+  std::map<std::string, double> x;
+  for (const auto& p : arrange(scene).cards) x[p.id] = p.x;
+  EXPECT_NEAR(x.at("start") + 100,
+              x.at("view") + scene.cards[4].inputs.front().x, scene.grid);
+}
+
+TEST(Layout, AThroughWireCurvesIntoAClearLaneBesideACard) {
+  const Rect card{0, 120, 120, 80};
+  const auto path = route_wires({card}, {{{120, 0}, {120, 320}}}).front();
+  bool bends = false;
+  bool clearLane = false;
+  for (size_t i = 1; i < path.size(); ++i) {
+    const auto p = path[i - 1], q = path[i];
+    if (p.x != q.x && p.y != q.y) bends = true;
+    if (p.y <= 160 && q.y >= 160) {
+      clearLane = p.x >= 140 && q.x >= 140;
+    }
+  }
+  EXPECT_TRUE(bends);
+  EXPECT_TRUE(clearLane);
+}
+
 TEST(Layout, BypassUsesTheClearOutsideLaneAtAThreeInputJoin) {
   const std::vector<Rect> boxes{{120, 37, 106, 36},  {120, 124, 106, 36},
                                 {50, 220, 106, 36},  {203, 220, 106, 36},
