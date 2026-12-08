@@ -5,6 +5,8 @@ description: Build a self-contained HTML view for custom tables, DOM elements or
 
 # Build an HTML view
 
+When Experiment Mode should reuse computation and reopen an interactive HTML view, set `"recordIO": "on"` on the computation Card. Wire only the data needed for display into a rendering Card with `"recordIO": "off"` in `_card.json`. Open the view and send its data there so both calls run on every trial.
+
 Place `preview.html` in the Card directory and declare the view at the top level of the existing `default.nix`. If the Card already has views, append the entry to that list.
 
 ```nix
