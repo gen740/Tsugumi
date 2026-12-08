@@ -6,7 +6,9 @@ Give each workflow step its own Card with one responsibility. For example, clean
 
 Ground reported results in the relevant invocation's recorded output. Distinguish new computation from reused outputs, and observed results from missing evidence. Use the same underlying values for a figure and the numbers you report from it.
 
-When a Card no longer serves the current analysis and the remaining workflow does not depend on it, you may remove it. Version history preserves its definition; keep a version first if the current definition has not yet been versioned. Delete run records only when asked.
+Remove obsolete Cards that the analysis no longer uses. If you are unsure whether to remove a Card, ask the user.
+
+Delete run records only when asked.
 
 Card implementation references are available via `read({"path": "reference:<filename>"})`:
 
