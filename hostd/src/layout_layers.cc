@@ -8,6 +8,8 @@
 #include <climits>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <map>
 #include <utility>
 
 #include "host/layout_placement.hh"
@@ -446,20 +448,48 @@ class Layered {
     }
   }
 
-  // Positions along the flow: each layer just past the one before it.
+  // Keep rows aligned at their shortest Card's height. Taller Cards only
+  // delay their successors and the columns they actually occupy.
   auto assign_along() -> void {
-    double at = 0;
+    std::map<int, std::vector<int>> parents;
+    for (const auto& chain : chains_) {
+      const auto& edge = edges_[chain.edge];
+      if (edge.feedback) {
+        parents[edge.from].push_back(edge.to);
+      } else {
+        for (size_t k = 1; k < chain.path.size(); ++k)
+          parents[chain.path[k]].push_back(chain.path[k - 1]);
+      }
+    }
+    std::vector<int> protruding;
+    double row = 0;
     for (const auto& layer : layers_) {
-      double size = 0;
-      bool any = false;
+      double shortest = std::numeric_limits<double>::infinity();
       for (const int id : layer) {
         auto& node = n_[id];
-        node.layer_at = at;
-        if (node.card < 0) continue;
-        size = std::max(size, node.along);
-        any = true;
+        double top = row;
+        for (const int p : parents[id]) {
+          const auto& parent = n_[p];
+          const double gap = parent.card >= 0 ? kLayerGap : 0;
+          top = std::max(top, parent.layer_at + parent.along + gap);
+        }
+        for (const int obstacle : protruding) {
+          const auto& other = n_[obstacle];
+          if (node.at + node.across + kLaneGap > other.at &&
+              other.at + other.across + kLaneGap > node.at)
+            top = std::max(top, other.layer_at + other.along + kLayerGap);
+        }
+        node.layer_at = ceil_to(top, grid_);
+        if (node.card >= 0) shortest = std::min(shortest, node.along);
       }
-      if (any) at = ceil_to(at + size + kLayerGap, grid_);
+      if (std::isfinite(shortest))
+        row = ceil_to(row + shortest + kLayerGap, grid_);
+      auto extends = [&](int id) {
+        return n_[id].layer_at + n_[id].along + kLayerGap > row;
+      };
+      std::erase_if(protruding, [&](int id) { return !extends(id); });
+      for (const int id : layer)
+        if (n_[id].card >= 0 && extends(id)) protruding.push_back(id);
     }
   }
 

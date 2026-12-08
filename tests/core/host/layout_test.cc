@@ -97,6 +97,48 @@ TEST(Layout, ArrangeReservesMeasuredNotesBesideTheirCards) {
   }
 }
 
+TEST(Layout, AShortBranchCanContinueBesideATallGroup) {
+  Scene scene;
+  for (const auto id :
+       {"start", "first", "middle", "last", "side", "end", "join"})
+    scene.cards.push_back(
+        {id, 0, 0, 120, 60, {{"in", 60, 0}}, {{"out", 60, 60}}});
+  scene.groups = {{"first", "middle", "last"}};
+  scene.wires = {
+      {"start", "out", "first", "in"}, {"first", "out", "middle", "in"},
+      {"middle", "out", "last", "in"}, {"start", "out", "side", "in"},
+      {"side", "out", "end", "in"},    {"last", "out", "join", "in"}};
+  for (const bool snap : {false, true}) {
+    scene.snap = snap;
+    std::map<std::string, Place> at;
+    for (const auto& card : arrange(scene).cards) at[card.id] = card;
+    EXPECT_GT(at.at("end").y, at.at("side").y + 60);
+    EXPECT_LT(at.at("end").y, at.at("last").y);
+    EXPECT_TRUE(at.at("end").x + 120 < at.at("last").x - 18 ||
+                at.at("end").x > at.at("last").x + 120 + 18);
+    EXPECT_GT(at.at("join").y, at.at("last").y + 60 + 18);
+  }
+}
+
+TEST(Layout, ExternalBranchesFollowThePhysicalOrderOfGroupPorts) {
+  Scene scene;
+  for (const auto id : {"upRight", "upLeft", "root", "right", "left"})
+    scene.cards.push_back(
+        {id, 0, 0, 120, 60, {{"in", 60, 0}}, {{"out", 60, 60}}});
+  scene.cards[2].outputs = {{"left", 30, 60}, {"right", 90, 60}};
+  for (size_t i : {3, 4})
+    scene.cards[i].inputs = {{"in", 40, 0}, {"external", 80, 0}};
+  scene.groups = {{"root", "right", "left"}};
+  scene.wires = {{"root", "left", "left", "in"},
+                 {"root", "right", "right", "in"},
+                 {"upRight", "out", "right", "external"},
+                 {"upLeft", "out", "left", "external"}};
+  std::map<std::string, Place> at;
+  for (const auto& card : arrange(scene).cards) at[card.id] = card;
+  EXPECT_LT(at.at("left").x, at.at("right").x);
+  EXPECT_LT(at.at("upLeft").x, at.at("upRight").x);
+}
+
 TEST(Layout, BypassUsesTheClearOutsideLaneAtAThreeInputJoin) {
   const std::vector<Rect> boxes{{120, 37, 106, 36},  {120, 124, 106, 36},
                                 {50, 220, 106, 36},  {203, 220, 106, 36},
