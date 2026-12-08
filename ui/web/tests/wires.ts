@@ -42,4 +42,14 @@ for (const [index, point] of blocked.slice(1).entries()) {
     assert.ok(p.x >= bottom.x + bottom.width + 20 - 1e-6, `a loop keeps clear of the Card beside it (x ${p.x})`)
   }
 }
+// A wire that grazes an intermediate Card gets a clear straight lane and
+// curved transitions. Hit testing samples those same transitions.
+{
+  const card = { x: 0, y: 120, width: 120, height: 80 }
+  const path = new WireRouter([card]).route({ x: 120, y: 0 }, { x: 120, y: 320 })
+  assert.match(path.d, /Q/)
+  assert.ok(path.pts.some((q, i, pts) => i > 0 && q.x !== pts[i - 1].x && q.y !== pts[i - 1].y))
+  assert.ok(path.pts.some((q, i, pts) => i > 0 && pts[i - 1].y <= 160 && q.y >= 160 &&
+    Math.min(pts[i - 1].x, q.x) >= 140))
+}
 console.log('short wires: passed')

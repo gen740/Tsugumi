@@ -27,7 +27,6 @@ private enum WireCost {
 /// in ui/web/src/model/canvasKit.ts: tests/fixtures/wire-routes.json holds both to it.
 struct WireRouter {
   private struct Routed {
-    var a: CGPoint
     var pts: [CGPoint]
     var box: CGRect
     var curved: Bool
@@ -59,7 +58,10 @@ struct WireRouter {
     // A port sits on its Card's edge: only the inside counts. A routing port is
     // inside its box, and the wire has to get out of there anyway.
     func inside(_ o: CGRect, _ p: CGPoint) -> Bool { p.x > o.minX + 2 && p.x < o.maxX - 2 && p.y > o.minY + 2 && p.y < o.maxY - 2 }
-    let near = obstacles.filter { x0 < $0.maxX && x1 > $0.minX && y0 < $0.maxY && y1 > $0.minY && !inside($0, a) && !inside($0, b) }
+    let near = obstacles.compactMap { box -> CGRect? in
+      let r = box.minY > a.y && box.maxY < b.y ? box.insetBy(dx: -WireCost.lane / 2, dy: 0) : box
+      return x0 < r.maxX && x1 > r.minX && y0 < r.maxY && y1 > r.minY && !inside(r, a) && !inside(r, b) ? r : nil
+    }
     if near.isEmpty { return false }
     var p = a
     for i in 1...32 {
@@ -93,7 +95,7 @@ struct WireRouter {
   /// The wires of a frame, in the order given.
   mutating func routeAll(_ wires: [(a: CGPoint, b: CGPoint)]) -> [Path] {
     let corners = plan(wires)
-    return wires.indices.map { i in corners[i].map { orthogonal($0, radius: WireCost.clearance) } ?? curve(wires[i].a, wires[i].b) }
+    return wires.indices.map { i in corners[i].map { smoothed($0) } ?? curve(wires[i].a, wires[i].b) }
   }
 
   /// The corners of each wire's path (nil: it is a curve). Curves depend on the
@@ -106,7 +108,7 @@ struct WireRouter {
       if isForward(w.a, w.b) || underCards(w.a, w.b) {
         // Enough of a curve to tell whether something crosses it.
         let (c1, c2) = controls(w.a, w.b)
-        remember(w.a, stride(from: 0, through: 32, by: 4).map { Self.bezier(w.a, c1, c2, w.b, CGFloat($0) / 32) }, curved: true)
+        remember(stride(from: 0, through: 32, by: 4).map { Self.bezier(w.a, c1, c2, w.b, CGFloat($0) / 32) }, curved: true)
       } else {
         searched.append(i)
       }
@@ -119,16 +121,16 @@ struct WireRouter {
     for i in searched {
       // Shut in by Cards touching all around, nothing is free to take: it stays a curve.
       guard let pts = search(wires[i].a, wires[i].b) else { continue }
-      remember(wires[i].a, pts, curved: false)
+      remember(pts, curved: false)
       out[i] = pts
     }
     return out
   }
 
-  private mutating func remember(_ a: CGPoint, _ pts: [CGPoint], curved: Bool) {
+  private mutating func remember(_ pts: [CGPoint], curved: Bool) {
     let xs = pts.map(\.x), ys = pts.map(\.y)
     let x = xs.min() ?? 0, y = ys.min() ?? 0
-    routed.append(Routed(a: a, pts: pts, box: CGRect(x: x, y: y, width: (xs.max() ?? 0) - x, height: (ys.max() ?? 0) - y), curved: curved))
+    routed.append(Routed(pts: pts, box: CGRect(x: x, y: y, width: (xs.max() ?? 0) - x, height: (ys.max() ?? 0) - y), curved: curved))
   }
 
   /// How far along the flow a port's wire has to run to get out of a Card's box (0: not in it).
@@ -197,7 +199,8 @@ struct WireRouter {
 
     var xLines = lines.xs + [first.x, last.x, (first.x + last.x) / 2]
     var yLines = lines.ys + [first.y, last.y, (first.y + last.y) / 2]
-    let others = routed.filter { $0.a.x != a.x || $0.a.y != a.y }
+    // Other branches of this output can still cross after the split.
+    let others = routed
     var lanePath: [CGPoint]?
     var laneCost = CGFloat.infinity
     // Before building the search grid, try a single vertical lane through or
@@ -394,17 +397,30 @@ struct WireRouter {
     return path
   }
 
-  /// A polyline with rounded corners.
-  func orthogonal(_ pts: [CGPoint], radius: CGFloat) -> Path {
-    Path { p in
-      guard let first = pts.first else { return }
-      p.move(to: first)
-      for i in 1..<pts.count {
-        if i == pts.count - 1 { p.addLine(to: pts[i]); continue }
-        let a = pts[i - 1], c = pts[i], n = pts[i + 1]
-        let r = min(radius, hypot(c.x - a.x, c.y - a.y) / 2, hypot(n.x - c.x, n.y - c.y) / 2)
-        p.addArc(tangent1End: c, tangent2End: n, radius: max(0.1, r))
+  /// A bend uses the free parts of both legs. Its quadratic stays inside the
+  /// rectangle swept by the two tangents, so the straight passage stays clear.
+  private func smoothed(_ pts: [CGPoint]) -> Path {
+    Path { path in
+      guard let first = pts.first, let last = pts.last else { return }
+      path.move(to: first)
+      for i in pts.indices.dropFirst().dropLast() {
+        let a = pts[i - 1], c = pts[i], b = pts[i + 1]
+        let dx = (a.x - c.x) + (b.x - c.x), dy = (a.y - c.y) + (b.y - c.y)
+        var scale: CGFloat = 1 / 3
+        for r in obstacles {
+          let x = c.x + scale * dx, y = c.y + scale * dy
+          guard min(x, c.x) < r.maxX, max(x, c.x) > r.minX,
+                min(y, c.y) < r.maxY, max(y, c.y) > r.minY else { continue }
+          let tx = ((dx > 0 ? r.minX : r.maxX) - c.x) / dx
+          let ty = ((dy > 0 ? r.minY : r.maxY) - c.y) / dy
+          scale = max(0, tx, ty)
+        }
+        path.addLine(to: CGPoint(x: c.x + (a.x - c.x) * scale, y: c.y + (a.y - c.y) * scale))
+        if scale > 0 {
+          path.addQuadCurve(to: CGPoint(x: c.x + (b.x - c.x) * scale, y: c.y + (b.y - c.y) * scale), control: c)
+        }
       }
+      path.addLine(to: last)
     }
   }
 }

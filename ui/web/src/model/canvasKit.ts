@@ -577,7 +577,12 @@ export class WireRouter {
     // A port sits on its Card's edge: only the inside counts. A routing port is
     // inside its box, and the wire has to get out of there anyway.
     const inside = (o: Rect, p: Pt) => p.x > o.x + 2 && p.x < o.x + o.width - 2 && p.y > o.y + 2 && p.y < o.y + o.height - 2
-    const near = this.obstacles.filter((o) => x0 < o.x + o.width && x1 > o.x && y0 < o.y + o.height && y1 > o.y && !inside(o, a) && !inside(o, b))
+    const near: Rect[] = []
+    for (const box of this.obstacles) {
+      const o = box.y > a.y && box.y + box.height < b.y
+        ? { ...box, x: box.x - WIRE.lane / 2, width: box.width + WIRE.lane } : box
+      if (x0 < o.x + o.width && x1 > o.x && y0 < o.y + o.height && y1 > o.y && !inside(o, a) && !inside(o, b)) near.push(o)
+    }
     if (!near.length) return false
     let p = a
     for (let i = 1; i <= 32; i++) {
@@ -613,9 +618,9 @@ export class WireRouter {
    *  nothing and long wires settle around short ones. */
   routeAll(wires: WireEnds[]): WireRoute[] {
     const out = wires.map((w): WireRoute | undefined => (this.isForward(w.a, w.b) || this.underCards(w.a, w.b) ? this.curve(w.a, w.b) : undefined))
-    wires.forEach((w, i) => {
+    out.forEach((route) => {
       // Enough of a curve to tell whether something crosses it.
-      if (out[i]) this.remember(w.a, out[i]!.pts.filter((_, k) => k % 4 === 0), true)
+      if (route) this.remember(route.pts.filter((_, k) => k % 4 === 0), true)
     })
     const span = (w: WireEnds) => Math.abs(w.b.x - w.a.x) + Math.abs(w.b.y - w.a.y)
     const order = wires.map((_, i) => i).filter((i) => !out[i]).sort((i, j) => {
@@ -630,16 +635,16 @@ export class WireRouter {
         out[i] = this.curve(a, b)
         continue
       }
-      this.remember(a, pts, false)
-      out[i] = { d: orthogonal(pts, WIRE.clearance), pts, curved: false }
+      this.remember(pts, false)
+      out[i] = smoothed(pts, this.obstacles)
     }
     return out as WireRoute[]
   }
 
-  private remember(a: Pt, pts: Pt[], curved: boolean) {
+  private remember(pts: Pt[], curved: boolean) {
     const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y)
     const x = Math.min(...xs), y = Math.min(...ys)
-    this.routed.push({ a, pts, box: { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }, curved })
+    this.routed.push({ pts, box: { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y }, curved })
   }
 
   /** How far along the flow a port's wire has to run to get out of a Card's box (0: not in it). */
@@ -709,7 +714,8 @@ export class WireRouter {
     const cards = this.linesOfCards()
     const xLines = [...cards.xs, first.x, last.x, (first.x + last.x) / 2]
     const yLines = [...cards.ys, first.y, last.y, (first.y + last.y) / 2]
-    const others = this.routed.filter((w) => w.a.x !== a.x || w.a.y !== a.y)
+    // Other branches of this output can still cross after the split.
+    const others = this.routed
     let lanePath: Pt[] | null = null, laneCost = Infinity
     // Prefer a short, clear vertical lane before paying for a grid search.
     if (first.y < last.y && obstacles.some(o => o.y > a.y && o.y + o.height < b.y)) {
@@ -853,7 +859,7 @@ export class WireRouter {
   }
 }
 
-type RoutedRun = { a: Pt; pts: Pt[]; box: Rect; curved: boolean }
+type RoutedRun = { pts: Pt[]; box: Rect; curved: boolean }
 type Near = { cards: Rect[]; wires: RoutedRun[] }
 
 /** The Cards closer to a grid line than `clearance` and the wires that reach it. */
@@ -929,24 +935,37 @@ function heapPop(heap: HeapItem[]) {
   return top
 }
 
-/** A polyline with rounded corners (SVG path data). */
-function orthogonal(pts: Pt[], radius: number): string {
+/** Draw the free part of each bend as a quadratic and sample it for hit testing. */
+function smoothed(corners: Pt[], obstacles: Rect[]): WireRoute {
+  const pts = [corners[0]]
   let d = `M${pts[0].x},${pts[0].y}`
-  for (let i = 1; i < pts.length; i++) {
-    if (i === pts.length - 1) {
-      d += `L${pts[i].x},${pts[i].y}`
-      continue
+  for (let i = 1; i + 1 < corners.length; i++) {
+    const a = corners[i - 1], c = corners[i], b = corners[i + 1]
+    const dx = (a.x - c.x) + (b.x - c.x), dy = (a.y - c.y) + (b.y - c.y)
+    let scale = 1 / 3
+    for (const r of obstacles) {
+      const x = c.x + scale * dx, y = c.y + scale * dy
+      if (Math.min(x, c.x) >= r.x + r.width || Math.max(x, c.x) <= r.x ||
+          Math.min(y, c.y) >= r.y + r.height || Math.max(y, c.y) <= r.y) continue
+      const tx = ((dx > 0 ? r.x : r.x + r.width) - c.x) / dx
+      const ty = ((dy > 0 ? r.y : r.y + r.height) - c.y) / dy
+      scale = Math.max(0, tx, ty)
     }
-    const a = pts[i - 1], c = pts[i], n = pts[i + 1]
-    const r = Math.max(0.1, Math.min(radius, Math.hypot(c.x - a.x, c.y - a.y) / 2, Math.hypot(n.x - c.x, n.y - c.y) / 2))
-    const toward = (from: Pt, to: Pt) => {
-      const l = Math.hypot(to.x - from.x, to.y - from.y) || 1
-      return { x: from.x + ((to.x - from.x) * r) / l, y: from.y + ((to.y - from.y) * r) / l }
+    const p = { x: c.x + (a.x - c.x) * scale, y: c.y + (a.y - c.y) * scale }
+    const q = { x: c.x + (b.x - c.x) * scale, y: c.y + (b.y - c.y) * scale }
+    d += `L${p.x},${p.y}`
+    if (pts[pts.length - 1].x !== p.x || pts[pts.length - 1].y !== p.y) pts.push(p)
+    if (scale > 0) {
+      d += `Q${c.x},${c.y} ${q.x},${q.y}`
+      for (let j = 1; j <= 8; j++) {
+        const t = j / 8, u = 1 - t
+        pts.push({ x: u * u * p.x + 2 * u * t * c.x + t * t * q.x, y: u * u * p.y + 2 * u * t * c.y + t * t * q.y })
+      }
     }
-    const p1 = toward(c, a), p2 = toward(c, n)
-    d += `L${p1.x},${p1.y}Q${c.x},${c.y} ${p2.x},${p2.y}`
   }
-  return d
+  const last = corners[corners.length - 1]
+  pts.push(last)
+  return { d: d + `L${last.x},${last.y}`, pts, curved: false }
 }
 
 function bezier(a: Pt, c1: Pt, c2: Pt, b: Pt, t: number): Pt {

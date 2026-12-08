@@ -20,7 +20,10 @@ namespace {
 // How much a straight wire counts: a long wire bending is the worst to read.
 constexpr int kWeightFeedback = 1;
 constexpr int kWeightNear = 4;
-constexpr int kWeightLongEnd = 8;
+// A long edge has one real pair of ports. Keep them near each other while
+// giving its intermediate lane room to pass an intervening Card on either side.
+constexpr int kWeightLongPorts = 8;
+constexpr int kWeightLongEnd = 2;
 constexpr int kWeightLong = 32;
 // Sweeps of the ordering.
 constexpr int kOrderSweeps = 24;
@@ -342,6 +345,11 @@ class Layered {
     for (const auto& c : chains_) {
       const auto& e = edges_[c.edge];
       const size_t last = c.path.size() - 1;
+      if (last > 1) {
+        pieces_.push_back(
+            {e.from, port(e.from, n_[e.from].outputs, e.from_slot), e.to,
+             port(e.to, n_[e.to].inputs, e.to_slot), kWeightLongPorts});
+      }
       for (size_t k = 0; k < last; k++) {
         const int a = c.path[k];
         const int b = c.path[k + 1];
