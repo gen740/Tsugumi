@@ -18,6 +18,60 @@ private enum WireCost {
   static let portDepth: CGFloat = 44
 }
 
+/// A junction's shared wire and the point where each connection leaves it.
+func branchTrunk(root: CGPoint, targets: [CGPoint], obstacles: [CGRect])
+  -> (starts: [CGPoint], segments: [(a: CGPoint, b: CGPoint)]) {
+  var starts = Array(repeating: root, count: targets.count)
+  var segments: [(a: CGPoint, b: CGPoint)] = []
+  guard targets.count >= 4 else { return (starts, segments) }
+  let gap = WireCost.clearance
+  let ys = targets.map(\.y)
+  if let top = ys.min(), let bottom = ys.max(), top > root.y, bottom - top <= gap {
+    // A single row takes branches from either side of a horizontal rail.
+    for sign: CGFloat in [-1, 1] {
+      let side = targets.indices.filter { (targets[$0].x - root.x) * sign > 0 }
+        .sorted { targets[$0].x * sign < targets[$1].x * sign }
+      let stop = obstacles.filter { $0.minY - gap / 2 < root.y && root.y < $0.maxY + gap / 2 }
+        .filter { sign > 0 ? $0.maxX >= root.x : $0.minX <= root.x }
+        .map { sign > 0 ? $0.minX - root.x - gap : root.x - $0.maxX - gap }.min() ?? .infinity
+      var previous = root
+      for i in side {
+        let distance = (targets[i].x - root.x) * sign
+        if i != side.last && distance <= stop && abs(targets[i].x - previous.x) >= gap {
+          let next = CGPoint(x: targets[i].x, y: root.y)
+          segments.append((previous, next))
+          previous = next
+        }
+        starts[i] = previous
+      }
+    }
+  } else {
+    // Keep the trunk clear and peel off at successive rows. Reserve space
+    // backwards so adjacent inputs in a deep row can have distinct forks.
+    let order = targets.indices.sorted {
+      (targets[$0].y, -abs(targets[$0].x - root.x), targets[$0].x) <
+        (targets[$1].y, -abs(targets[$1].x - root.x), targets[$1].x)
+    }
+    var limit = obstacles.filter { $0.minX - gap / 2 < root.x && root.x < $0.maxX + gap / 2 && $0.maxY >= root.y }
+      .map { $0.minY - gap }.min() ?? .infinity
+    for i in order.dropLast().dropFirst().reversed() {
+      let y = min(targets[i].y - 2 * gap, limit)
+      starts[i].y = max(root.y, y)
+      limit = y - 2 * gap
+    }
+    var previous = root
+    for i in order.dropLast() {
+      if starts[i].y >= previous.y + gap {
+        segments.append((previous, starts[i]))
+        previous = starts[i]
+      }
+      starts[i] = previous
+    }
+    starts[order[order.count - 1]] = previous
+  }
+  return (starts, segments)
+}
+
 // The UI draws the wires. The host uses routes when choosing port order.
 /// Routes wires in world units around the Cards. A wire going along the flow
 /// whose curve touches no Card stays that curve. Any other wire takes the

@@ -551,6 +551,62 @@ const WIRE = {
 export type WireEnds = { a: Pt; b: Pt }
 export type WireRoute = { d: string; pts: Pt[]; curved: boolean }
 
+/** A junction's shared wire and the point where each connection leaves it. */
+export function branchTrunk(root: Pt, targets: Pt[], obstacles: Rect[]) {
+  const starts = targets.map(() => root), segments: WireEnds[] = []
+  if (targets.length < 4) return { starts, segments }
+  const gap = WIRE.clearance, indices = targets.map((_, i) => i)
+  let top = Infinity, bottom = -Infinity
+  for (const p of targets) { top = Math.min(top, p.y); bottom = Math.max(bottom, p.y) }
+  if (top > root.y && bottom - top <= gap) {
+    // A single row takes branches from either side of a horizontal rail.
+    for (const sign of [-1, 1]) {
+      const side = indices.filter(i => (targets[i].x - root.x) * sign > 0)
+        .sort((a, b) => (targets[a].x - targets[b].x) * sign)
+      let stop = Infinity
+      for (const r of obstacles) {
+        if (r.y - gap / 2 >= root.y || root.y >= r.y + r.height + gap / 2) continue
+        if (sign > 0 && r.x + r.width >= root.x) stop = Math.min(stop, r.x - root.x - gap)
+        if (sign < 0 && r.x <= root.x) stop = Math.min(stop, root.x - r.x - r.width - gap)
+      }
+      let previous = root
+      for (const i of side) {
+        const distance = (targets[i].x - root.x) * sign
+        if (i !== side.at(-1) && distance <= stop && Math.abs(targets[i].x - previous.x) >= gap) {
+          const next = { x: targets[i].x, y: root.y }
+          segments.push({ a: previous, b: next })
+          previous = next
+        }
+        starts[i] = previous
+      }
+    }
+  } else {
+    // Reserve space backwards for distinct forks, stopping before an obstacle.
+    indices.sort((a, b) => targets[a].y - targets[b].y ||
+      Math.abs(targets[b].x - root.x) - Math.abs(targets[a].x - root.x) || targets[a].x - targets[b].x)
+    let limit = Infinity
+    for (const r of obstacles) {
+      if (r.x - gap / 2 < root.x && root.x < r.x + r.width + gap / 2 && r.y + r.height >= root.y)
+        limit = Math.min(limit, r.y - gap)
+    }
+    for (let n = indices.length - 2; n > 0; --n) {
+      const i = indices[n], y = Math.min(targets[i].y - 2 * gap, limit)
+      starts[i] = { x: root.x, y: Math.max(root.y, y) }
+      limit = y - 2 * gap
+    }
+    let previous = root
+    for (const i of indices.slice(0, -1)) {
+      if (starts[i].y >= previous.y + gap) {
+        segments.push({ a: previous, b: starts[i] })
+        previous = starts[i]
+      }
+      starts[i] = previous
+    }
+    starts[indices[indices.length - 1]] = previous
+  }
+  return { starts, segments }
+}
+
 // The UI draws the wires. The host uses routes when choosing port order.
 /** Routes wires in world units around the Cards. A wire going along the flow
  *  whose curve touches no Card stays that curve. Any other wire takes the

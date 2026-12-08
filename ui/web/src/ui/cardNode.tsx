@@ -526,6 +526,7 @@ export interface WireDraw {
   executionList?: boolean
   countLabel?: string
   countAt?: Pt
+  fork?: Pt
 }
 
 /** A Draft's wires: round dots, spaced so that they flow without a jump at the
@@ -556,6 +557,7 @@ export function WireLayer({ wires, animate = false, zoom = 1, width, height }: {
             <path d={wire.d} fill="none" stroke={st.color} strokeWidth={wire.dotted ? Math.max(thick, WIRE_DOT_MIN) : thick} strokeLinecap="round" strokeLinejoin="round"
               pathLength={wire.drawProgress === undefined ? undefined : 1}
               strokeDasharray={wire.drawProgress !== undefined ? `${wire.drawProgress} 1` : wire.dotted ? (wire.style === 'selected' ? WIRE_DOT_SELECTED : WIRE_DOT) : st.dash} className={wire.style === 'active' && anyActive ? 'cv-wire-moving' : undefined} />
+            {wire.fork && <circle cx={wire.fork.x} cy={wire.fork.y} r={Math.max(2, w * 1.6)} fill={st.color} />}
             {wire.countLabel && wire.countAt && <text x={wire.countAt.x} y={wire.countAt.y - 7} textAnchor="middle"
               fill="var(--label)" stroke="var(--window-bg)" strokeWidth={3} paintOrder="stroke" className="mono"
               fontSize={11}>{wire.countLabel}</text>}
