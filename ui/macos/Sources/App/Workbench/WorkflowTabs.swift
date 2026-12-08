@@ -14,6 +14,8 @@ struct WorkflowTabs: View {
   @State private var showChatList = false
   /// The window's top safe-area inset over the detail (title bar and toolbar).
   @State private var safeTop: CGFloat = 0
+  @State private var windowID: ObjectIdentifier?
+  @State private var isFullScreen = false
   let onSwitchProject: (() -> Void)?
   @Environment(\.guideWindow) private var guideWindow
   @Environment(\.controlActiveState) private var activeState
@@ -74,7 +76,7 @@ struct WorkflowTabs: View {
     } detail: {
       projectContent.frame(minWidth: 360)
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeTop = $0 }
-        .windowTopStrip(height: TopStrip.height(safeTop: safeTop)) { topStrip }
+        .workbenchTopStrip(safeTop: safeTop, isFullScreen: isFullScreen && showsWorkbench && workspace.active != nil) { topStrip }
         .toolbar { workbenchToolbar }
     }
     .tsugumiLoading(EnvironmentOverlay.loading(session), onCancel: EnvironmentOverlay.canCancel(session)
@@ -125,10 +127,17 @@ struct WorkflowTabs: View {
     .background(WindowReader { window in
       // Apply this after the split view installs the window's title-bar sections.
       DispatchQueue.main.async {
+        windowID = ObjectIdentifier(window)
+        isFullScreen = window.styleMask.contains(.fullScreen)
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
       }
     })
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)
+      .merge(with: NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification))) { note in
+      guard let window = note.object as? NSWindow, ObjectIdentifier(window) == windowID else { return }
+      isFullScreen = window.styleMask.contains(.fullScreen)
+    }
     .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
   }
 
@@ -151,7 +160,7 @@ struct WorkflowTabs: View {
   /// run and chat capsules float in it at `TopStrip`'s insets.
   private var topStrip: some View {
     ZStack {
-      WindowDragArea()
+      if !isFullScreen { WindowDragArea() }
       if workspace.active != nil, showsWorkbench {
         TopStripLayout(chatWidth: chatWidth, chatOpen: workspace.showChat) {
           CanvasRunControl(session: session).fixedSize()
