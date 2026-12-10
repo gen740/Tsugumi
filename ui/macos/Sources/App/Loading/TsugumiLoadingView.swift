@@ -54,12 +54,11 @@ struct TsugumiLoadingView: View {
 }
 
 #Preview("割合あり") {
-  TsugumiLoadingView(content: LoadingContent(title: "初回の準備をしています", message: "実行環境イメージを読み込んでいます",
-                                             fraction: 0.62, detail: "508 MB / 820 MB"), onCancel: {})
+  TsugumiLoadingView(content: LoadingContent(title: "展開中", fraction: 0.62, detail: "508 MB / 820 MB"), onCancel: {})
     .padding(40)
 }
 
 #Preview("割合なし") {
-  TsugumiLoadingView(content: LoadingContent(title: "起動しています", message: "VM を起動しています"))
+  TsugumiLoadingView(content: LoadingContent(title: "修復中"))
     .padding(40)
 }

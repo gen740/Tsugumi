@@ -96,6 +96,7 @@ struct TsugumiApp: App {
         .environment(prefs)
         .frame(width: 760)
         .frame(minHeight: 420, idealHeight: 520, maxHeight: .infinity)
+        .windowResizeBehavior(.enabled)
     }
     .windowResizability(.contentSize)
     .defaultSize(width: 760, height: 520)

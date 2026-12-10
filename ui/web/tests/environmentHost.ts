@@ -10,6 +10,9 @@ assert.deepEqual(environmentState(ready), {
   state: 'ready', endpoint: 'ws://localhost:1/rpc', token: 'session-token', projectId: 'project',
   readyFile: '/ready', executionScopeUnavailable: true,
 })
-const progress = environmentProgress(new H.EnvironmentProgressT('/project', 'key', 'booting the VM', 0.5, true))
-assert.equal(progress.state, 'starting')
-assert.equal(progress.fraction, 0.5)
+for (const stage of [H.EnvironmentStage.vm_checking_store, H.EnvironmentStage.vm_checking_store_upgrade]) {
+  const progress = environmentProgress(new H.EnvironmentProgressT('/project', 'key', stage, 0.5, true))
+  assert.equal(progress.state, 'starting')
+  assert.equal(progress.fraction, 0.5)
+  assert.equal(progress.message, '修復中')
+}

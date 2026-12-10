@@ -211,13 +211,12 @@ export function loadingContent(session: ProjectSession): LoadingContent | undefi
     case 'stopped':
       return undefined
     case 'reconnecting':
-      return { title: L('再接続しています…'), message: L('未保存の変更は保持しています。'), dirty }
+      return { title: L('再接続中'), dirty }
     case 'starting':
-      return { title: L('起動しています'), message: env.message || L('このプロジェクトの tsugumid を起動しています'), fraction: env.fraction,
-        detail: 'tsugumid', dirty }
+      return { title: env.message || L('起動中'), fraction: env.fraction, dirty }
     case 'ready':
       if (session.connectionMessage) return undefined
-      return { title: L('プロジェクトを読み込んでいます…'), detail: 'project snapshot', dirty }
+      return { title: L('読み込み中'), dirty }
   }
 }
 
@@ -315,15 +314,15 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
   const addRunSettings = env.state === 'failed' && env.missingRunSettings !== undefined
   let p: Problem
   if (env.state === 'failed') {
-    p = { icon: 'xmark.octagon.fill', color: 'red', title: L('実行環境を起動できませんでした'),
+    p = { icon: 'xmark.octagon.fill', color: 'red', title: addRunSettings ? L('設定不足') : moveAside ? L('旧形式') : env.invalidDocument ? L('形式エラー') : L('起動失敗'),
       ...environmentFailureText(env), log: env.log ?? '', canStop: true }
   } else if (env.state === 'stopped') {
-    p = { icon: 'pause.circle.fill', color: 'secondary', title: L('実行環境は停止しています'), message: L('このプロジェクトの実行環境（tsugumid）は動いていません。起動すると編集と実行ができます。'), log: '', canStop: false }
+    p = { icon: 'pause.circle.fill', color: 'secondary', title: L('停止済み'), message: '', log: '', canStop: false }
   } else {
     p = session.connectionFailed
-      ? { icon: 'exclamationmark.triangle.fill', color: 'orange', title: L('実行環境に接続できませんでした'), message: session.connectionMessage ?? '',
+      ? { icon: 'exclamationmark.triangle.fill', color: 'orange', title: L('接続失敗'), message: session.connectionMessage ?? '',
           recovery: L('再試行してください。WSL や SSH 越しに使っているときは、このプロジェクトのポートがブラウザから届くかを確かめてください（Web UI の文書の「SSH 越しに使う」）。'), log: '', canStop: true }
-      : { icon: 'exclamationmark.triangle.fill', color: 'orange', title: L('プロジェクトを読み込めませんでした'), message: session.connectionMessage ?? '',
+      : { icon: 'exclamationmark.triangle.fill', color: 'orange', title: L('読み込み失敗'), message: session.connectionMessage ?? '',
           recovery: L('tsugumi.json などの書式が正しいかを確かめて、もう一度試してください。'), log: '', canStop: true }
   }
   return (
@@ -336,18 +335,16 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
             <div className="callout secondary ellipsis-middle" title={session.dir}>{session.scopeName([])} · {session.dir}</div>
           </div>
         </div>
-        {p.message && (
-          <ProblemSection title={L('何が起きたか')}>
-            <div className="selectable wrap-pre">{p.message}</div>
-            {p.cause && (
-              <div className="col gap4">
-                <div className="caption secondary">{L('原因（ログより）')}</div>
-                <div className="callout mono selectable wrap-pre">{p.cause}</div>
-              </div>
-            )}
-          </ProblemSection>
+        {(p.message || p.cause || p.recovery) && (
+          <details className="problem-section">
+            <summary>{L('詳細')}</summary>
+            <div className="col gap8 selectable wrap-pre">
+              {p.message && <div>{p.message}</div>}
+              {p.cause && <div className="callout mono">{p.cause}</div>}
+              {p.recovery && <div>{p.recovery}</div>}
+            </div>
+          </details>
         )}
-        {p.recovery && <ProblemSection title={L('どうすればよいか')}><div className="selectable wrap-pre">{p.recovery}</div></ProblemSection>}
         {session.dirty && <span className="label callout" style={{ color: 'var(--orange)' }}><Icon name="pencil.circle" />{L('保存できていない変更は保持しています（起動すると保存します）')}</span>}
         <div className="row gap8 center">
           {moveAside
@@ -375,15 +372,6 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
           </div>
         )}
       </div>
-    </div>
-  )
-}
-
-function ProblemSection({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <div className="problem-section">
-      <div className="callout headline secondary">{title}</div>
-      {children}
     </div>
   )
 }

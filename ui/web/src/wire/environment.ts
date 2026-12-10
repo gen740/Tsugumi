@@ -9,17 +9,17 @@ import { s } from './rpc'
 // rather than hostd sending it.
 function stageText(stage: H.EnvironmentStage): string | undefined {
   switch (stage) {
-    case H.EnvironmentStage.vm_image: return L('VM イメージを展開しています')
-    case H.EnvironmentStage.vm_disk: return L('Nix store の保存領域を作っています')
-    case H.EnvironmentStage.vm_boot: return L('VM を起動しています')
-    case H.EnvironmentStage.vm_store: return L('Nix store の保存領域を開いています（初回は初期化）')
-    case H.EnvironmentStage.vm_checking_store: return L('前回の VM が正常に停止しなかったため、Nix store を検査・修復しています')
-    case H.EnvironmentStage.vm_checking_store_upgrade: return L('Nix store の内容を検査・修復しています（初回と VM イメージの更新後）')
-    case H.EnvironmentStage.vm_nix: return L('Nix を準備しています')
-    case H.EnvironmentStage.vm_network: return L('ネットワークを設定しています')
-    case H.EnvironmentStage.vm_supervisor: return L('実行環境の管理プロセスを起動しています')
-    case H.EnvironmentStage.starting_daemon: return L('このプロジェクトの tsugumid を起動しています')
-    case H.EnvironmentStage.connecting: return L('tsugumid の応答を待っています')
+    case H.EnvironmentStage.vm_checking_store:
+    case H.EnvironmentStage.vm_checking_store_upgrade: return L('修復中')
+    case H.EnvironmentStage.vm_image: return L('展開中')
+    case H.EnvironmentStage.vm_disk:
+    case H.EnvironmentStage.vm_store:
+    case H.EnvironmentStage.vm_nix:
+    case H.EnvironmentStage.vm_network: return L('準備中')
+    case H.EnvironmentStage.connecting: return L('応答待ち')
+    case H.EnvironmentStage.vm_boot:
+    case H.EnvironmentStage.vm_supervisor:
+    case H.EnvironmentStage.starting_daemon: return L('起動中')
     case H.EnvironmentStage.unspecified: return undefined
   }
 }
@@ -49,7 +49,7 @@ export function environmentState(value: H.EnvironmentStateT): EnvPublicState {
       return { state: 'ready', endpoint: s(value.endpoint), token: s(value.token), projectId: s(value.projectId),
         readyFile: s(value.readyFile), executionScopeUnavailable: value.executionScopeUnavailable }
     case H.EnvironmentPhase.Starting:
-      return { state: 'starting', message: L('実行環境を起動しています') }
+      return { state: 'starting', message: L('起動中') }
     case H.EnvironmentPhase.Failed: {
       const message = s(value.message)
       const error = value.startupError
