@@ -316,17 +316,16 @@ enum EnvironmentOverlay {
     case .failed, .stopped, .invalidDocument, .missingRunSettings, .staleProjectState:
       return nil
     case .reconnecting:
-      return LoadingContent(title: String(localized: "再接続しています…"),
-                            message: String(localized: "未保存の変更は保持しています。"), dirty: dirty)
+      return LoadingContent(title: String(localized: "再接続中"), dirty: dirty)
     case .preparing(let s):
-      return LoadingContent(title: String(localized: "初回の準備をしています"), message: stageText(s), fraction: s.fraction,
+      return LoadingContent(title: s == .unspecified ? String(localized: "準備中") : stageText(s), fraction: s.fraction,
                             dirty: dirty, showsConsole: true)
     case .starting(let s):
-      return LoadingContent(title: String(localized: "起動しています"), message: stageText(s), fraction: s.fraction,
+      return LoadingContent(title: stageText(s), fraction: s.fraction,
                             dirty: dirty, showsConsole: true)
     case .ready:
       if session.connectionMessage != nil { return nil }
-      return LoadingContent(title: String(localized: "プロジェクトを読み込んでいます…"), detail: "project snapshot", dirty: dirty)
+      return LoadingContent(title: String(localized: "読み込み中"), dirty: dirty)
     }
   }
 
@@ -356,21 +355,13 @@ enum EnvironmentOverlay {
 
   // Words for hostd's stages are presentation: each UI keeps its own text
   // rather than hostd sending it.
-  /// The step in words; the internal name stays in the details line.
   static func stageText(_ stage: Tsugumi_Host_EnvironmentStage) -> String {
     switch stage {
-    case .vmImage: return String(localized: "VM イメージを展開しています")
-    case .vmDisk: return String(localized: "Nix store の保存領域を作っています")
-    case .vmBoot: return String(localized: "VM を起動しています")
-    case .vmStore: return String(localized: "Nix store の保存領域を開いています（初回は初期化）")
-    case .vmNix: return String(localized: "Nix を準備しています")
-    case .vmCheckingStore: return String(localized: "前回の VM が正常に停止しなかったため、Nix store を検査・修復しています")
-    case .vmCheckingStoreUpgrade: return String(localized: "Nix store の内容を検査・修復しています（初回と VM イメージの更新後）")
-    case .vmNetwork: return String(localized: "ネットワークを設定しています")
-    case .vmSupervisor: return String(localized: "実行環境の管理プロセスを起動しています")
-    case .startingDaemon: return String(localized: "このプロジェクトの tsugumid を起動しています")
-    case .connecting: return String(localized: "tsugumid の応答を待っています")
-    case .unspecified: return ""
+    case .vmCheckingStore, .vmCheckingStoreUpgrade: return String(localized: "修復中")
+    case .vmImage: return String(localized: "展開中")
+    case .vmDisk, .vmStore, .vmNix, .vmNetwork: return String(localized: "準備中")
+    case .connecting: return String(localized: "応答待ち")
+    case .vmBoot, .vmSupervisor, .startingDaemon, .unspecified: return String(localized: "起動中")
     }
   }
 
@@ -439,30 +430,30 @@ struct EnvironmentProblemView: View {
     switch session.environment {
     case .missingRunSettings(let path, let settings, _, let log):
       let text = Self.missingRunSettingsText(path: path, settings: settings)
-      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
+      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "設定不足"),
                      message: text.message, recovery: text.recovery, log: log)
     case .staleProjectState(let log):
-      return Problem(symbol: "archivebox", color: .orange, title: String(localized: "実行環境を起動できませんでした"),
+      return Problem(symbol: "archivebox", color: .orange, title: String(localized: "旧形式"),
                      message: session.environment.label, log: log)
     case .invalidDocument(let path, let message, let log):
       let text = Self.startupFailureText(message: message, documentPath: path)
-      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
+      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "形式エラー"),
                      message: text.message, recovery: text.recovery, log: log)
     case .failed(let message, let log, let recovery):
-      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "実行環境を起動できませんでした"),
+      return Problem(symbol: "xmark.octagon.fill", color: .red, title: String(localized: "起動失敗"),
                      message: message, recovery: recovery ?? Self.startupFailureText(message: message, documentPath: nil).recovery,
                      log: log, cause: Self.cause(in: log))
     case .stopped:
-      return Problem(symbol: "pause.circle.fill", color: .secondary, title: String(localized: "実行環境は停止しています"),
-                     message: String(localized: "このプロジェクトの実行環境（tsugumid）は動いていません。起動すると編集と実行ができます。"),
+      return Problem(symbol: "pause.circle.fill", color: .secondary, title: String(localized: "停止済み"),
+                     message: "",
                      recovery: nil, log: "", canStop: false)
     default:
       if session.connectionFailed {
-        return Problem(symbol: "exclamationmark.triangle.fill", color: .orange, title: String(localized: "実行環境に接続できませんでした"),
+        return Problem(symbol: "exclamationmark.triangle.fill", color: .orange, title: String(localized: "接続失敗"),
                        message: session.connectionMessage ?? "",
                        recovery: String(localized: "再試行してください。"), log: "")
       }
-      return Problem(symbol: "exclamationmark.triangle.fill", color: .orange, title: String(localized: "プロジェクトを読み込めませんでした"),
+      return Problem(symbol: "exclamationmark.triangle.fill", color: .orange, title: String(localized: "読み込み失敗"),
                      message: session.connectionMessage ?? "",
                      recovery: String(localized: "tsugumi.json などの書式が正しいかを確かめて、もう一度試してください。"), log: "")
     }
@@ -480,22 +471,15 @@ struct EnvironmentProblemView: View {
               .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
           }
         }
-        if !p.message.isEmpty {
-          section("何が起きたか") {
+        if !p.message.isEmpty || p.cause != nil || p.recovery != nil {
+          DisclosureGroup("詳細") {
             VStack(alignment: .leading, spacing: 8) {
-              Text(p.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-              if let c = p.cause {
-                VStack(alignment: .leading, spacing: 3) {
-                  Text("原因（ログより）").font(.caption).foregroundStyle(.secondary)
-                  Text(c).font(.callout.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                }
-              }
+              if !p.message.isEmpty { Text(p.message) }
+              if let cause = p.cause { Text(cause).font(.callout.monospaced()) }
+              if let recovery = p.recovery { Text(recovery) }
             }
-          }
-        }
-        if let r = p.recovery {
-          section("どうすればよいか") {
-            Text(r).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
           }
         }
         if session.dirty {
@@ -556,16 +540,6 @@ struct EnvironmentProblemView: View {
     .background(Color(nsColor: .windowBackgroundColor))
     .ignoresSafeArea(.container, edges: .top)
     .safeAreaPadding(.top, 30)
-  }
-
-  private func section(_ title: LocalizedStringKey, @ViewBuilder _ content: () -> some View) -> some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text(title).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-      content()
-    }
-    .padding(14)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
   }
 }
 

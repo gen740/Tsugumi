@@ -187,7 +187,7 @@ export abstract class SessionConnection extends Observable {
       old?.close()
       this.connected = false
       this.resetLiveViews()
-      this.environment = { state: 'starting', message: L('tsugumid の応答を待っています') }
+      this.environment = { state: 'starting', message: L('応答待ち') }
       this.restartingEnvironment = true
       this.changed()
       try {

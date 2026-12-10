@@ -1,70 +1,58 @@
 <p align="center">
-  <a href="https://gen740.github.io/Tsugumi/"><img src="docs/assets/tsugumi-hero.svg" alt="Tsugumi: open the documentation" width="100%"></a>
-</p>
-
-<p align="center">
-  <a href="https://gen740.github.io/Tsugumi/"><img src="docs/assets/docs-card.svg" alt="Read the documentation: the problem told with moving figures, demos you can watch without installing, and how it works" width="100%"></a>
-</p>
-
-<p align="center">
-  <a href="#install"><img src="docs/assets/install-card.svg" alt="Install it and try it: the app on a Mac, a command for the browser on Linux and Windows. Go to installation and first steps" width="100%"></a>
-</p>
-
-<p align="center">
-  <a href="https://gen740.github.io/Tsugumi/"><img src="https://img.shields.io/badge/docs-gen740.github.io%2FTsugumi-c97d3d" alt="Documentation on the web"></a>
-  <a href="https://github.com/gen740/Tsugumi/actions/workflows/ci.yml"><img src="https://github.com/gen740/Tsugumi/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/gen740/Tsugumi/releases/latest"><img src="https://img.shields.io/github/v/release/gen740/Tsugumi?label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
-  <a href="docs/INSTALL.md"><img src="https://img.shields.io/badge/platform-macOS_%7C_Linux_%7C_Windows-lightgrey" alt="macOS, Linux and Windows (Windows through WSL2)"></a>
-  <a href="https://gen740.github.io/Tsugumi/llms.txt"><img src="https://img.shields.io/badge/docs-for_humans_%26_AI-2d5a5c" alt="Documentation written for both people and AI"></a>
+  <a href="https://gen740.github.io/Tsugumi/"><img src="docs/assets/tsugumi-hero.svg" alt="Tsugumi" width="100%"></a>
 </p>
 
 # Tsugumi
 
-**Run the analysis you sketched with AI, as it is, and check it with your own hands.**
+**Build an analysis with AI and follow each result back to the code that produced it.**
 
-Tsugumi is a research workbench in which the specification a person draws, the thing an AI edits and the processing that actually runs are one and the same Workflow. You draw a computation as Cards and wires, implement it together with an AI, and run it in environments pinned with Nix. It runs on macOS, Linux and Windows (through WSL2).
+Tsugumi is a research workbench. Each Card on the Canvas does one task. Wires show how data moves between Cards. You and your Agent edit the same Workflow that Tsugumi runs in environments pinned with Nix.
 
-People ask the questions, give the results meaning and take responsibility; AI drives the trial and error forward. Tsugumi keeps that process in a form you can follow, so you can open the Card you are curious about, change a condition and run it again with the saved inputs ([Philosophy](docs/Philosophy.md), [the problem it addresses](docs/Problem.md)).
+[Explore recorded demos](https://gen740.github.io/Tsugumi/#demos) · [Install](#install) · [User guides](docs/README.md) · [Latest release](https://github.com/gen740/Tsugumi/releases/latest)
 
-> **Before v1.0.0, any release may break compatibility.** Project files, the Card ABI, the SDKs and settings can change from one release to the next, without migration. See [Project files](docs/Reference.md).
+## Start with an agent
 
-![A Canvas that makes an RGB image and an energy spectrum from an X-ray observation of Cas A](docs/assets/screenshots/workflow.png)
+Paste this into Codex or Claude Code on the computer where you want to run Tsugumi. The agent can use its own model. You can skip model setup in Tsugumi.
 
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=-GhD9vI6_Dg"><img src="https://i.ytimg.com/vi/-GhD9vI6_Dg/hqdefault.jpg" alt="Demo video: Tsugumi, run the analysis you sketched with AI and check it with your own hands" width="560"></a><br>
-  <a href="https://www.youtube.com/watch?v=-GhD9vI6_Dg">▶ Watch the demo video (YouTube, in Japanese)</a>
-</p>
+```text
+Help me get started with Tsugumi on this computer. Follow this guide:
+https://gen740.github.io/Tsugumi/pages/agent-start.md
+Use my existing installation if available. Create a fresh example project,
+run it in Tsugumi, and show me how to verify the result on the Canvas.
+```
 
-<p align="center">
-  <a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="docs/assets/casa-source.svg" alt="Opening the settings of the spectrum Card and following its matplotlib source down to where it shows the figure" width="49%"></a>
-  <a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="docs/assets/casa-timeline.svg" alt="The timeline drawing, as the run goes, when each Card ran and for how long" width="49%"></a>
-  <a href="https://gen740.github.io/Tsugumi/#demo-collatz"><img src="docs/assets/collatz-subworkflow.svg" alt="The Workflow inside collatz_cpp, going round its branch and loop 112 times" width="49%"></a>
-  <a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="docs/assets/casa-guide.svg" alt="The thrush flying to the spectrum Card and explaining it in a speech bubble with choices" width="49%"></a>
-</p>
-
-These figures are explained in [Following an experiment on screen](docs/Usage.md#following-an-experiment-on-screen).
+The [agent start guide](docs/agent-start.md) uses generated data. If your client needs a restart to connect, paste the same message again.
 
 ## Install
 
-Use the [installation guide](docs/INSTALL.md) for the macOS app or the `tsugumi` command on Mac, Linux and Windows.
+| Platform | Get started |
+| --- | --- |
+| Apple silicon Mac, macOS 26 or later | Open [Tsugumi.dmg](https://github.com/gen740/Tsugumi/releases/latest/download/Tsugumi.dmg) and drag Tsugumi to Applications. See the [Mac instructions](docs/INSTALL.md#installing-the-desktop-app-mac) if macOS blocks the first launch. |
+| Linux with Nix, Windows with WSL2 and Nix, or a supported Mac | [Install the command](docs/INSTALL.md#using-it-in-the-browser-the-tsugumi-command) and run `tsugumi web` to open the workbench in your browser. |
+
+The first run needs internet access to fetch dependencies. The interface starts in Japanese. Choose English under **Settings → General**.
 
 ## First steps
 
-1. **Open a demo.** From "Browse Demos" on the home screen, choose "Open a Copy" on the demo you want. An editable copy is made for you; the bundled original is left unchanged.
-2. **Run it.** Once the first preparation is done, press ▶ on the start Card (or ⌘R); while it runs, the same button stops it (⌘.). Open a Card, change its code or its conditions, and rerun just that Card.
-3. **Let the thrush guide you.** Send `$demo` in the chat and the thrush points at the screen and guides you step by step. Without an API key, Data to report has a fixed script.
-4. **Connect the Agent (optional).** Register an Anthropic or OpenAI API key under "API" in the settings, or sign in with "Continue with ChatGPT", and the Agent can make Cards, and the thrush answers questions in any demo. The Agent is sent the conversation and what its tools read, such as sources and logs ([what is sent to the model](docs/design/security.md#what-is-sent-to-the-model)). Without the Agent, everything (making, editing and running Cards) can still be done on screen.
+1. Choose **Browse Demos → Data to report → Open a Copy**. You can try it without an API key.
+2. Press ▶ on the Trigger Card. Open the `render` Card's artifacts to see the report.
+3. Change `heading` in `render` and run again from the Trigger. Compare the two reports. The title changes, and the regional totals stay the same because the seed is fixed.
 
-The app and the Web UI are in Japanese by default; choose English under "General" in the settings. The [demo guide](docs/Demos.md) says what to try in each bundled demo, and the [web gallery](https://gen740.github.io/Tsugumi/#demos) replays recorded runs without installing.
+For a guided tour, send `$demo` in the built-in chat. To work on your own analysis with the built-in Agent, choose **Continue with ChatGPT** or add an Anthropic or OpenAI API key in **Settings → API**. [What the model receives](docs/design/security.md#what-is-sent-to-the-model)
+
+![A Workflow that produces an RGB image and an energy spectrum from the same X-ray observation](docs/assets/screenshots/workflow.png)
+
+[Follow this experiment on screen](docs/Usage.md#following-an-experiment-on-screen) · [Explore other demos](docs/Demos.md)
 
 ## Documentation
 
-- [User guides](docs/README.md): usage, demos, writing Cards, remote execution and the ideas behind Tsugumi
-- [Design index](docs/design/README.md): architecture, execution, storage and [security](docs/design/security.md)
-- Agents outside the app: [Claude Code plugin](docs/claude-code.md) and [Codex](docs/codex.md)
-- For contributors: [Repository map](AGENTS.md#map) · [Tests](tests/README.md) · [Releasing](RELEASING.md) · [Documentation site](docs/site/README.md)
+- [Using Tsugumi](docs/Usage.md) · [Writing Cards](docs/CardGuide.md) · [Run history](docs/RunHistory.md) · [Versions](docs/Versions.md)
+- [Codex](docs/codex.md) · [Claude Code](docs/claude-code.md) · [MCP over HTTP](docs/mcp-http.md) · [Markdown docs for agents](https://gen740.github.io/Tsugumi/llms.txt)
+- [Why Tsugumi](docs/Problem.md) · [Philosophy](docs/Philosophy.md) · [Architecture](docs/design/README.md) · [Security](docs/design/security.md)
+- [Repository map](AGENTS.md#map) · [Tests](tests/README.md) · [Releasing](RELEASING.md) · [Documentation site](docs/site/README.md)
+
+**Before v1.0.0**, [project files](docs/Reference.md), the Card ABI, SDKs and settings may change between releases without migration.
 
 ## License
 
-Tsugumi is under the MIT License ([LICENSE](LICENSE)).
+[MIT](LICENSE)

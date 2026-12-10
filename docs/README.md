@@ -15,6 +15,7 @@ pre-1.0 releases. Use matching versions of Tsugumi and tsugumi-kit.
 | --- | --- |
 | [Feature finder](features.md) | Find a workbench feature by task |
 | [Installation](INSTALL.md) | Install, update and build Tsugumi |
+| [Start with a coding agent](agent-start.md) | Connect an agent, run a first Workflow and check the result |
 | [Usage](Usage.md) | Canvas tools, runs, settings and Agent controls |
 | [Bundled demos](Demos.md) | Choose a demo, try a change and inspect the result |
 | [Run history](RunHistory.md) | Inspect runs and open artifacts |

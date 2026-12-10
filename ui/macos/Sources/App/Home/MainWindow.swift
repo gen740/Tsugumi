@@ -218,9 +218,9 @@ struct EnvironmentSetupView: View {
             Label(failure.description, systemImage: "pause.circle").font(.headline)
             Text("再起動すると、開いているプロジェクトに再接続します。").font(.callout)
           case .failed(let error)?:
-            Label("実行環境の状態を確認できませんでした", systemImage: "exclamationmark.triangle")
+            Label("確認失敗", systemImage: "exclamationmark.triangle")
               .font(.headline)
-            Text(error).font(.callout).textSelection(.enabled)
+            DisclosureGroup("詳細") { Text(error).font(.callout).textSelection(.enabled) }
           case .checked(let supported, let image, let version)?:
             // Nothing to do here when the Mac says no: a failure with its reason.
             step(String(localized: "この Mac で仮想マシンを使える"), ok: supported, failed: !supported,
@@ -232,7 +232,7 @@ struct EnvironmentSetupView: View {
               EmptyView()
             }
           case nil:
-            ProgressView("実行環境の状態を確認しています…")
+            ProgressView("確認中")
           }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
