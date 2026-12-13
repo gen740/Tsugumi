@@ -211,7 +211,8 @@ class WorkerProc {
  private:
   // Cleanup after a failure whose diagnostic the caller must preserve.
   auto terminate_after_failure(bool force = false) -> void;
-  auto call_frame(std::string frame, uint64_t call_id, std::stop_token cancel,
+  template <typename Frame>
+  auto call_frame(Frame frame, uint64_t call_id, std::stop_token cancel,
                   std::optional<std::chrono::steady_clock::time_point> deadline,
                   ArtifactOpen open_artifact, bool create_artifacts,
                   std::span<const int> descriptors,

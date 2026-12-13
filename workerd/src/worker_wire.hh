@@ -48,8 +48,8 @@ auto allocate_shared_result()
 // Passes one descriptor with SCM_RIGHTS, waiting while the socket is full.
 auto send_packed_descriptor(int socket, int descriptor, std::stop_token cancel,
                             Deadline deadline) -> void;
-// Writes one size-prefixed frame and wipes the copy it sent.
-auto send_frame(trace::Link& link, int fd, const std::string& frame,
+// Send the prefix and payload together without copying the payload.
+auto send_frame(trace::Link& link, int fd, std::string_view frame,
                 std::stop_token cancel, Deadline deadline, bool observe = true)
     -> void;
 // The WorkerCall message; `shared_inputs` name the ports whose bytes travel
@@ -57,6 +57,6 @@ auto send_frame(trace::Link& link, int fd, const std::string& frame,
 auto build_worker_call(
     uint64_t call_id, const WorkerProc::CallInputs& invocation,
     const std::vector<W::WorkerSharedInput>* shared_inputs = nullptr)
-    -> std::string;
+    -> flatbuffers::DetachedBuffer;
 
 }  // namespace tsugumi::workerd

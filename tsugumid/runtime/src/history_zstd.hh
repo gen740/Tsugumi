@@ -10,11 +10,14 @@
 namespace tsugumi::history_zstd {
 
 inline auto compress(std::string_view bytes, int level) -> std::string {
-  std::string packed(ZSTD_compressBound(bytes.size()), '\0');
-  const auto n = ZSTD_compress(packed.data(), packed.size(), bytes.data(),
-                               bytes.size(), level);
+  std::string packed;
+  size_t n = 0;
+  packed.resize_and_overwrite(ZSTD_compressBound(bytes.size()),
+                              [&](char* data, size_t capacity) noexcept {
+    n = ZSTD_compress(data, capacity, bytes.data(), bytes.size(), level);
+    return ZSTD_isError(n) ? size_t{0} : n;
+  });
   if (ZSTD_isError(n)) throw sql::Error(ZSTD_getErrorName(n));
-  packed.resize(n);
   return packed;
 }
 

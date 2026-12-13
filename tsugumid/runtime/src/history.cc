@@ -288,7 +288,9 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
   S::InvocationDetailT d;
   const auto reused = reused_build_at(s.stages);
   if (reused) d.reused_build_at = *reused - base;
-  for (size_t i = reused ? kReusedBuild.size() : 0; i < s.stages.size(); ++i) {
+  const auto first = reused ? kReusedBuild.size() : 0;
+  d.stages.reserve(s.stages.size() - first);
+  for (size_t i = first; i < s.stages.size(); ++i) {
     const auto& st = s.stages[i];
     d.stages.emplace_back(st.phase, st.outcome, !st.end, st.start - base,
                           st.end ? *st.end - base : 0);
@@ -343,7 +345,11 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
     d.artifact_outputs.push_back(std::move(output));
   }
   d.input_sources = std::move(sources);
-  return history_zstd::compress(flat::encode<S::InvocationDetail>(d), 1);
+  flatbuffers::FlatBufferBuilder builder;
+  builder.Finish(S::InvocationDetail::Pack(builder, &d));
+  return history_zstd::compress(
+      {reinterpret_cast<const char*>(builder.GetBufferPointer()), builder.GetSize()},
+      1);
 }
 
 auto decode_detail(const std::string& bytes) -> S::InvocationDetailT {

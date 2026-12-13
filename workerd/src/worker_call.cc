@@ -46,11 +46,16 @@ auto WorkerProc::read_data() -> void {
   std::string diagnostic = "the worker exited before returning a result";
   try {
     std::array<char, rpc::frame::kPrefixBytes> prefix{};
+    alignas(FLATBUFFERS_MAX_ALIGNMENT) std::array<char, 1024> small;
     while (read(prefix.data(), prefix.size())) {
       const auto size = rpc::frame::DecodePrefix(prefix.data(),
                                                  workerd::kMaxWorkerFrameBytes);
-      std::string frame(size, '\0');
-      if (!read(frame.data(), frame.size())) break;
+      std::shared_ptr<char[]> storage;
+      if (size > small.size())
+        storage = std::make_shared_for_overwrite<char[]>(size);
+      char* data = storage ? storage.get() : small.data();
+      if (!read(data, size)) break;
+      const std::string_view frame(data, size);
       flatbuffers::Verifier verifier(
           reinterpret_cast<const uint8_t*>(frame.data()), frame.size());
       if (!W::VerifyWorkerMessageBuffer(verifier)) {
@@ -183,11 +188,19 @@ auto WorkerProc::read_data() -> void {
         if (packed_)
           throw Failed(FailureKind::worker_failed,
                        "unexpected inline packed result");
+        outcome.outputs.reserve(result->outputs()->size());
         for (const auto* output : *result->outputs()) {
-          const auto* bytes = output->bytes();
-          outcome.outputs.push_back(
-              {output->name()->str(),
-               bytes ? std::string(bytes->begin(), bytes->end()) : ""});
+          PayloadBytes payload;
+          if (const auto* bytes = output->bytes()) {
+            const std::string_view view(
+                reinterpret_cast<const char*>(bytes->data()), bytes->size());
+            // Keep a large payload in place without pinning a whole reply
+            // for a small output that outlives its siblings.
+            payload = storage && view.size() >= frame.size() / 2
+                          ? PayloadBytes::borrow(view, storage)
+                          : PayloadBytes(view);
+          }
+          outcome.outputs.push_back({output->name()->str(), std::move(payload)});
         }
       } else if (const auto* result = message->value_as_WorkerSharedResult()) {
         if (!packed_result_ || result->size() < sizeof(flatbuffers::uoffset_t) ||
@@ -252,35 +265,45 @@ auto WorkerProc::call(
                     std::move(open_artifact), create_artifacts, {}, {});
 }
 
+template <typename Frame>
 auto WorkerProc::call_frame(
-    std::string frame, uint64_t call_id, std::stop_token cancel,
+    Frame frame, uint64_t call_id, std::stop_token cancel,
     std::optional<std::chrono::steady_clock::time_point> deadline,
     ArtifactOpen open_artifact, bool create_artifacts,
     std::span<const int> descriptors,
     std::shared_ptr<const workerd::SharedBuffer> result) -> WorkerOutcome {
-  {
-    std::lock_guard lock(data_mutex_);
-    if (data_closed_)
-      return {{},
-              FailureData::make(FailureKind::worker_failed,
-                                "worker data channel closed")};
-    awaiting_ = call_id;
-    packed_result_ = std::move(result);
-    open_artifact_ = std::move(open_artifact);
-    create_artifacts_ = create_artifacts;
-    created_artifacts_.clear();
-  }
+  // Release the serialized call as soon as the socket owns all its bytes.
+  struct Outgoing {
+    Frame storage;
+    auto bytes() -> std::span<char> {
+      return {reinterpret_cast<char*>(storage.data()), storage.size()};
+    }
+    ~Outgoing() { workerd::wipe_secret(bytes()); }
+  };
   try {
-    workerd::send_frame(trace_link_, data_fd_, frame, cancel, deadline);
+    Outgoing outgoing{std::move(frame)};
+    {
+      std::lock_guard lock(data_mutex_);
+      if (data_closed_)
+        return {{},
+                FailureData::make(FailureKind::worker_failed,
+                                  "worker data channel closed")};
+      awaiting_ = call_id;
+      packed_result_ = std::move(result);
+      open_artifact_ = std::move(open_artifact);
+      create_artifacts_ = create_artifacts;
+      created_artifacts_.clear();
+    }
+    const auto bytes = outgoing.bytes();
+    workerd::send_frame(trace_link_, data_fd_, {bytes.data(), bytes.size()},
+                        cancel, deadline);
     for (const auto descriptor : descriptors)
       workerd::send_packed_descriptor(data_fd_, descriptor, cancel, deadline);
   } catch (const Failed& error) {
-    workerd::clear_secret(frame);
     // A partially sent call cannot be resumed or reused.
     terminate_after_failure();
     return {{}, error.failure};
   }
-  workerd::clear_secret(frame);
   std::optional<std::chrono::steady_clock::time_point> kill_at;
   bool timed_out = false;
   const auto stopped = [&](std::string extra = {}) {
@@ -355,8 +378,9 @@ auto WorkerProc::call_inputs(CallInputs inputs, uint64_t call_id,
                              ArtifactOpen open_artifact) -> WorkerOutcome {
   const bool create_artifacts = !inputs.artifact_directory.empty();
   if (!packed_)
-    return call(workerd::build_worker_call(call_id, inputs), call_id, cancel,
-                deadline, std::move(open_artifact), create_artifacts);
+    return call_frame(workerd::build_worker_call(call_id, inputs), call_id,
+                      cancel, deadline, std::move(open_artifact),
+                      create_artifacts, {}, {});
 
   auto [writer, result] = workerd::allocate_shared_result();
   std::vector<int> descriptors{writer.get()};
