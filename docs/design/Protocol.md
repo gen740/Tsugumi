@@ -702,7 +702,6 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `ViewActionRequest` | `project_id: string` (required), `session: string` (required), `action: ViewAction` (required) |
 | `ViewPresentationRequest` | `project_id: string` (required), `window: ViewWindow` (required), `closed: bool` |
 | `ViewActionCompleteRequest` | `request: string` (required), `session: string` (required), `png: [ubyte]`, `error: string` |
-| `CanvasPresentationRequest` | `project_id: string` (required), `session: string` (required), `scope: string`, `closed: bool` |
 | `ExecutionProbeRemeasureRequest` | `id: string` |
 | `CachePushTargetGetRequest` | None |
 | `CachePushTargetPutRequest` | `kind: CachePushKind`, `endpoint: string`, `cache_name: string`, `credential_user: string`, `credential_secret: string`, `clear_credentials: bool` |
@@ -717,5 +716,6 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `McpConnectionActionRequest` | `id: string` (required), `action: McpAction` |
 | `HostDeviceListRequest` | `project_id: string` (required) |
 | `HostDeviceSetRequest` | `project_id: string` (required), `scope: string`, `name: string` (required), `kind: Tsugumi.Document.DeviceKind`, `device: string`, `remove: bool` |
+| `CanvasPresentationRequest` | `project_id: string` (required), `session: string` (required), `scope: string`, `closed: bool` |
 
 Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`, `SavedState`, `McpRegistration`, `McpWaiting`, `McpAuthorization`, `McpTokens`, `McpIdentity`, `McpConnections`, `HostDevices`.

@@ -10,6 +10,11 @@
 namespace tsugumi::test {
 namespace {
 
+// The Canvas request must not renumber the Host requests shipped in 0.10.16.
+static_assert(static_cast<int>(H::RequestPayload::ExecutionProbeRemeasureRequest) == 69);
+static_assert(static_cast<int>(H::RequestPayload::HostDeviceSetRequest) == 82);
+static_assert(static_cast<int>(H::RequestPayload::CanvasPresentationRequest) == 83);
+
 constexpr auto kViewSession = "eb560243-b30c-4510-aaac-1b2ad4fedf38";
 constexpr auto kPng =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMICAj4DwAD1AHw41"

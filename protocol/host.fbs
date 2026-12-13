@@ -841,13 +841,14 @@ union RequestPayload {
   CardSecretListRequest, CardSecretSetRequest, HostPathListRequest, HostPathSetRequest,
   RunCategoryDeleteRequest,
   TemplateListRequest, HostTemplateAddRequest,
-  ViewWindowsRequest, ViewActionRequest, ViewPresentationRequest, ViewActionCompleteRequest, CanvasPresentationRequest,
+  ViewWindowsRequest, ViewActionRequest, ViewPresentationRequest, ViewActionCompleteRequest,
   ExecutionProbeRemeasureRequest,
   CachePushTargetGetRequest, CachePushTargetPutRequest,
   HostReleaseRequest,
   SavedStateRequest:Tsugumi.Service.SavedStateRequest,
   McpRegisterRequest, McpAuthorizeRequest, McpPollRequest, McpTokenRequest, McpInspectRequest, McpConnectionsRequest, McpConnectionActionRequest,
-  HostDeviceListRequest, HostDeviceSetRequest
+  HostDeviceListRequest, HostDeviceSetRequest,
+  CanvasPresentationRequest
 }
 table Request { value:RequestPayload; }
 union ReplyPayload {
