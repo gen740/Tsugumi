@@ -129,7 +129,9 @@ extension ProjectSession {
   func cardDefinitionDraft(_ k: CardKey) -> DefinitionDraft? {
     let p = path(k)
     guard let id = p.last, let prefix = projectPrefix(Array(p.dropLast())) else { return nil }
-    return prefix.isEmpty ? confirmedDefinitionDrafts[id] : external(prefix)?.definitions[id]
+    if !prefix.isEmpty { return external(prefix)?.definitions[id] }
+    guard let card = confirmedDefinitions[id] else { return nil }
+    return DefinitionDraft(card: card, meta: confirmedDefinitionMeta[id])
   }
 
   /// The Card's settings (its _card.json).

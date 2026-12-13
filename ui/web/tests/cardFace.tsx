@@ -17,6 +17,7 @@ page.matchMedia ??= () => ({ matches: false, addEventListener() {} })
 page.EventSource ??= class { addEventListener() {} close() {} }
 const { CardGeometry, Stage, STAGE_INFO } = await import('../src/model/canvasKit')
 const { ProjectSession } = await import('../src/model/session')
+const { Scene } = await import('../src/model/canvas')
 const { cardState } = await import('../src/model/cardRunState')
 const { stageProgressOf } = await import('../src/model/stagePipeline')
 const { formatShortDuration, relativeAge } = await import('../src/model/format')
@@ -51,6 +52,30 @@ const long = card('a long name of a Card '.repeat(6))
   for (const d of [running, queued, succeeded, failed, long]) assert.deepEqual(new CardGeometry(d).size, size, d.title)
   const g = new CardGeometry(card())
   assert.ok(g.face && !g.summary, 'the description is on hover')
+}
+
+{
+  // A scene shares one dependency pass, even when the waiting set is empty.
+  const s = new ProjectSession('/p', 'k', 'p')
+  const ids = ['source', 'middle', 'sink']
+  const connections = ['middle', 'sink'].map((id, i) => ({
+    from: { card: ids[i], port: 'out' }, to: { card: id, port: 'in' },
+  }))
+  s.project = parse(projectFixture({ canvas: { cards: ids.map(id => ({ id })), connections } }))
+  for (const id of ids) s.confirmedDefinitions.set(id, parse(cardFixture('code')))
+  let passes = 0
+  const waiting = s.draftWaiting.bind(s)
+  s.draftWaiting = scope => { passes++; return waiting(scope) }
+  const ready = new Scene(s, [])
+  for (const id of ids) assert.equal(ready.data(id).result, undefined)
+  assert.equal(passes, 1)
+  s.confirmedDefinitions.set('source', parse(cardFixture('draft')))
+  const blocked = new Scene(s, [])
+  assert.equal(blocked.data('source').result, undefined)
+  assert.equal(blocked.data('middle').result, 'Draft のため実行しない')
+  assert.equal(blocked.data('sink').result, 'Draft のため実行しない')
+  assert.equal(passes, 2)
+  assert.equal(s.nodeData('sink').result, blocked.data('sink').result)
 }
 
 {

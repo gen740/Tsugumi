@@ -66,9 +66,9 @@ extension ProjectSession {
   /// Whether a Card does not run because it needs a Draft's output: a
   /// connected input fed by a Draft or a Card waiting on one (the core
   /// leaves the same Cards out of a run).
-  func waitsOnDraft(_ k: CardKey) -> Bool {
-    let scope = Array(path(k).dropLast())
-    return draftWaiting(in: scope).contains(path(k).last ?? k)
+  private func waitsOnDraft(_ k: CardKey, waiting: Set<String>?) -> Bool {
+    let parts = path(k)
+    return (waiting ?? draftWaiting(in: Array(parts.dropLast()))).contains(parts.last ?? k)
   }
 
   /// Card ids of a scope that do not run because of a Draft.
@@ -198,7 +198,7 @@ extension ProjectSession {
   }
 
   func nodeData(_ k: CardKey, definition: JSONValue? = nil, notes: JSONValue? = nil,
-                outputs: [PortData]? = nil, wiring: CardWiring? = nil) -> CardNodeData {
+                outputs: [PortData]? = nil, wiring: CardWiring? = nil, waiting: Set<String>? = nil) -> CardNodeData {
     let kind = definition.map(definitionKind) ?? self.kind(k)
     let state = cardStates[k]
     let batch = executionBatch(k)
@@ -234,7 +234,7 @@ extension ProjectSession {
       title: title, kind: kind,
       symbol: kind.displaySymbol(def?["symbol"]?.string),
       summary: summary, inputs: marks(ports.inputs, output: false), outputs: marks(outputs ?? ports.outputs, output: true),
-      result: state == nil && kind != .draft && waitsOnDraft(k) ? String(localized: "Draft のため実行しない") : nil,
+      result: state == nil && kind != .draft && waitsOnDraft(k, waiting: waiting) ? String(localized: "Draft のため実行しない") : nil,
       activity: state?.transfer ?? state.flatMap(ExecutionActivityText.init)?.short ?? state?.executionState?.pendingLabel,
       state: kind == .subgraph ? compositeState(k) : canvasCardState(k), executionList: executionList, stage: empty ? nil : stageProgress(k),
       invocation: empty ? 0 : state?.invocation ?? 0, runContinues: runActive, runMark: (state != nil || batch != nil ? runMark(runStatus) : nil),

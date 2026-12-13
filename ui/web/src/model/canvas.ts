@@ -69,6 +69,7 @@ const contains = (r: Rect, p: Pt) => p.x >= r.x && p.x <= r.x + r.width && p.y >
 /** Everything a canvas draws and hit-tests, computed once per update. */
 export class Scene {
   readonly cardKeys: CardKey[]
+  private waiting?: Set<string>
   private wiring?: ReturnType<ProjectSession['canvasWiring']>
   private readonly origins = new Map<CardKey, Pt>()
   private readonly lit = new Set<string>()
@@ -85,7 +86,10 @@ export class Scene {
   data(k: CardKey): CardNodeData {
     let d = this.datas.get(k)
     if (!d) {
-      d = this.session.nodeData(k, { wiring: this.wiring ??= this.session.canvasWiring(this.scope) })
+      d = this.session.nodeData(k, {
+        waiting: this.waiting ??= this.session.draftWaiting(this.scope),
+        wiring: this.wiring ??= this.session.canvasWiring(this.scope),
+      })
       this.datas.set(k, d)
     }
     return d

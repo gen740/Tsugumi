@@ -219,13 +219,14 @@ export abstract class SessionDocument extends SessionConnection {
   cardDefinitionDraft(k: CardKey): DefinitionDraft | undefined {
     const sp = this.split(k)
     if (!sp) return undefined
-    return sp.prefix === '' ? this.confirmedDefinitionDrafts.get(sp.id) : this.external(sp.prefix)?.definitions.get(sp.id)
+    if (sp.prefix) return this.external(sp.prefix)?.definitions.get(sp.id)
+    const card = this.confirmedDefinitions.get(sp.id)
+    return card === undefined ? undefined : { card, meta: this.confirmedDefinitionMeta.get(sp.id) }
   }
 
   /** The Card's settings (its _card.json). */
   cardDefinition(k: CardKey): J | undefined {
-    const d = this.cardDefinitionDraft(k)
-    return d?.card
+    return this.cardDefinitionDraft(k)?.card
   }
 
   /** The Card's notes: {title, description, content, comments}. */

@@ -205,8 +205,9 @@ struct GraphCanvas: View {
     // The nodes, both ends of every wire and hit testing share this pass's
     // measurements. Rebuild them together when the observed session changes.
     let wiring = session.canvasWiring(in: tab.scope)
+    let waiting = session.draftWaiting(in: tab.scope)
     for k in cardKeys {
-      let data = session.nodeData(k, wiring: wiring[k] ?? CardWiring())
+      let data = session.nodeData(k, wiring: wiring[k] ?? CardWiring(), waiting: waiting)
       layout.measuredCards[k] = MeasuredCard(data: data, geometry: CardGeometry(data), position: session.placedPosition(k))
     }
     return layout
@@ -1384,7 +1385,7 @@ struct GraphCanvas: View {
   private func hoverContent(_ t: HoverTarget) -> HoverBubble.Content {
     switch t {
     case .card(let k):
-      let d = session.nodeData(k)
+      let d = measuredCards[k]?.data ?? session.nodeData(k)
       var details = session.cardDetails(k)
       if debug.showKeys { details.lines.append("key: \(k)") }
       let stage = d.stage?.failed?.stage ?? session.cardStates[k]?.stage ?? .execute
