@@ -55,21 +55,38 @@ public extension RPCClient {
 
   /// Reads a whole file in chunks at the selected revision or hash.
   func readFile(path: String, atRev: UInt64?, ifHash: String? = nil) async throws -> Data {
-    var out = Data()
-    var offset: UInt64 = 0
-    while true {
+    try await readPages { offset in
       let r = Tsugumi_RPC_ProjectFileReadRequestT()
       r.path = path
       r.atRev = atRev
       r.ifHash = ifHash
       r.offset = offset
       r.limitBytes = 1 << 20
-      let c: Tsugumi_RPC_FileContentT = try await call(.projectfilereadrequest, r)
-      out.append(contentsOf: c.bytes)
-      offset = c.nextOffset ?? offset
-      if c.eof == true { break }
+      return try await call(.projectfilereadrequest, r)
     }
-    return out
+  }
+
+  private func readPages(_ read: (UInt64) async throws -> Tsugumi_RPC_FileContentT) async throws -> Data {
+    var out = Data()
+    var size: UInt64?
+    while true {
+      try Task.checkCancellation()
+      let offset = UInt64(out.count)
+      let page = try await read(offset)
+      let next = offset + UInt64(page.bytes.count)
+      guard let total = page.sizeBytes, size == nil || size == total, page.offset == offset,
+            page.nextOffset == next, next <= total, page.eof == (next == total),
+            next == total || next > offset else {
+        throw RPCError.protocolViolation("invalid file page")
+      }
+      if size == nil {
+        size = total
+        // Bound the initial allocation even for a very large remote member.
+        if next < total { out.reserveCapacity(Int(min(total, 64 << 20))) }
+      }
+      out.append(contentsOf: page.bytes)
+      if next == total { return out }
+    }
   }
 
   func experimentPlan(rev: UInt64, trigger: String) async throws -> Tsugumi_RPC_RunPlanResultT {
@@ -179,10 +196,8 @@ public extension RPCClient {
   }
 
   func readArtifact(id: String, member: String?, openAnyway: Bool = false) async throws -> Data {
-    var out = Data()
-    var offset: UInt64 = 0
     var hash: String?
-    while true {
+    return try await readPages { offset in
       let r = Tsugumi_RPC_ArtifactReadRequestT()
       r.artifactId = id
       r.openAnyway = openAnyway
@@ -193,11 +208,8 @@ public extension RPCClient {
         throw RPCFailure(kind: .integrityError, diagnostic: String(localized: "読み込み中に成果物が変更されました。"))
       }
       hash = c.hash
-      out.append(contentsOf: c.bytes)
-      offset = c.nextOffset ?? offset
-      if c.eof == true { break }
+      return c
     }
-    return out
   }
 
   /// One page of the view file pinned to the open session.

@@ -176,7 +176,7 @@ const value = () => {
       call: async (type: R.RequestPayload, request: R.ArtifactReadRequestT) => {
         assert.equal(type, R.RequestPayload.ArtifactReadRequest)
         requests.push(request)
-        return Object.assign(new R.FileContentT(), { bytes: [104, 105], eof: true, broken: true })
+        return Object.assign(new R.FileContentT(), { bytes: new Uint8Array([104, 105]), eof: true, broken: true })
       },
     },
   } as unknown as ProjectSession

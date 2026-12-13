@@ -68,6 +68,8 @@ export interface Transport {
   onClose?: (reason: string) => void
 }
 
+export type FilePage = Omit<R.FileContentT, 'bytes' | 'pack'> & { bytes: Uint8Array }
+
 export interface LiveDisplayUpdate {
   creditId?: bigint
   session: string
@@ -149,7 +151,7 @@ export class RPCClient {
   }
 
   private async dispatch(frame: Uint8Array, timeoutMs: number): Promise<{
-    valueType: R.ReplyPayload; value: ReplyT['value']
+    valueType: R.ReplyPayload; value: ReplyT['value'] | FilePage
   }> {
     if (this._closed) throw disconnected()
     const bytes = await this.transport.call(frame, timeoutMs)
@@ -157,6 +159,14 @@ export class RPCClient {
     const message = Message.getRootAsMessage(new ByteBuffer(bytes))
     const wire = message.payload(new Reply()) as Reply
     const type = wire.valueType()
+    // Keep bulk bytes in the reply buffer. unpack() expands them into a JS number array.
+    if (type === R.ReplyPayload.FileContent) {
+      const page = wire.value(new R.FileContent()) as R.FileContent
+      return { valueType: type, value: {
+        name: page.name(), hash: page.hash(), sizeBytes: page.sizeBytes(), offset: page.offset(),
+        nextOffset: page.nextOffset(), bytes: page.bytesArray()!, eof: page.eof(), broken: page.broken(),
+      } }
+    }
     if (type === R.ReplyPayload.LogSlice) {
       const slice = wire.value(new R.LogSlice()) as R.LogSlice
       return new ReplyT(type, new R.LogSliceT(
@@ -226,17 +236,8 @@ export class RPCClient {
 
   /** Reads a whole file in chunks at the selected revision. */
   async readFile(path: string, atRev: bigint): Promise<Uint8Array> {
-    const parts: Uint8Array[] = []
-    let offset = 0n
-    for (;;) {
-      const r = Object.assign(new R.ProjectFileReadRequestT(), { path, atRev, offset, limitBytes: 1 << 20 })
-      const c = await this.call<R.FileContentT>(RequestPayload.ProjectFileReadRequest, r)
-      parts.push(Uint8Array.from(c.bytes))
-      offset = c.nextOffset ?? offset
-      if (c.eof) break
-    }
-    const out = concat(parts)
-    return out
+    return readPages(offset => this.call<FilePage>(RequestPayload.ProjectFileReadRequest,
+      Object.assign(new R.ProjectFileReadRequestT(), { path, atRev, offset, limitBytes: 1 << 20 })))
   }
 
   run(baseRev: bigint, opId: string, card: string[], propagate: boolean, origin = 'ui', reuseRecorded: boolean | null = null) {
@@ -295,45 +296,38 @@ export class RPCClient {
     }
     return out
   }
-  async *artifactChunks(artifactId: string, member: string | null, openAnyway = false, prefixBytes?: number, expectedHash?: string) {
-    let offset = 0n
+  private artifactPage(artifactId: string, member: string | null, openAnyway: boolean, prefixBytes?: number, expectedHash?: string) {
     let hash = expectedHash
-    for (;;) {
+    return async (offset: bigint) => {
       const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, openAnyway, offset, limitBytes: prefixBytes ?? null })
-      const c = await this.call<R.FileContentT>(RequestPayload.ArtifactReadRequest, r)
-      if (hash !== undefined && hash !== s(c.hash))
+      const page = await this.call<FilePage>(RequestPayload.ArtifactReadRequest, r)
+      if (hash !== undefined && hash !== s(page.hash))
         throw new RPCFailure({ kind: D.FailureKind.integrity_error, diagnostic: L('読み込み中に成果物が変更されました。') })
-      hash = s(c.hash)
-      yield Uint8Array.from(c.bytes)
-      if (prefixBytes !== undefined || c.eof) return
-      if (c.nextOffset == null || c.nextOffset <= offset) throw new Error(L('成果物を最後まで読み込めませんでした。'))
-      offset = c.nextOffset
+      hash = s(page.hash)
+      return page
     }
   }
+
+  async *artifactChunks(artifactId: string, member: string | null, openAnyway = false, prefixBytes?: number, expectedHash?: string) {
+    const read = this.artifactPage(artifactId, member, openAnyway, prefixBytes, expectedHash)
+    for await (const page of filePages(read, prefixBytes !== undefined)) yield page.bytes
+  }
+
   async readArtifact(artifactId: string, member: string | null, prefixBytes?: number, openAnyway = false): Promise<Uint8Array> {
-    const parts: Uint8Array[] = []
-    for await (const bytes of this.artifactChunks(artifactId, member, openAnyway, prefixBytes)) parts.push(bytes)
-    return parts.length === 1 ? parts[0] : concat(parts)
+    return readPages(this.artifactPage(artifactId, member, openAnyway, prefixBytes), prefixBytes !== undefined)
   }
   async readCardView(session: string, signal: AbortSignal): Promise<string> {
     return new TextDecoder().decode(await this.readCardViewBytes(session, signal))
   }
 
   async readCardViewBytes(session: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
-    const parts: Uint8Array[] = []
-    let offset = 0n
-    for (;;) {
+    return readPages(async offset => {
       signal.throwIfAborted()
       const request = Object.assign(new R.CardViewReadRequestT(), { session, offset })
-      const page = await this.call<R.FileContentT>(RequestPayload.CardViewReadRequest, request)
+      const page = await this.call<FilePage>(RequestPayload.CardViewReadRequest, request)
       signal.throwIfAborted()
-      const next = page.nextOffset ?? offset
-      if (!page.eof && next <= offset)
-        throw new RPCError('protocol', L('ビューの内容を最後まで読み込めませんでした。'))
-      parts.push(Uint8Array.from(page.bytes))
-      if (page.eof) return concat(parts)
-      offset = next
-    }
+      return page
+    })
   }
 
   sendView(session: string, to: string, bytes: Uint8Array) {
@@ -413,16 +407,35 @@ export class RPCClient {
 export const cardPath = (segments: string[]) => new D.CardPathT([...segments])
 export const segs = (p: D.CardPathT | null | undefined): string[] => (p?.segments ?? []).map((x) => s(x))
 
-/** DocumentChange builders. */
-function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
-  const n = parts.reduce((a, p) => a + p.length, 0)
-  const out = new Uint8Array(n)
-  let o = 0
-  for (const p of parts) {
-    out.set(p, o)
-    o += p.length
+type ReadPage = (offset: bigint) => Promise<FilePage>
+
+async function* filePages(read: ReadPage, prefix: boolean) {
+  let offset = 0n
+  let size: bigint | null = null
+  let hash: string | undefined
+  for (;;) {
+    const page = await read(offset)
+    size ??= page.sizeBytes
+    hash ??= s(page.hash)
+    const next = offset + BigInt(page.bytes.length)
+    if (size == null || page.sizeBytes !== size || page.offset !== offset || page.nextOffset !== next ||
+        next > size || page.eof !== (next === size) || (!prefix && !page.eof && next === offset) || s(page.hash) !== hash)
+      throw new RPCError('protocol', L('ファイルを読み込めませんでした'))
+    yield page
+    if (prefix || page.eof) return
+    offset = next
   }
-  return out
+}
+
+/** Allocate the final buffer once. A prefix never reserves the full member size. */
+async function readPages(read: ReadPage, prefix = false): Promise<Uint8Array<ArrayBuffer>> {
+  let result: Uint8Array<ArrayBuffer> | undefined
+  for await (const page of filePages(read, prefix)) {
+    if (!result && (prefix || page.eof)) return page.bytes.slice()
+    result ??= new Uint8Array(Number(page.sizeBytes))
+    result.set(page.bytes, Number(page.offset))
+  }
+  return result!
 }
 
 export async function sha256Hex(data: Uint8Array): Promise<string> {
