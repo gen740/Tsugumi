@@ -181,8 +181,6 @@ export interface CardNodeData {
   worker?: string
 }
 
-export const isRouting = (d: CardNodeData) => d.kind === 'merge' || d.kind === 'collect'
-
 export type CardShape = 'card' | 'merge' | 'collect' | 'start' | 'checkpoint'
 const shapeOf = (k: CardKind): CardShape =>
   k === 'trigger' ? 'start' : k === 'merge' || k === 'collect' || k === 'checkpoint' ? k : 'card'

@@ -82,7 +82,7 @@ const scope: string[] = []
 const canvas = Object.assign(new Observable(), {
   camera, viewport: { x: 0, y: 0, width: innerWidth, height: innerHeight }, tab: new Observable(),
   screen: ({ x, y }: { x: number; y: number }) => ({ x: x * camera.zoom + camera.x, y: y * camera.zoom + camera.y }),
-  scene: () => ({ session: project, scope, cardKeys: ['a'], obstacles: () => [], outlineRect: () => ({ x: 0, y: 10, width: 120, height: 80 }) }),
+  scene: () => ({ session: project, scope, cardKeys: [[...scope, 'a'].join('/')], obstacles: () => [], outlineRect: () => ({ x: 0, y: 10, width: 120, height: 80 }) }),
 }) as unknown as import('../src/model/canvas').CanvasController
 const render = () => flushSync(() => root.render(<ProjectCardViews session={project as unknown as ProjectSession} canvas={canvas} />))
 function open(session: string, mode: number, type = ViewType.html, width = 0, height = 0) {

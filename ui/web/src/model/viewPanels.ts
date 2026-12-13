@@ -1,6 +1,5 @@
 import { type Rect, union } from './canvasKit'
 import type { Scene } from './canvas'
-import { key, path } from './documentValues'
 import type { LiveView } from './liveViews'
 import { viewFrames } from './viewFrames'
 
@@ -8,10 +7,10 @@ import { viewFrames } from './viewFrames'
 export function panelRects(scene: Scene, arrange = false): Map<LiveView, Rect> {
   const result = new Map<LiveView, Rect>()
   if (!scene.session.liveViews?.size) return result
-  const scope = key(scene.scope)
+  const cards = new Set(scene.cardKeys)
   const fresh: LiveView[] = []
   for (const view of scene.session.liveViews.values()) {
-    if (key(path(view.card).slice(0, -1)) !== scope || !scene.cardKeys.includes(view.card)) continue
+    if (!cards.has(view.card)) continue
     const frame = viewFrames.frame(view, 0)
     if (frame.placement !== 'panel' || frame.minimized) continue
     if (frame.panel && !arrange) result.set(view, frame.panel)

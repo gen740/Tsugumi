@@ -29,7 +29,7 @@ export function ProjectCardViews({ session, canvas }: { session: ProjectSession;
   const area = canvas?.viewport
   const views = [...session.liveViews.values()]
   const frames = views.map((view, index) => viewFrames.frame(view, index))
-  const panels = canvas && area && views.length ? panelRects(canvas.scene()) : undefined
+  const panels = canvas && area && frames.some(f => f.placement === 'panel' && !f.minimized) ? panelRects(canvas.scene()) : undefined
 
   // Focus inside an html view's frame never reaches this document as a click.
   useEffect(() => {
