@@ -151,7 +151,7 @@ export class RPCClient {
   }
 
   private async dispatch(frame: Uint8Array, timeoutMs: number): Promise<{
-    valueType: R.ReplyPayload; value: ReplyT['value'] | FilePage
+    valueType: R.ReplyPayload; value: ReplyT['value'] | FilePage | Uint8Array
   }> {
     if (this._closed) throw disconnected()
     const bytes = await this.transport.call(frame, timeoutMs)
@@ -160,6 +160,10 @@ export class RPCClient {
     const wire = message.payload(new Reply()) as Reply
     const type = wire.valueType()
     // Keep bulk bytes in the reply buffer. unpack() expands them into a JS number array.
+    if (type === R.ReplyPayload.RunViewPictureContent) {
+      const picture = wire.value(new R.RunViewPictureContent()) as R.RunViewPictureContent
+      return { valueType: type, value: picture.pngArray()!.slice() }
+    }
     if (type === R.ReplyPayload.FileContent) {
       const page = wire.value(new R.FileContent()) as R.FileContent
       return { valueType: type, value: {
@@ -236,8 +240,8 @@ export class RPCClient {
 
   /** Reads a whole file in chunks at the selected revision. */
   async readFile(path: string, atRev: bigint): Promise<Uint8Array> {
-    return readPages(offset => this.call<FilePage>(RequestPayload.ProjectFileReadRequest,
-      Object.assign(new R.ProjectFileReadRequestT(), { path, atRev, offset, limitBytes: 1 << 20 })))
+    return readPages(filePages(offset => this.call<FilePage>(RequestPayload.ProjectFileReadRequest,
+      Object.assign(new R.ProjectFileReadRequestT(), { path, atRev, offset, limitBytes: 1 << 20 }))))
   }
 
   run(baseRev: bigint, opId: string, card: string[], propagate: boolean, origin = 'ui', reuseRecorded: boolean | null = null) {
@@ -275,10 +279,11 @@ export class RPCClient {
       }),
     )
   }
-  async artifacts(runId: string, card: string[] | null = null): Promise<R.ArtifactInfoT[]> {
+  async artifacts(runId: string, card: string[] | null = null, signal?: AbortSignal): Promise<R.ArtifactInfoT[]> {
     const out: R.ArtifactInfoT[] = []
     let cursor: string | null = null
     do {
+      signal?.throwIfAborted()
       const r: R.ArtifactListRequestT = Object.assign(new R.ArtifactListRequestT(), { runId, card: card ? cardPath(card) : null, cursor, limit: 500 })
       const page: R.ArtifactPageT = await this.call<R.ArtifactPageT>(RequestPayload.ArtifactListRequest, r)
       out.push(...page.artifacts)
@@ -296,38 +301,27 @@ export class RPCClient {
     }
     return out
   }
-  private artifactPage(artifactId: string, member: string | null, openAnyway: boolean, prefixBytes?: number, expectedHash?: string) {
-    let hash = expectedHash
-    return async (offset: bigint) => {
-      const r = Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, openAnyway, offset, limitBytes: prefixBytes ?? null })
-      const page = await this.call<FilePage>(RequestPayload.ArtifactReadRequest, r)
-      if (hash !== undefined && hash !== s(page.hash))
-        throw new RPCFailure({ kind: D.FailureKind.integrity_error, diagnostic: L('読み込み中に成果物が変更されました。') })
-      hash = s(page.hash)
-      return page
-    }
+  private artifactPages(artifactId: string, member: string | null, openAnyway: boolean, prefixBytes?: number,
+                        expectedHash?: string, signal?: AbortSignal) {
+    return filePages(offset => this.call<FilePage>(RequestPayload.ArtifactReadRequest,
+      Object.assign(new R.ArtifactReadRequestT(), { artifactId, member, openAnyway, offset, limitBytes: prefixBytes ?? null })),
+      { prefix: prefixBytes !== undefined, artifact: true, expectedHash, signal })
   }
 
   async *artifactChunks(artifactId: string, member: string | null, openAnyway = false, prefixBytes?: number, expectedHash?: string) {
-    const read = this.artifactPage(artifactId, member, openAnyway, prefixBytes, expectedHash)
-    for await (const page of filePages(read, prefixBytes !== undefined)) yield page.bytes
+    for await (const { page } of this.artifactPages(artifactId, member, openAnyway, prefixBytes, expectedHash)) yield page.bytes
   }
 
-  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number, openAnyway = false): Promise<Uint8Array> {
-    return readPages(this.artifactPage(artifactId, member, openAnyway, prefixBytes), prefixBytes !== undefined)
+  async readArtifact(artifactId: string, member: string | null, prefixBytes?: number, openAnyway = false, signal?: AbortSignal): Promise<Uint8Array> {
+    return readPages(this.artifactPages(artifactId, member, openAnyway, prefixBytes, undefined, signal))
   }
   async readCardView(session: string, signal: AbortSignal): Promise<string> {
     return new TextDecoder().decode(await this.readCardViewBytes(session, signal))
   }
 
   async readCardViewBytes(session: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
-    return readPages(async offset => {
-      signal.throwIfAborted()
-      const request = Object.assign(new R.CardViewReadRequestT(), { session, offset })
-      const page = await this.call<FilePage>(RequestPayload.CardViewReadRequest, request)
-      signal.throwIfAborted()
-      return page
-    })
+    return readPages(filePages(offset => this.call<FilePage>(RequestPayload.CardViewReadRequest,
+      Object.assign(new R.CardViewReadRequestT(), { session, offset })), { signal }))
   }
 
   sendView(session: string, to: string, bytes: Uint8Array) {
@@ -362,9 +356,8 @@ export class RPCClient {
   }
 
   async readRunViewPicture(runId: string, session: string): Promise<Uint8Array<ArrayBuffer>> {
-    const content = await this.call<R.RunViewPictureContentT>(RequestPayload.RunViewPictureReadRequest,
+    return this.call<Uint8Array<ArrayBuffer>>(RequestPayload.RunViewPictureReadRequest,
       new R.RunViewPictureReadRequestT(runId, session))
-    return Uint8Array.from(content.png)
   }
 
   viewCredit(subscriptionId: string, session: string, bytes: number, creditId: bigint) {
@@ -409,29 +402,38 @@ export const segs = (p: D.CardPathT | null | undefined): string[] => (p?.segment
 
 type ReadPage = (offset: bigint) => Promise<FilePage>
 
-async function* filePages(read: ReadPage, prefix: boolean) {
+async function* filePages(read: ReadPage, { prefix, artifact, expectedHash, signal }: {
+  prefix?: boolean; artifact?: boolean; expectedHash?: string; signal?: AbortSignal
+} = {}) {
   let offset = 0n
   let size: bigint | null = null
-  let hash: string | undefined
+  let hash = expectedHash
   for (;;) {
+    signal?.throwIfAborted()
     const page = await read(offset)
+    signal?.throwIfAborted()
     size ??= page.sizeBytes
     hash ??= s(page.hash)
+    if (s(page.hash) !== hash) {
+      if (artifact) throw new RPCFailure({ kind: D.FailureKind.integrity_error, diagnostic: L('読み込み中に成果物が変更されました。') })
+      throw new RPCError('protocol', L('ファイルを読み込めませんでした'))
+    }
     const next = offset + BigInt(page.bytes.length)
     if (size == null || page.sizeBytes !== size || page.offset !== offset || page.nextOffset !== next ||
-        next > size || page.eof !== (next === size) || (!prefix && !page.eof && next === offset) || s(page.hash) !== hash)
+        next > size || page.eof !== (next === size) || (!prefix && !page.eof && next === offset))
       throw new RPCError('protocol', L('ファイルを読み込めませんでした'))
-    yield page
-    if (prefix || page.eof) return
+    const last = prefix || page.eof
+    yield { page, last }
+    if (last) return
     offset = next
   }
 }
 
 /** Allocate the final buffer once. A prefix never reserves the full member size. */
-async function readPages(read: ReadPage, prefix = false): Promise<Uint8Array<ArrayBuffer>> {
+async function readPages(pages: ReturnType<typeof filePages>): Promise<Uint8Array<ArrayBuffer>> {
   let result: Uint8Array<ArrayBuffer> | undefined
-  for await (const page of filePages(read, prefix)) {
-    if (!result && (prefix || page.eof)) return page.bytes.slice()
+  for await (const { page, last } of pages) {
+    if (!result && last) return page.bytes.slice()
     result ??= new Uint8Array(Number(page.sizeBytes))
     result.set(page.bytes, Number(page.offset))
   }

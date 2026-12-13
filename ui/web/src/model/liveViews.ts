@@ -4,6 +4,7 @@ import type { CardKey } from './documentValues'
 
 export const ViewMode = { panel: 0, window: 1, fullscreen: 2 } as const
 
+/** Delivery transfers ownership of the byte buffer to the single listener. */
 export type ViewMessage = { bytes: Uint8Array<ArrayBuffer>; complete?: () => void; at?: number }
 
 export interface LiveViewRenderer {
@@ -41,6 +42,7 @@ export class LiveView {
   get placed() { return this.mode === ViewMode.window && (this.flags & 8) !== 0 }
 
   setRecipient(card: string, registered: boolean) {
+    if (this.closed) return
     if (registered) this.recipients.add(card)
     else this.recipients.delete(card)
     this.renderer?.setRecipient(card, registered)
@@ -55,7 +57,8 @@ export class LiveView {
     this.renderer = renderer
     for (const card of this.recipients) renderer.setRecipient(card, true)
     return () => {
-      if (this.renderer === renderer) this.renderer = undefined
+      if (this.renderer !== renderer) return
+      this.renderer = undefined
       renderer.dispose()
     }
   }
@@ -124,9 +127,8 @@ export class LiveViews extends Map<string, LiveView> {
     return true
   }
 
-  /** The pictures of a Card's view with this name, which a live view of it replaces. */
-  pictures(card: CardKey, name: string) {
-    return [...this.values()].filter(view => view.picture && view.card === card && view.name === name)
+  removePictures(match: (view: LiveView) => boolean) {
+    for (const view of this.values()) if (view.picture && match(view)) this.close(view.session)
   }
 
   reset() {

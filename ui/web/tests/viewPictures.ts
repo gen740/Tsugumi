@@ -116,5 +116,17 @@ notify(R.NotificationPayload.ViewClosed, new R.ViewClosedT(again))
 await settle()
 assert.equal(session.liveViews.get(again), undefined)
 assert.equal(sent.length, 1)
+// A new live renderer wins even if a previous run's PNG is still downloading.
+let finish!: (png: Uint8Array<ArrayBuffer>) => void
+let started!: () => void
+const reading = new Promise<void>(resolve => { started = resolve })
+client.readRunViewPicture = () => new Promise(resolve => { finish = resolve; started() })
+const showing = session.showRunPictures(run)
+await reading
+open(again, 'table', ViewType.html)
+finish(captured.slice())
+await showing
+assert.equal(session.liveViews.has(html), false)
+assert.equal(session.liveViews.get(again)?.live, true)
 session.liveViews.reset()
 console.log('view pictures: run-end freeze, recorded pictures, replacement and deletion passed')

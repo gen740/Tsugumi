@@ -90,7 +90,8 @@ function useCardRuns(session: ProjectSession, card: CardKey, artifactsOnly: bool
       const page = await rpc.history(path(card), artifactsOnly, limit, after ?? null)
       if (request !== generation.current) return
       const byId = new Map<string, R.RunSummaryT>()
-      for (const row of after ? [...runs, ...page.runs] : page.runs) {
+      if (after) for (const row of runs) byId.set(s(row.status!.runId), row)
+      for (const row of page.runs) {
         const id = sOpt(row.status?.runId)
         if (id) byId.set(id, row)
       }
@@ -428,29 +429,29 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
     select()
     setListing(true)
     if (!rpc || !runId) { setListing(false); return }
-    let alive = true
-    void rpc.artifacts(runId, path(cardKey)).then(rows => {
-      if (!alive) return
+    const controller = new AbortController()
+    void rpc.artifacts(runId, path(cardKey), controller.signal).then(rows => {
+      if (controller.signal.aborted) return
       setArtifacts(rows)
       select(rows[0]?.broken ? undefined : rows[0])
     }).catch(e => {
-      if (alive) setError(rpcErrorText(e))
-    }).finally(() => { if (alive) setListing(false) })
-    return () => { alive = false }
+      if (!controller.signal.aborted) setError(rpcErrorText(e))
+    }).finally(() => { if (!controller.signal.aborted) setListing(false) })
+    return () => { controller.abort() }
   }, [runId, cardKey, session.rpc, session.recordingRevision, session.lastFinished, attempt, listAttempt])
   useEffect(() => {
     setPreview(undefined)
     if (!session.rpc || !selected || !member || needsChoice) return
     let url: string | undefined
-    let alive = true
+    const controller = new AbortController()
     const entry = selected.members.find(m => s(m.path) === member)
     if (!entry) return
     const size = Number(entry.sizeBytes)
     const ext = member.split('.').pop()?.toLowerCase() ?? ''
     const htmlPreview = canPreviewArtifactHTML(member, size)
     const prefix = 256 * 1024
-    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix, openAnyway).then((data) => {
-      if (!alive) return
+    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix, openAnyway, controller.signal).then((data) => {
+      if (controller.signal.aborted) return
       const html = htmlPreview ? artifactHTML(member, data) : undefined
       if (html !== undefined) {
         setPreview({ kind: 'html', html })
@@ -466,9 +467,9 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
         }
       }
       setError(undefined)
-    }).catch((e) => alive && readFailed(e, selected))
+    }).catch((e) => !controller.signal.aborted && readFailed(e, selected))
     return () => {
-      alive = false
+      controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -486,9 +487,9 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
 
   const q = search.toLowerCase()
   const mark = runMark(runs.find(r => s(r.status?.runId) === runId))
-  const matches = (m: R.ArtifactMemberT) => !q || s(m.path).toLowerCase().includes(q)
-  const matching = artifacts.filter(a => !q || a.members.some(matches))
-  const members = (selected?.members ?? []).filter(matches)
+  const matches = (m: R.ArtifactMemberT) => s(m.path).toLowerCase().includes(q)
+  const matching = q ? artifacts.filter(a => a.members.some(matches)) : artifacts
+  const members = (q ? selected?.members.filter(matches) : selected?.members) ?? []
   return (
     <div className="col fill">
       <div className="row gap8 center pad6 border-bottom">

@@ -87,6 +87,7 @@ assert.deepEqual(credits.map(c => c.creditId), [99n], 'credit waits for presenta
 const seen: [string, number[]][] = []
 const capture = (session: string) => (message: ViewMessage) => {
   seen.push([session, [...message.bytes]])
+  structuredClone(message.bytes, { transfer: [message.bytes.buffer] })
   message.complete?.()
 }
 const off = a.listen(capture(first))
@@ -154,6 +155,12 @@ await assert.rejects(stalled.readFile('plot', 3n), { code: 'protocol' })
 const invalid = withPageEdit(page => { if (page.offset) page.hash = 'changed' })
 await assert.rejects(invalid.readArtifact('artifact', 'plot'), { kind: D.FailureKind.integrity_error })
 await assert.rejects(invalid.readFile('plot', 3n), { code: 'protocol' })
+
+const preview = new AbortController()
+let pages = 0
+const interrupted = withPageEdit(() => { pages++; preview.abort() })
+await assert.rejects(interrupted.readArtifact('artifact', 'plot', undefined, false, preview.signal), { name: 'AbortError' })
+assert.equal(pages, 1, 'leaving a preview stops the remaining pages')
 
 const controller = new AbortController()
 assert.equal(await client.readCardView(second, controller.signal), new TextDecoder().decode(source))

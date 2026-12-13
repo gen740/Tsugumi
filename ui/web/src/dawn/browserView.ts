@@ -162,8 +162,8 @@ export class BrowserView implements LiveViewRenderer {
       return
     }
     const id = ++this.nextId
-    const bytes = message.bytes.slice()
-    this.requests.set(id, () => message.complete?.())
+    const { bytes, complete } = message
+    this.requests.set(id, () => complete?.())
     this.post({ type: 'message', id, bytes, at: message.at ?? this.now() }, [bytes.buffer])
   }
 
