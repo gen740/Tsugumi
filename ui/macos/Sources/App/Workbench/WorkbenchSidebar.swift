@@ -6,9 +6,9 @@ import TsugumiRPC
 /// of its own) and the Cards shown in the current scope.
 struct WorkbenchSidebar: View {
   @Environment(\.openSettings) private var openSettings
-  @Bindable var workspace: Workspace
+  let workspace: Workspace
   let session: ProjectSession
-  @Bindable var tab: WorkflowTab
+  let tab: WorkflowTab
   let onSwitchProject: (() -> Void)?
   @State private var defSearch = ""
   /// Expanded tree nodes; kept across searches and reloads.
@@ -20,27 +20,31 @@ struct WorkbenchSidebar: View {
       if let onSwitchProject {
         homeButton(onSwitchProject)
       }
-      List(selection: Binding(get: { tab.selection }, set: { tab.selection = $0 })) {
-        ScopeRow(workspace: workspace, session: session, tab: tab, scope: [], depth: 0)
-        Section {
-          definitions
-        } header: {
-          HStack {
-            Text("Card を追加")
-            Spacer()
-            Button { importProject() } label: { Image(systemName: "square.and.arrow.down.on.square") }
-              .buttonStyle(.borderless)
-              .disabled(!session.isEditable)
-              .help("他のプロジェクトを取り込む（externals にコピーして Card in Card として置きます）")
-              .accessibilityLabel("プロジェクトを取り込む")
-              .padding(.trailing, 10)
+      // Keep the recursive tree and the changing Card groups out of an
+      // NSTableView delegate update. Only materialize rows near the viewport.
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 5) {
+            ScopeRow(workspace: workspace, session: session, tab: tab, scope: [])
+            HStack {
+              Text("Card を追加")
+              Spacer()
+              Button { importProject() } label: { Image(systemName: "square.and.arrow.down.on.square") }
+                .buttonStyle(.borderless)
+                .disabled(!session.isEditable)
+                .help("他のプロジェクトを取り込む（externals にコピーして Card in Card として置きます）")
+                .accessibilityLabel("プロジェクトを取り込む")
+            }
+            .sidebarHeading()
+            definitions
+            Text("表示中の Card").sidebarHeading()
+            VisibleCards(session: session, tab: tab, proxy: proxy)
+              .id(tab.id)
           }
-        }
-        Section("表示中の Card") {
-          VisibleCards(session: session, tab: tab)
+          .padding(.horizontal, 12).padding(.vertical, 6)
         }
       }
-      .listStyle(.sidebar)
+      .background(.regularMaterial)
       .safeAreaInset(edge: .bottom, spacing: 0) {
         // The settings window (⌘,) at this project's settings. The versions
         // open from the status bar's revision.
@@ -95,7 +99,6 @@ struct WorkbenchSidebar: View {
       } label: {
         Label(name, systemImage: "shippingbox").lineLimit(1)
       }
-      .selectionDisabled()
     }
     // Definition folders without a Card (left over).
     let unplaced = session.unplacedDefinitions.filter { defSearch.isEmpty || (session.displayName(key([$0])).localizedCaseInsensitiveContains(defSearch) || $0.localizedCaseInsensitiveContains(defSearch)) }
@@ -113,7 +116,6 @@ struct WorkbenchSidebar: View {
       } label: {
         Label("配置されていない定義", systemImage: "tray").font(.callout).foregroundStyle(.secondary)
       }
-      .selectionDisabled()
     }
   }
 
@@ -144,7 +146,6 @@ struct WorkbenchSidebar: View {
     .onTapGesture(count: 2) { if session.isEditable { add() } }
     .help(help + String(localized: "（ダブルクリックまたは Canvas へドラッグ）"))
     .contextMenu { Button("Canvas に追加") { add() }.disabled(!session.isEditable) }
-    .selectionDisabled()
   }
 
   private var dropPoint: CGPoint {
@@ -192,6 +193,12 @@ enum DefinitionDrag {
 
 }
 
+private extension View {
+  func sidebarHeading() -> some View {
+    font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 10)
+  }
+}
+
 /// One scope in the hierarchy, with its child workflows.
 struct ScopeRow: View {
   @Environment(\.openWindow) private var openWindow
@@ -199,7 +206,6 @@ struct ScopeRow: View {
   let session: ProjectSession
   let tab: WorkflowTab
   let scope: [String]
-  let depth: Int
   @State private var expanded = true
 
   var body: some View {
@@ -219,16 +225,44 @@ struct ScopeRow: View {
       Button("新しいタブで開く") { workspace.openTab(scope) }
       Button("別ウインドウで開く") { openWindow(id: "workflow", value: WorkflowRef(path: session.identity.url.path, scope: scope)) }
     }
-    .selectionDisabled()
     if children.isEmpty {
       row
     } else {
       DisclosureGroup(isExpanded: $expanded) {
         ForEach(children, id: \.self) { c in
-          ScopeRow(workspace: workspace, session: session, tab: tab, scope: c, depth: depth + 1)
+          ScopeRow(workspace: workspace, session: session, tab: tab, scope: c)
         }
       } label: { row }
     }
+  }
+}
+
+/// Ranges follow display order, including grouped Cards. The canvas may
+/// replace the selection between keyboard or pointer events.
+struct SidebarSelection {
+  private var anchor: CardKey?
+  private var cursor: CardKey?
+
+  func next(in order: [CardKey], selected: Set<CardKey>, down: Bool) -> CardKey? {
+    guard !order.isEmpty else { return nil }
+    let current = cursor.flatMap { selected.contains($0) ? order.firstIndex(of: $0) : nil }
+      ?? order.firstIndex(where: selected.contains)
+    let index = current.map { min(max(0, $0 + (down ? 1 : -1)), order.count - 1) } ?? (down ? 0 : order.count - 1)
+    return order[index]
+  }
+
+  mutating func select(_ k: CardKey, in order: [CardKey], selected: Set<CardKey>, extend: Bool, toggle: Bool) -> Set<CardKey> {
+    var selected = selected
+    let base = anchor.flatMap { selected.contains($0) ? $0 : nil } ?? order.first(where: selected.contains)
+    if extend, let base, let a = order.firstIndex(of: base), let b = order.firstIndex(of: k) {
+      anchor = base
+      selected = Set(order[min(a, b)...max(a, b)])
+    } else {
+      anchor = k
+      selected = toggle ? selected.symmetricDifference([k]) : [k]
+    }
+    cursor = k
+    return selected
   }
 }
 
@@ -239,28 +273,66 @@ struct VisibleCards: View {
   let session: ProjectSession
   let tab: WorkflowTab
 
+  let proxy: ScrollViewProxy
+  @State private var navigation = SidebarSelection()
+  @FocusState private var focused: Bool
+
   var body: some View {
     let ids = session.cards(in: tab.scope).compactMap { $0["id"]?.string }
-    let groups = session.groups(in: tab.scope)
-    let grouped = Set(groups.flatMap { ($0["cards"]?.array ?? []).compactMap(\.string) })
-    if ids.isEmpty { Text("Card はありません").foregroundStyle(.secondary) }
-    ForEach(groups.compactMap { g in g["id"]?.string.map { (g, $0) } }, id: \.1) { g, gid in
-      let members = (g["cards"]?.array ?? []).compactMap(\.string).filter(ids.contains)
-      if !members.isEmpty {
-        Label(g["name"]?.string ?? String(localized: "グループ"), systemImage: "rectangle.3.group")
-          .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-          .selectionDisabled()
-        ForEach(members, id: \.self) { id in row(id, indent: true) }
-      }
+    let available = Set(ids)
+    let groups = session.groups(in: tab.scope).compactMap { g -> (id: String, title: String, members: [String])? in
+      guard let id = g["id"]?.string else { return nil }
+      let members = (g["cards"]?.array ?? []).compactMap(\.string).filter(available.contains)
+      guard !members.isEmpty else { return nil }
+      return (id, g["name"]?.string ?? String(localized: "グループ"), members)
     }
-    ForEach(ids.filter { !grouped.contains($0) }, id: \.self) { id in row(id, indent: !groups.isEmpty) }
+    let members = groups.flatMap(\.members)
+    let grouped = Set(members)
+    let rest = ids.filter { !grouped.contains($0) }
+    let order = (members + rest).map { key(tab.scope + [$0]) }
+    LazyVStack(alignment: .leading, spacing: 2) {
+      if ids.isEmpty { Text("Card はありません").foregroundStyle(.secondary) }
+      ForEach(groups, id: \.id) { group in
+        Label(group.title, systemImage: "rectangle.3.group")
+          .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        ForEach(group.members, id: \.self) { id in row(id, indent: true, order: order) }
+      }
+      ForEach(rest, id: \.self) { id in row(id, indent: !groups.isEmpty, order: order) }
+    }
+    .focusable(!order.isEmpty)
+    .focused($focused)
+    .focusEffectDisabled()
+    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+      guard let k = navigation.next(in: order, selected: tab.selection, down: press.key == .downArrow) else { return .ignored }
+      select(k, in: order, extend: press.modifiers.contains(.shift), toggle: false)
+      proxy.scrollTo(k)
+      return .handled
+    }
   }
 
-  private func row(_ id: String, indent: Bool) -> some View {
+  private func row(_ id: String, indent: Bool, order: [CardKey]) -> some View {
     let k = key(tab.scope + [id])
+    let selected = tab.selection.contains(k)
     return VisibleCardRow(session: session, tab: tab, cardKey: k)
       .padding(.leading, indent ? 10 : 0)
-      .tag(k)
+      .padding(.horizontal, 6).padding(.vertical, 4)
+      .background(selected ? Color.accentColor.opacity(focused ? 0.3 : 0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
+      .contentShape(Rectangle())
+      .onTapGesture {
+        focused = true
+        let flags = NSEvent.modifierFlags
+        select(k, in: order, extend: flags.contains(.shift), toggle: flags.contains(.command))
+      }
+      .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+      .accessibilityAction { select(k, in: order, extend: false, toggle: false) }
+      .id(k)
+  }
+
+  private func select(_ k: CardKey, in order: [CardKey], extend: Bool, toggle: Bool) {
+    tab.selection = navigation.select(k, in: order, selected: tab.selection, extend: extend, toggle: toggle)
+    if tab.selection.contains(k) {
+      NotificationCenter.default.post(name: .canvasReveal, object: tab.id, userInfo: ["card": k])
+    }
   }
 }
 
@@ -299,10 +371,6 @@ struct VisibleCardRow: View {
       }
     }
     .contentShape(Rectangle())
-    .onTapGesture {
-      tab.selection = [cardKey]
-      NotificationCenter.default.post(name: .canvasReveal, object: tab.id, userInfo: ["card": cardKey])
-    }
     .accessibilityElement(children: .combine)
     .accessibilityLabel("\(session.displayName(cardKey)), \(kind.label), \(state.map { $0.state.label } ?? String(localized: "未実行"))")
   }

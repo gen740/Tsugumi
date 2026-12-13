@@ -5,6 +5,23 @@ import Testing
 import TsugumiLauncher
 import TsugumiTestSupport
 
+@Test func sidebarSelectionFollowsDisplayOrderAndCanvasChanges() {
+  var navigation = SidebarSelection()
+  let order = ["c", "a", "d", "b"]
+  #expect(navigation.next(in: [], selected: [], down: true) == nil)
+  #expect(navigation.next(in: order, selected: [], down: false) == "b")
+  var selection = navigation.select("d", in: order, selected: [], extend: false, toggle: false)
+  selection = navigation.select("c", in: order, selected: selection, extend: true, toggle: false)
+  #expect(selection == ["c", "a", "d"])
+  #expect(navigation.next(in: order, selected: selection, down: false) == "c")
+  selection = navigation.select("a", in: order, selected: selection, extend: true, toggle: false)
+  #expect(selection == ["a", "d"])
+  selection = navigation.select("a", in: order, selected: selection, extend: false, toggle: true)
+  #expect(selection == ["d"])
+  #expect(navigation.next(in: order, selected: ["b"], down: false) == "d")
+  #expect(navigation.select("d", in: order, selected: ["b"], extend: true, toggle: false) == ["d", "b"])
+}
+
 @MainActor @Test func closingAWorkspaceReleasesTheTabAndSessionDuringLayout() async throws {
   let directory = try SyncTests.project()
   defer { try? FileManager.default.removeItem(at: directory) }

@@ -38,6 +38,7 @@ import TsugumiAgentClient
 ///   openproject <folder>            (as the open panel of the window in front answers)
 ///   openexternal <path>             (as Finder's "Open With" hands it to the window in front)
 ///   window <n>                      (later steps act on the n-th main window)
+///   lifetime                        (weak counts for projects left with home, plus registered sessions)
 ///   mainwindows                     (a line per main window: its project, connection, run, unsaved edits)
 ///   closewindow                     (as the window's close button)
 ///   viewdetach <card path>          (its view panel opens in a window, as the panel's window button)
@@ -147,6 +148,9 @@ final class UIScript {
       if let s = workspace?.session, s.connected { break }
       try? await Task.sleep(for: .milliseconds(100))
     }
+    let seenSessions = NSHashTable<ProjectSession>.weakObjects()
+    let seenTabs = NSHashTable<WorkflowTab>.weakObjects()
+    let seenChats = NSHashTable<ChatController>.weakObjects()
     for line in lines {
       let w = line.split(separator: " ").map(String.init)
       guard let cmd = w.first, !cmd.hasPrefix("#"), cmd != "nowait" else { continue }
@@ -157,7 +161,7 @@ final class UIScript {
       case "wait": try? await Task.sleep(for: .milliseconds(Int((Double(w[1]) ?? 1) * 1000)))
       case "waitconnect":
         for _ in 0..<900 where !(workspace?.session?.connected ?? false) { try? await Task.sleep(for: .milliseconds(100)) }
-      case "sidebar": workspace?.columns = w[1] == "hide" ? .detailOnly : .all
+      case "sidebar": workspace?.showSidebar = w[1] != "hide"
       case "chat": workspace?.showChat = w[1] == "show"
       case "size":
         if let win = mainWindow, let width = Double(w[1]), let height = Double(w[2]) {
@@ -220,7 +224,16 @@ final class UIScript {
         NotificationCenter.default.post(name: .versionHover, object: Int(w[1]) ?? 0)
       case "explainer": request = .explainer
       case "debugpanel": request = .debug
-      case "home": if let w = workspace { AppModel.shared.leaveProject(in: w) }
+      case "home":
+        if let w = workspace, let session {
+          seenSessions.add(session)
+          for tab in w.tabs { seenTabs.add(tab) }
+          for chat in AppModel.shared.openChats where chat.session === session { seenChats.add(chat) }
+          AppModel.shared.leaveProject(in: w)
+        }
+      case "lifetime":
+        say("live sessions=\(seenSessions.allObjects.count) tabs=\(seenTabs.allObjects.count) "
+          + "chats=\(seenChats.allObjects.count) registered=\(AppModel.shared.sessions.count)")
       case "newproject": request = .newProject
       case "openproject": request = .project(URL(fileURLWithPath: w.dropFirst().joined(separator: " ")))
       case "openexternal": request = .openExternal(URL(fileURLWithPath: w.dropFirst().joined(separator: " ")))

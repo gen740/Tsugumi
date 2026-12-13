@@ -71,15 +71,12 @@ struct TopStripButtonStyle: ButtonStyle {
   }
 }
 
-/// Shows or hides the sidebar, in place of the split view's own button, so it
-/// is one of the strip's controls (TopStripButtonStyle).
 struct SidebarToggle: View {
-  @Binding var columns: NavigationSplitViewVisibility
+  @Binding var shown: Bool
 
   var body: some View {
-    let shown = columns != .detailOnly
     Button {
-      withAnimation { columns = shown ? .detailOnly : .all }
+      withAnimation { shown.toggle() }
     } label: { Image(systemName: "sidebar.left") }
       .buttonStyle(TopStripButtonStyle())
       .help(shown ? "サイドバーを隠す" : "サイドバーを表示")

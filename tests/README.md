@@ -134,6 +134,25 @@ TSUGUMI_UI_TRUSTED_FOLDER=/absolute/trials ui/macos/tools/run-ui.sh dist/Tsugumi
 
 Like the script's `setting` command, this registers a host setting, which remains until removed in Settings. Supply `TSUGUMI_HOST_STATE` to select an isolated host for a trial when needed. A direct scripted launch can use: `open -g -n --env TSUGUMI_UI_SCRIPT=/absolute/trial.script --env TSUGUMI_UI_TRUSTED_FOLDER=/absolute/trials --env TSUGUMI_HOST_STATE=/absolute/output/host-core dist/Tsugumi.app`. The trust input is ignored without a readable UI script and is never read from a project. Scripts and smoke runs leave the app in the background, including when an existing project window is selected.
 
+To check project teardown, open an idle, saved project in a single main window and use this UI script. Repeat the block from `openproject` with the sidebar and chat both shown and hidden. Replace `PROJECT_PATH` with the same absolute path.
+
+```text
+waitconnect
+sidebar hide
+chat hide
+home
+wait 1
+openproject PROJECT_PATH
+waitconnect
+sidebar show
+chat show
+home
+wait 2
+lifetime
+```
+
+Expect `live sessions=0 tabs=0 chats=0 registered=0` in `ui.log` and no `reentrant operation in its NSTableView delegate` in `app.out`. The first three counts track weak references captured on each `home`. The last counts all registered project sessions. Another window or an unsaved edit can legitimately keep a session open.
+
 To show the RPC Trace tab in the Mac debug panel and permit recording in newly launched host and native project cores, use:
 
 ```sh

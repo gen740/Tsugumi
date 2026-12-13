@@ -3,50 +3,40 @@ import SwiftUI
 import TsugumiLauncher
 import TsugumiRPC
 
-/// The split view and its column visibility belong to the window. Replace
-/// both columns in place when a project closes, including a hidden sidebar.
+/// Keep sidebar preferences on the window, but remove the entire split on Home.
+/// A collapsed navigation column can retain its last project and button actions.
 struct WorkspaceSplit<Home: View>: View {
   @Bindable var workspace: Workspace
   let onSwitchProject: (() -> Void)?
   @Environment(AppModel.self) private var model
   @ViewBuilder let home: () -> Home
   @State private var safeTop: CGFloat = 0
-
-  private var columns: Binding<NavigationSplitViewVisibility> {
-    Binding(get: { workspace.session == nil ? .detailOnly : workspace.columns },
-            set: { if workspace.session != nil { workspace.columns = $0 } })
-  }
+  @State private var sidebarWidth: CGFloat = 250
 
   var body: some View {
-    // Sidebar, title and toolbar come from the split view so they never overlap,
-    // whatever the window size, sidebar width or project name.
-    NavigationSplitView(columnVisibility: columns) {
-      if let session = workspace.session, let tab = workspace.active {
-        WorkbenchSidebar(workspace: workspace, session: session, tab: tab, onSwitchProject: onSwitchProject)
-          .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
-          .windowTopStrip(height: safeTop) { WindowDragArea() }
-          // Where the split view's own button was: at the sidebar's end, and
-          // beside the window's buttons while the sidebar is hidden.
-          .toolbar(removing: .sidebarToggle)
-          .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItem { SidebarToggle(columns: $workspace.columns) }
-              .sharedBackgroundVisibility(.hidden)
-          }
-      } else {
-        Color.clear.toolbar(removing: .sidebarToggle)
-      }
-    } detail: {
-      if let session = workspace.session {
+    if let session = workspace.session {
+      HSplitView {
+        if workspace.showSidebar, let tab = workspace.active {
+          WorkbenchSidebar(workspace: workspace, session: session, tab: tab, onSwitchProject: onSwitchProject)
+            .frame(minWidth: 200, idealWidth: sidebarWidth, maxWidth: 380)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+              if (200...380).contains(width) { sidebarWidth = width }
+            }
+            .windowTopStrip(height: safeTop) { WindowDragArea() }
+        }
         WorkflowTabs(chat: model.chat(for: session), workspace: workspace, session: session,
                      safeTop: $safeTop, onSwitchProject: onSwitchProject)
           .id(ObjectIdentifier(session))
-      } else {
-        home()
       }
+      .toolbar {
+        ToolbarItem(placement: .navigation) { SidebarToggle(shown: $workspace.showSidebar) }
+          .sharedBackgroundVisibility(.hidden)
+      }
+      .tsugumiLoading(EnvironmentOverlay.loading(session),
+        onCancel: EnvironmentOverlay.canCancel(session) ? { session.stopEnvironment() } : nil)
+    } else {
+      home()
     }
-    .tsugumiLoading(workspace.session.flatMap(EnvironmentOverlay.loading),
-      onCancel: workspace.session.flatMap { s in EnvironmentOverlay.canCancel(s) ? { s.stopEnvironment() } : nil })
   }
 }
 
