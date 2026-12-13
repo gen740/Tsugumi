@@ -702,6 +702,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `ViewActionRequest` | `project_id: string` (required), `session: string` (required), `action: ViewAction` (required) |
 | `ViewPresentationRequest` | `project_id: string` (required), `window: ViewWindow` (required), `closed: bool` |
 | `ViewActionCompleteRequest` | `request: string` (required), `session: string` (required), `png: [ubyte]`, `error: string` |
+| `CanvasPresentationRequest` | `project_id: string` (required), `session: string` (required), `scope: string`, `closed: bool` |
 | `ExecutionProbeRemeasureRequest` | `id: string` |
 | `CachePushTargetGetRequest` | None |
 | `CachePushTargetPutRequest` | `kind: CachePushKind`, `endpoint: string`, `cache_name: string`, `credential_user: string`, `credential_secret: string`, `clear_credentials: bool` |

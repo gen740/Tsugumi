@@ -52,6 +52,10 @@
       "mutating": true
     },
     {
+      "name": "project_snapshot",
+      "description": "Capture the entire workflow of an open macOS Canvas for this project, including visible inline view panels. Returns the tab scope (slash-separated Card path, empty for root) and a PNG. Unavailable headless, on Web alone or with custom Agent exclusions."
+    },
+    {
       "name": "view_windows",
       "description": "List the open Card view windows of the project, each with its session."
     },
@@ -494,6 +498,10 @@
           {
             "name": "layout",
             "tool": "project_layout"
+          },
+          {
+            "name": "snapshot",
+            "tool": "project_snapshot"
           },
           {
             "name": "make_subgraph",

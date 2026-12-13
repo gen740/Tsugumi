@@ -53,12 +53,13 @@ struct TsugumiLoadingView: View {
   }
 }
 
-#Preview("割合あり") {
-  TsugumiLoadingView(content: LoadingContent(title: "展開中", fraction: 0.62, detail: "508 MB / 820 MB"), onCancel: {})
-    .padding(40)
-}
-
-#Preview("割合なし") {
-  TsugumiLoadingView(content: LoadingContent(title: "修復中"))
-    .padding(40)
+struct TsugumiLoadingViewPreviews: PreviewProvider {
+  static var previews: some View {
+    TsugumiLoadingView(content: LoadingContent(title: "展開中", fraction: 0.62, detail: "508 MB / 820 MB"), onCancel: {})
+      .padding(40)
+      .previewDisplayName("割合あり")
+    TsugumiLoadingView(content: LoadingContent(title: "修復中"))
+      .padding(40)
+      .previewDisplayName("割合なし")
+  }
 }

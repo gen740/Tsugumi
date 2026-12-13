@@ -134,6 +134,59 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   EXPECT_TRUE(!empty->windows() || empty->windows()->size() == 0u);
 }
 
+TEST_F(ViewRpcFixture, CanvasSnapshotRequiresAPresentedTabAndReturnsItsScope) {
+  StartProject();
+  ModelServer model;
+  Configure(model);
+  const auto conversation = Conversation("canvas");
+  EXPECT_EQ(Tool(conversation, "project_snapshot", "{}").Code(), "not_found");
+
+  auto renderer = ConnectHost();
+  auto report = [&](bool closed) {
+    return Call(*renderer, H::RequestPayload::CanvasPresentationRequest,
+                [&](Builder& b) {
+                  return H::CreateCanvasPresentationRequest(
+                             b, b.CreateString(project_id),
+                             b.CreateString(kViewSession),
+                             b.CreateString("nested/inner"), closed)
+                      .Union();
+                });
+  };
+  ASSERT_TRUE(report(false).Code().empty());
+  const auto listed = List();
+  const auto* views = listed.HostValue()->value_as_ViewWindows();
+  ASSERT_NE(views, nullptr);
+  EXPECT_TRUE(!views->windows() || !views->windows()->size());
+  const auto wrong = client::SnapshotView(*host, project_id, kViewSession, 5s).get();
+  EXPECT_EQ(Reply{wrong.bytes}.Code(), "not_found");
+
+  auto capture = std::make_shared<std::promise<H::ViewActionDispatchT>>();
+  auto ready = capture->get_future();
+  renderer->OnEvent([capture](const client::Bytes& bytes) {
+    const auto* event = H::GetMessage(bytes.data())->payload_as_Event();
+    const auto* action = event ? event->value_as_ViewActionDispatch() : nullptr;
+    if (action && action->action_as_CanvasSnapshot())
+      capture->set_value(std::move(
+          *std::unique_ptr<H::ViewActionDispatchT>(action->UnPack())));
+  });
+  model.Queue(AnthropicFamilyTool("capture", "project", "snapshot", "{}"));
+  model.Queue(AnthropicText("Canvas checked."));
+  ASSERT_TRUE(Send(conversation, "Check the workflow.").Code().empty());
+  ASSERT_EQ(ready.wait_for(5s), std::future_status::ready);
+  const auto event = ready.get();
+  EXPECT_EQ(event.session, kViewSession);
+  std::string png;
+  ASSERT_TRUE(crypto::base64_decode(kPng, png));
+  ASSERT_TRUE(Complete(*renderer, event, png).Code().empty());
+  EXPECT_TRUE(WaitUntilIdle(conversation).contains("Canvas checked."));
+  const auto requests = model.Requests();
+  ASSERT_EQ(requests.size(), 2u);
+  EXPECT_TRUE(requests.back().contains("nested/inner"));
+  EXPECT_TRUE(requests.back().contains(kPng));
+  ASSERT_TRUE(report(true).Code().empty());
+  EXPECT_EQ(Tool(conversation, "project_snapshot", "{}").Code(), "not_found");
+}
+
 TEST_F(ViewRpcFixture, TheRendererDisconnectEndsAWaitingSnapshot) {
   StartProject();
   auto renderer = ConnectHost();

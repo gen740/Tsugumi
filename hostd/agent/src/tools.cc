@@ -1494,7 +1494,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
       // rejects a missing or stale revision before executing anything.
     }
   }
-  const bool view_tool = call.name == "view_windows" ||
+  const bool canvas = call.name == "project_snapshot";
+  const bool view_tool = canvas || call.name == "view_windows" ||
                          call.name == "view_input" ||
                          call.name == "view_snapshot";
   const bool execution =
@@ -1637,6 +1638,31 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     // succeed if the on-disk permission widening disappeared while waiting.
     result = LayoutToolFailure(FailureCode::approval_required,
                                "Resume permission decision");
+  } else if (canvas) {
+    // Pixels cannot be filtered like a structured project reply. Check both
+    // sides of the round trip in case the exclusion policy changes during it.
+    const auto check = [&] {
+      const auto base = host::CaptureSaveBase(InspectProject(project, stop));
+      const auto defaults = host::AgentExclude::Defaults();
+      for (const auto& path :
+           host::AgentExclude::Entries(base.files.at("tsugumi.json")))
+        if (!std::ranges::contains(defaults, path))
+          throw Failure(FailureCode::permission_denied,
+                        "Canvas snapshots are unavailable with custom Agent exclusions");
+    };
+    check();
+    H::ViewActionRequestT action;
+    action.project_id = project;
+    action.action.Set(H::CanvasSnapshotT{});
+    const auto response = dependencies.view_action(action, stop);
+    check();
+    result = json::Encode(json::Members{
+        {"reply", json::Quote("CanvasSnapshot")},
+        {"value", json::Encode(json::Members{
+            {"scope", json::Quote(response.scope)},
+            {"png", json::Encode(json::Members{
+                {"base64", json::Quote(crypto::base64(response.png.data(),
+                                                       response.png.size()))}})}})}});
   } else if (view_tool) {
     if (interrupted && call.name == "view_input")
       throw Failure(FailureCode::outcome_unknown,

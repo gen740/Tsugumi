@@ -25,7 +25,7 @@ public enum HostViewInput: Sendable {
 }
 
 public struct HostViewCommand: Sendable {
-  public enum Action: Sendable { case input(HostViewInput), snapshot }
+  public enum Action: Sendable { case input(HostViewInput), snapshot, canvasSnapshot }
 
   public let project: String
   public let session: UUID
@@ -38,6 +38,7 @@ public struct HostViewCommand: Sendable {
     self.session = session
     request = value.request
     if value.action?.type == .viewsnapshot { action = .snapshot }
+    else if value.action?.type == .canvassnapshot { action = .canvasSnapshot }
     else if let input = HostViewInput(value.action) { action = .input(input) }
     else { return nil }
   }
@@ -66,6 +67,16 @@ public extension CoreHostClient {
     request.projectId = project; request.window = window; request.closed = closed
     let _: Tsugumi_Service_AcknowledgementT =
       try await hostCall(.viewpresentationrequest, request, existingOnly: closed)
+  }
+
+  func reportCanvas(project: String, session: UUID, scope: String, closed: Bool = false) async throws {
+    let request = Tsugumi_Host_CanvasPresentationRequestT()
+    request.projectId = project
+    request.session = session.uuidString.lowercased()
+    request.scope = scope
+    request.closed = closed
+    let _: Tsugumi_Service_AcknowledgementT =
+      try await hostCall(.canvaspresentationrequest, request, existingOnly: closed)
   }
 
   func completeViewCommand(_ command: HostViewCommand, png: Data? = nil, error: String? = nil) async throws {

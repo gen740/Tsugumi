@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TsugumiAgentClient
 import TsugumiRPC
 import TsugumiViewPresentation
 
@@ -10,6 +11,8 @@ import TsugumiViewPresentation
 struct GraphCanvas: View {
   @Environment(\.openWindow) private var openWindow
   @Environment(AppPreferences.self) private var prefs
+  @Environment(\.colorScheme) private var colorScheme
+  private var panelImages: [UUID: NSImage]?
   @Bindable var workspace: Workspace
   let session: ProjectSession
   @Bindable var tab: WorkflowTab
@@ -343,6 +346,7 @@ struct GraphCanvas: View {
         return !placed.isEmpty || accepted
       }
       .task(id: opening) { await frameOpening(opening, in: geo.size) }
+      .task(id: snapshotTarget) { await serveSnapshots() }
       .onChange(of: geo.size, initial: true) { old, new in
         size = new
         frameAfterResize(from: old, to: new)
@@ -418,7 +422,7 @@ struct GraphCanvas: View {
 
   private func canvasLayer(_ routed: [RoutedWire]) -> some View {
     // The wires are drawn over the whole of it; the rest is placed in the canvas's own part.
-    let m = Self.overscan
+    let m = panelImages == nil ? Self.overscan : 0
     let toLayer = cam.transform.concatenating(CGAffineTransform(translationX: m, y: m))
     return ZStack(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
@@ -436,7 +440,8 @@ struct GraphCanvas: View {
         return WireDraw(path: path, style: $0.style, dotted: $0.dotted, executionList: $0.executionList,
                         countLabel: count, countAt: count == nil ? nil : path.midPoint, thread: $0.thread, fork: $0.fork?.applying(toLayer))
       },
-                animate: prefs.animateLines && session.runActive, zoom: camera.zoom, presences: session.presences)
+                animate: panelImages == nil && prefs.animateLines && session.runActive,
+                zoom: camera.zoom, presences: panelImages == nil ? session.presences : [])
       ZStack(alignment: .topLeading) { panned(routed) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .coordinateSpace(name: "canvas")
@@ -458,7 +463,7 @@ struct GraphCanvas: View {
     canvasCardViews
     // The Agent at work: threads being drawn and the tsugumi.
     // (one bird per helper while the Agent has work delegated)
-    ForEach(Array(session.presences.enumerated()), id: \.offset) { _, p in
+    ForEach(Array((panelImages == nil ? session.presences : []).enumerated()), id: \.offset) { _, p in
       // One Tsugumi: while the guide's bird is out here (demo mode), the Agent's bird is not drawn too.
       PresenceLayer(presence: p, geometry: presenceGeometry(routed),
                     avatar: GuideController.shared.birdAway(session.identity.url.path) ? .none : prefs.agentAvatar,
@@ -539,7 +544,7 @@ struct GraphCanvas: View {
         moveCardView(opening.id, from: rect.origin, by: by)
       }, onRelease: { by in
         moveCardView(opening.id, from: rect.origin, by: by)
-      })
+      }, snapshot: panelImages?[opening.id])
       .position(screen(rect.center))
       .zIndex(frontCardView == opening.id ? 2 : 1)
     }
@@ -1036,7 +1041,7 @@ struct GraphCanvas: View {
                    start: start, rootStart: rootStart,
                    onRun: { RunActions.runAll(session) },
                    onStop: { Task { await session.cancelRun() } },
-                   draftEdit: draftEdit(k))
+                   draftEdit: panelImages == nil ? draftEdit(k) : nil)
         .modifier(CardWriting(presence: presence, card: k, title: data.title, zoom: zoom))
         .guideTarget("card:\(k)", radius: 12, zoom: zoom)
     }
@@ -1700,16 +1705,112 @@ struct GraphCanvas: View {
     if camera.showsCard(cards, in: old), !camera.showsCard(cards, in: new) { fitAll(in: new) }
   }
 
-  /// Frames everything shown in the scope: Cards, notes,
-  /// groups, the Card in Card bars and the wires (feedback lanes run outside
-  /// the Cards), in the part of the canvas its floating controls leave free.
-  func fitAll(in viewport: CGSize? = nil) {
+  private struct SnapshotTarget: Equatable {
+    let project: String
+    let scope: CardKey
+    let scheme: ColorScheme
+  }
+
+  private var snapshotTarget: SnapshotTarget? {
+    guard showsCardViews, session.connected, session.endpointOverride == nil,
+          let project = session.projectId else { return nil }
+    return SnapshotTarget(project: project, scope: scopeKey, scheme: colorScheme)
+  }
+
+  /// A registration lives only as long as this tab shows this scope.
+  private func serveSnapshots() async {
+    guard let target = snapshotTarget else { return }
+    let host = CoreHostClient.shared
+    let id = UUID()
+    let events = await host.viewEvents()
+    defer {
+      Task { try? await host.reportCanvas(project: target.project, session: id, scope: target.scope, closed: true) }
+    }
+    try? await host.reportCanvas(project: target.project, session: id, scope: target.scope)
+    for await event in events {
+      guard !Task.isCancelled, snapshotTarget == target else { return }
+      switch event {
+      case .connected:
+        try? await host.reportCanvas(project: target.project, session: id, scope: target.scope)
+      case .command(let command):
+        guard command.session == id, command.project == target.project, case .canvasSnapshot = command.action else { continue }
+        do {
+          let png = try await snapshotPNG()
+          try Task.checkCancellation()
+          guard snapshotTarget == target else { return }
+          try? await host.completeViewCommand(command, png: png)
+        } catch {
+          try? await host.completeViewCommand(command, error: "Could not capture the Canvas and all its visible panels")
+        }
+      }
+    }
+  }
+
+  /// Draw the same layers with a private camera. ImageRenderer cannot draw
+  /// WKWebView or Dawn surfaces, so supply each panel's own frame instead.
+  private func snapshotPNG() async throws -> Data {
+    var images: [UUID: NSImage] = [:]
+    for (opening, _) in canvasCardViewRects {
+      try Task.checkCancellation()
+      images[opening.id] = try await session.cardViews.panelImage(opening.id)
+    }
+    try Task.checkCancellation()
+    guard canvasCardViewRects.allSatisfy({ images[$0.0.id] != nil }) else { throw CancellationError() }
+    var layout = settledLayout
+    layout.panelImages = images
+    layout.layoutCamera = (0, 0, 1)
+    let wires = layout.routedWires()
+    let bounds = layout.contentBounds(wires)
+    return try Self.renderSnapshot(bounds: bounds) { camera in
+      var frame = layout
+      frame.layoutCamera = (camera.x, camera.y, camera.zoom)
+      return frame.canvasLayer(wires)
+        .background(CanvasGrid(camera: camera, show: prefs.showGrid, size: prefs.gridSize))
+        .background(Color(nsColor: .textBackgroundColor))
+        .environment(prefs)
+        .environment(\.colorScheme, colorScheme)
+    }
+  }
+
+  private enum SnapshotError: Error { case invalidBounds, encodingFailed }
+
+  static func renderSnapshot<Content: View>(bounds: CGRect, draw: (CanvasCamera) -> Content) throws -> Data {
+    let rect = bounds.isNull ? CGRect(x: 0, y: 0, width: 320, height: 180) : bounds.insetBy(dx: -32, dy: -32)
+    guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite
+    else { throw SnapshotError.invalidBounds }
+    // Limit the logical drawing area too, so sparse workflows cannot make
+    // the grid iterate over an arbitrarily large empty space.
+    let zoom = min(1, 2560 / max(rect.width, rect.height))
+    let camera = CanvasCamera(x: -rect.minX * zoom, y: -rect.minY * zoom, zoom: zoom)
+    let width = max(1, rect.width * zoom), height = max(1, rect.height * zoom)
+    let renderer = ImageRenderer(content: draw(camera).frame(width: width, height: height))
+    renderer.scale = min(2, 2560 / max(width, height))
+    // Keep the encoded image within the Agent's 10 MB base64 budget.
+    for _ in 0..<3 {
+      guard let image = renderer.cgImage,
+            let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+      else { break }
+      if png.count <= 7_500_000 { return png }
+      renderer.scale *= 0.65
+    }
+    throw SnapshotError.encodingFailed
+  }
+
+  private func contentBounds(_ wires: [RoutedWire]) -> CGRect {
     var rect = cardKeys.reduce(CGRect.null) { $0.union(cardRect($1)) }
     for n in session.notes(in: tab.scope) { rect = rect.union(noteRect(n)) }
     for (_, view) in canvasCardViewRects { rect = rect.union(view) }
     for g in session.groups(in: tab.scope) { rect = rect.union(groupRect(g)) }
     if let b = boundary { rect = rect.union(b.top).union(b.bottom) }
-    for w in routedWires() { rect = rect.union(w.path.boundingRect) }
+    for w in wires { rect = rect.union(w.path.boundingRect) }
+    return rect
+  }
+
+  /// Frames everything shown in the scope: Cards, notes,
+  /// groups, the Card in Card bars and the wires (feedback lanes run outside
+  /// the Cards), in the part of the canvas its floating controls leave free.
+  func fitAll(in viewport: CGSize? = nil) {
+    let rect = contentBounds(routedWires())
     let viewport = viewport ?? size
     guard !rect.isNull, viewport.width > 0, viewport.height > 0 else { return }
     var c = CanvasCamera()

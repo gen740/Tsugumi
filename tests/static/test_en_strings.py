@@ -101,7 +101,7 @@ def swift_literals(source):
                 key, start = string(start, match[1], match[2])
                 # Xcode preview names and scripted chat samples are developer data.
                 prefix = source[source.rfind("\n", 0, match.start()) + 1:match.start()].rstrip()
-                if not (prefix.endswith(('#Preview(', '.summaryJa =')) or 'showSample(question:' in prefix):
+                if not (prefix.endswith(('#Preview(', '.previewDisplayName(', '.summaryJa =')) or 'showSample(question:' in prefix):
                     keys.add(key)
             elif depth and token == '(':
                 depth += 1

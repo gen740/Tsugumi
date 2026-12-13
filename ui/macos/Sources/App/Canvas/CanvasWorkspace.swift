@@ -150,6 +150,7 @@ struct CanvasCardPanel: View {
   let onPress: () -> Void
   let onDrag: (CGSize) -> Void
   let onRelease: (CGSize) -> Void
+  var snapshot: NSImage? = nil
 
   var body: some View {
     VStack(spacing: 0) {
@@ -160,9 +161,11 @@ struct CanvasCardPanel: View {
           .padding(.leading, 8 * zoom)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
           .overlay {
-            CardViewDragHandle(onPress: onPress, onDrag: onDrag, onRelease: onRelease,
-                               onDoubleClick: detach)
-              .accessibilityHidden(true)
+            if snapshot == nil {
+              CardViewDragHandle(onPress: onPress, onDrag: onDrag, onRelease: onRelease,
+                                 onDoubleClick: detach)
+                .accessibilityHidden(true)
+            }
           }
           .help("ドラッグで移動、ダブルクリックで別ウインドウに表示")
         Button(action: detach) {
@@ -177,7 +180,10 @@ struct CanvasCardPanel: View {
       .font(.system(size: NSFont.preferredFont(forTextStyle: .caption1).pointSize * zoom))
       .foregroundStyle(.secondary)
       .frame(height: 20 * zoom)
-      if presentation.isPicture(opening.id) {
+      if let snapshot {
+        Image(nsImage: snapshot).resizable().scaledToFit()
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if presentation.isPicture(opening.id) {
         CardViewPanelContent(presentation: presentation, id: opening.id)
           .overlay { CardViewDragHandle(onDoubleClick: detach).accessibilityHidden(true) }
       } else {

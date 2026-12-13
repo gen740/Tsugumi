@@ -21,6 +21,8 @@ extension ProjectSession {
         let png: Data?
         do {
           switch command.action {
+          case .canvasSnapshot:
+            return  // The mounted GraphCanvas owns this request.
           case .snapshot:
             png = try await cardViews.snapshot(session: command.session)
           case .input(let input):

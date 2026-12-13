@@ -59,6 +59,12 @@ swiftenv=(env -i HOME="$HOME" TSUGUMI_CLIENT_LIB_DIR="$repo/build-host/client" P
 # Contents/Resources. The native build system's looks only next to the app
 # and in the build folder, so its app crashes on any other Mac.
 build_opts=(-c release --build-system swiftbuild --arch arm64)
+# The standalone Command Line Tools omit SwiftUIMacros, which the macOS 27
+# SDK needs even for @State. Use the bundled 26 SDK for local CLT builds.
+if [ "$channel" = dev ] && [ "$(xcode-select -p)" = /Library/Developer/CommandLineTools ] &&
+   [ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ]; then
+  build_opts+=(--sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk)
+fi
 "${swiftenv[@]}" bash "$repo/ui/macos/tools/check-plugin-warnings.sh"
 (cd "$repo/ui/macos" && "${swiftenv[@]}" swift build "${build_opts[@]}" --product Tsugumi)
 (cd "$repo/vm/macos/runtime" && "${swiftenv[@]}" swift build "${build_opts[@]}" --product tsugumi-vmhost)

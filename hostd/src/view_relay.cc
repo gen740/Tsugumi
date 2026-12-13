@@ -63,6 +63,9 @@ auto Validate(const H::ViewActionUnion& action) -> void {
         InvalidAction();
       return;
     }
+    case H::ViewAction::CanvasSnapshot:
+      if (!action.AsCanvasSnapshot()) InvalidAction();
+      return;
     case H::ViewAction::ViewSnapshot:
       if (!action.AsViewSnapshot()) InvalidAction();
       return;
@@ -80,6 +83,8 @@ auto ViewRelay::Report(ConnId owner, const H::ViewPresentationRequest& report)
     throw Failure(FailureCode::invalid_request, "Invalid Card view session");
   std::lock_guard lock(mutex_);
   const auto existing = windows_.find(address);
+  if (existing != windows_.end() && existing->second.canvas_scope)
+    throw Failure(FailureCode::invalid_request, "Duplicate view session");
   if (report.closed()) {
     if (existing != windows_.end()) Leave(existing, owner);
     return;
@@ -95,6 +100,24 @@ auto ViewRelay::Report(ConnId owner, const H::ViewPresentationRequest& report)
     throw Failure(FailureCode::invalid_request, "Invalid Card view window");
   auto window = std::unique_ptr<H::ViewWindowT>(info.UnPack());
   windows_.emplace(address, Window{{owner}, std::move(*window)});
+}
+
+auto ViewRelay::Report(ConnId owner, const H::CanvasPresentationRequest& report)
+    -> void {
+  const Address address{report.project_id()->str(), report.session()->str()};
+  if (!IsSession(address.second))
+    throw Failure(FailureCode::invalid_request, "Invalid Canvas session");
+  std::lock_guard lock(mutex_);
+  if (report.closed()) {
+    const auto it = windows_.find(address);
+    if (it != windows_.end() && it->second.canvas_scope) Leave(it, owner);
+    return;
+  }
+  const auto scope = report.scope() ? report.scope()->str() : "";
+  auto [it, added] = windows_.try_emplace(address, Window{{owner}, {}, 0, scope});
+  if (!added && (it->second.canvas_scope != scope ||
+                 it->second.owners.front() != owner))
+    throw Failure(FailureCode::invalid_request, "Duplicate Canvas session");
 }
 
 // One presenting connection lets go. Its unfinished requests fail; the window
@@ -138,7 +161,8 @@ auto ViewRelay::List(const std::string& project) -> H::ViewWindowsT {
   H::ViewWindowsT result;
   for (auto it = windows_.lower_bound({project, ""});
        it != windows_.end() && it->first.first == project; ++it)
-    result.windows.push_back(std::make_unique<H::ViewWindowT>(it->second.info));
+    if (!it->second.canvas_scope)
+      result.windows.push_back(std::make_unique<H::ViewWindowT>(it->second.info));
   return result;
 }
 
@@ -146,17 +170,24 @@ auto ViewRelay::Execute(const H::ViewActionRequestT& request,
                         const Deliver& send, std::stop_token stop)
     -> H::ViewActionResultT {
   Validate(request.action);
-  if (!IsSession(request.session))
-    throw Failure(FailureCode::invalid_request, "Invalid Card view session");
-  const Address address{request.project_id, request.session};
-  const bool snapshot = request.action.type == H::ViewAction::ViewSnapshot;
+  const bool canvas = request.action.type == H::ViewAction::CanvasSnapshot;
+  if (canvas ? !request.session.empty() : !IsSession(request.session))
+    throw Failure(FailureCode::invalid_request, "Invalid view session");
+  const bool snapshot = canvas || request.action.type == H::ViewAction::ViewSnapshot;
   std::unique_lock lock(mutex_);
   if (stop.stop_requested())
     throw Failure(FailureCode::cancelled,
                   "The Card view request was cancelled");
-  const auto window = windows_.find(address);
-  if (window == windows_.end())
-    throw Failure(FailureCode::not_found, "The Card view is no longer open");
+  const auto window = canvas
+      ? std::ranges::find_if(windows_, [&](const auto& entry) {
+          return entry.first.first == request.project_id && entry.second.canvas_scope;
+        })
+      : windows_.find({request.project_id, request.session});
+  if (window == windows_.end() || window->second.canvas_scope.has_value() != canvas)
+    throw Failure(FailureCode::not_found, canvas
+        ? "No macOS workflow Canvas is open for this project"
+        : "The Card view is no longer open");
+  const auto address = window->first;
   if (!snapshot && window->second.info.type != Tsugumi::Data::ViewType::dawn)
     throw Failure(FailureCode::invalid_request,
                   "Only Dawn views receive synthetic input");
@@ -166,10 +197,11 @@ auto ViewRelay::Execute(const H::ViewActionRequestT& request,
   H::ViewActionDispatchT delivery;
   delivery.request = crypto::uuid4();
   delivery.project_id = request.project_id;
-  delivery.session = request.session;
+  delivery.session = address.second;
   delivery.action = request.action;
   auto pending = std::make_shared<Pending>(
       Pending{address, window->second.owners.front(), snapshot, false, {}, {}});
+  if (canvas) pending->result.scope = *window->second.canvas_scope;
   const auto id = delivery.request;
   pending_.emplace(id, pending);
   ++window->second.pending;

@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -23,6 +24,8 @@ class ViewRelay {
 
   auto Report(ConnId owner,
               const Tsugumi::Host::ViewPresentationRequest& report) -> void;
+  auto Report(ConnId owner,
+              const Tsugumi::Host::CanvasPresentationRequest& report) -> void;
   auto Complete(ConnId owner,
                 const Tsugumi::Host::ViewActionCompleteRequest& reply) -> void;
   auto Disconnect(ConnId owner) -> void;
@@ -38,6 +41,7 @@ class ViewRelay {
     std::vector<ConnId> owners;  // In report order: the first serves requests
     Tsugumi::Host::ViewWindowT info;
     size_t pending = 0;
+    std::optional<std::string> canvas_scope = std::nullopt;
   };
   struct Pending {
     Address address;

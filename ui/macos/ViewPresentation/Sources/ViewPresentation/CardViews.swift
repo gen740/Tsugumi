@@ -423,6 +423,14 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
   public var pictures: [CardViewOpening] { views.values.filter { $0.picture != nil }.map(\.opening) }
   public func isPicture(_ id: UUID) -> Bool { views[id]?.picture != nil }
 
+  /// A still for composition without mounting the same native view twice.
+  public func panelImage(_ id: UUID) async throws -> NSImage {
+    if let picture = views[id]?.picture { return picture }
+    let png = try await snapshot(session: id)
+    guard let image = NSImage(data: png) else { throw DawnViewError.snapshotFailed }
+    return image
+  }
+
   public func open(_ opening: CardViewOpening, files: CardViewFiles,
                    send: @escaping @MainActor (String, Data) async throws -> Void) {
     guard views[opening.id] == nil else { return }

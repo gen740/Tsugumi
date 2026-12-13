@@ -247,6 +247,45 @@ private func onePixelPNG() throws -> Data {
   return try #require(bitmap.representation(using: .png, properties: [:]))
 }
 
+@MainActor @Test func workflowSnapshotCompositesPanelPixelsAwayFromTheOrigin() async throws {
+  let presentation = CardViewPresentation()
+  defer { presentation.closeAll() }
+  let panel = opening(type: .picture)
+  let source = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16, bitsPerSample: 8,
+    samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  let rgb = try #require(source.bitmapData)
+  for y in 0..<source.pixelsHigh {
+    for x in 0..<source.pixelsWide {
+      let i = y * source.bytesPerRow + x * 3
+      rgb[i] = 255
+      rgb[i + 1] = 0
+      rgb[i + 2] = 0
+    }
+  }
+  presentation.showPicture(panel, png: try #require(source.representation(using: .png, properties: [:])), run: "r")
+  let image = try await presentation.panelImage(panel.id)
+  let rect = CGRect(x: -500, y: 3000, width: 160, height: 180)
+  let png = try GraphCanvas.renderSnapshot(bounds: rect) { camera in
+    CanvasCardPanel(presentation: presentation, opening: panel, size: rect.size, zoom: camera.zoom,
+                    onPress: {}, onDrag: { _ in }, onRelease: { _ in }, snapshot: image)
+      .position(camera.screen(CGPoint(x: rect.midX, y: rect.midY)))
+  }
+  let result = try #require(NSBitmapImageRep(data: png))
+  let center = try #require(result.colorAt(x: result.pixelsWide / 2, y: result.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+  #expect(center.redComponent > 0.8 && center.greenComponent < 0.2)
+}
+
+@MainActor @Test func workflowSnapshotFitsSparseCanvas() throws {
+  let rect = CGRect(x: -20000, y: -200, width: 50000, height: 400)
+  let png = try GraphCanvas.renderSnapshot(bounds: rect) { camera in
+    #expect(camera.screen(rect.origin).x > 0)
+    #expect(camera.screen(CGPoint(x: rect.maxX, y: rect.maxY)).x < 2560)
+    return Color.white
+  }
+  let result = try #require(NSBitmapImageRep(data: png))
+  #expect(result.pixelsWide == 2560)
+}
+
 @MainActor @Test func zoomedCanvasPicturePreservesSourceDetail() throws {
   NSApplication.shared.setActivationPolicy(.prohibited)
   let presentation = CardViewPresentation()

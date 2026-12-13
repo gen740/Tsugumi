@@ -349,6 +349,8 @@ table ViewWindow {
 }
 /// -> Acknowledgement. Register or withdraw a window on its presenting connection.
 table ViewPresentationRequest { project_id:string (required); window:ViewWindow (required); closed:bool; }
+/// -> Acknowledgement. Register or withdraw the active workflow tab. Scope is the slash-separated Card path, empty for root.
+table CanvasPresentationRequest { project_id:string (required); session:string (required); scope:string; closed:bool; }
 /// -> ViewWindows. List the windows currently presented for one project.
 table ViewWindowsRequest { project_id:string (required); }
 table ViewWindows { windows:[ViewWindow]; }
@@ -358,14 +360,17 @@ table ViewKey { kind:uint; code:uint; modifiers:uint; }
 table ViewText { text:string (required, trace_secret); }
 table ViewGamepad { pad:uint; kind:uint; buttons:uint; lx:float; ly:float; rx:float; ry:float; lt:float; rt:float; }
 table ViewSnapshot {}
-union ViewAction { ViewPointer, ViewKey, ViewText, ViewGamepad, ViewSnapshot }
+// An empty request session selects a presented Canvas of this project.
+// The dispatch carries that Canvas's session.
+table CanvasSnapshot {}
+union ViewAction { ViewPointer, ViewKey, ViewText, ViewGamepad, ViewSnapshot, CanvasSnapshot }
 /// -> ViewActionResult. Send one input event or capture an offscreen PNG of a window.
 table ViewActionRequest {
   project_id:string (required);
   session:string (required);
   action:ViewAction (required);
 }
-table ViewActionResult { png:[ubyte] (trace_secret); }
+table ViewActionResult { png:[ubyte] (trace_secret); scope:string; }
 // The request UUID belongs to this delivery and may be answered once by the
 // connection that reported the window.
 table ViewActionDispatch {
@@ -836,7 +841,7 @@ union RequestPayload {
   CardSecretListRequest, CardSecretSetRequest, HostPathListRequest, HostPathSetRequest,
   RunCategoryDeleteRequest,
   TemplateListRequest, HostTemplateAddRequest,
-  ViewWindowsRequest, ViewActionRequest, ViewPresentationRequest, ViewActionCompleteRequest,
+  ViewWindowsRequest, ViewActionRequest, ViewPresentationRequest, ViewActionCompleteRequest, CanvasPresentationRequest,
   ExecutionProbeRemeasureRequest,
   CachePushTargetGetRequest, CachePushTargetPutRequest,
   HostReleaseRequest,
