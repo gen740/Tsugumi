@@ -10,10 +10,9 @@ final class IdleMemory: @unchecked Sendable {
   private let setTarget: (UInt64) -> Void
   private let snapshot: @Sendable () async throws -> Void
   private var uses = 0
-  private var deadline: DispatchWorkItem?
+  private let timer: DispatchSourceTimer
   private var needsSnapshot = false
   private var restoring: Task<Void, Error>?
-  private var stopped = false
 
   init(queue: DispatchQueue, fullBytes: UInt64, delay: DispatchTimeInterval = .seconds(120),
        setTarget: @escaping (UInt64) -> Void, snapshot: @escaping @Sendable () async throws -> Void) {
@@ -22,14 +21,16 @@ final class IdleMemory: @unchecked Sendable {
     self.fullBytes = fullBytes
     self.setTarget = setTarget
     self.snapshot = snapshot
+    timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.setEventHandler { [weak self] in self?.idle() }
+    timer.activate()
     schedule()
   }
 
   /// After idling, all new users wait for the same response from the guest.
   func hold() -> Task<Void, Error>? {
     uses += 1
-    deadline?.cancel()
-    deadline = nil
+    if uses == 1 { timer.schedule(deadline: .distantFuture) }
     if let restoring { return restoring }
     guard needsSnapshot else { return nil }
     setTarget(fullBytes)
@@ -48,21 +49,20 @@ final class IdleMemory: @unchecked Sendable {
   }
 
   func stop() {
-    stopped = true
-    deadline?.cancel()
-    deadline = nil
+    timer.cancel()
+    restoring?.cancel()
   }
 
   private func schedule() {
     // Keep the page cache over a quick close and reopen of a project.
-    guard uses == 0, !stopped else { return }
-    let item = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.deadline = nil
-      self.needsSnapshot = true
-      self.setTarget(Self.idleBytes)
-    }
-    deadline = item
-    queue.asyncAfter(deadline: .now() + delay, execute: item)
+    guard uses == 0, !timer.isCancelled, fullBytes > Self.idleBytes else { return }
+    // A failed restore never started work. Return its allocation immediately.
+    timer.schedule(deadline: needsSnapshot ? .now() : .now() + delay)
+  }
+
+  private func idle() {
+    guard uses == 0, !timer.isCancelled else { return }
+    needsSnapshot = true
+    setTarget(Self.idleBytes)
   }
 }
