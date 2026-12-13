@@ -1,3 +1,5 @@
+import type { Workspace } from '../model/workspace'
+import { canvasFor } from '../model/canvas'
 // Detail windows (Card settings, history, artifacts, ...) floating inside the
 // page: movable, resizable, stacked; each one shows one project's session.
 import { app, DetailWindow } from '../model/app'
@@ -89,10 +91,11 @@ function FloatingWindow({ w }: { w: DetailWindow }) {
   )
 }
 
-export function WindowHost() {
-  useObserve(app)
+export function WindowHost({ workspace }: { workspace: Workspace }) {
+  useObserve(app, workspace)
   return <>
     {app.windows.map((w) => <FloatingWindow key={w.id} w={w} />)}
-    {[...app.sessions.values()].map(session => <ProjectCardViews key={session.key} session={session} />)}
+    {[...app.sessions.values()].map(session => <ProjectCardViews key={session.key} session={session}
+      canvas={workspace.session === session && workspace.active ? canvasFor(session, workspace.active) : undefined} />)}
   </>
 }

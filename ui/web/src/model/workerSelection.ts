@@ -28,8 +28,9 @@ function workerSelectionReasons(failure?: D.FailureT | null): string[] | undefin
 }
 
 /** What a failure says to a person: a Card that never started because no
- *  worker could be chosen in plain words, any other failure as its diagnostic. */
+ *  worker could be chosen in plain words, with a short summary for environment failures. */
 export function failureText(failure?: D.FailureT | null): string | undefined {
+  if (failure?.kind === D.FailureKind.nix_failed) return L('実行に必要な環境を準備できませんでした。')
   const reasons = workerSelectionReasons(failure)
   if (!reasons) return diagnosticText(failure)
   const head = L('worker を選べなかったため、この Card は開始していません')
@@ -46,3 +47,7 @@ export function diagnosticText(failure?: D.FailureT | null): string | undefined 
  *  because no worker could be chosen; undefined for any other failure. */
 export const notStartedText = (failure?: D.FailureT | null): string | undefined =>
   workerSelectionReasons(failure)?.join(L('、'))
+
+/** An empty diagnostic still identifies a collapsed environment failure. */
+export const buildDiagnosticText = (failure?: D.FailureT | null): string | undefined =>
+  failure?.kind === D.FailureKind.nix_failed ? diagnosticText(failure) ?? '' : undefined

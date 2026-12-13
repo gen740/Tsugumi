@@ -7,7 +7,6 @@ import { dragRects, notifyRequest, type ViewRequest } from '../model/viewRequest
 export type SendHtmlView = (view: LiveView, bytes: Uint8Array<ArrayBuffer>, to: string) => Promise<unknown>
 export type ReadHtmlView = (view: LiveView, signal: AbortSignal) => Promise<string>
 
-/** Each mount owns both frame contexts and the subscription to its view. */
 /** The isolated frame's permissions: the view may write the clipboard and read gamepads. */
 export const viewFrameAllow = 'clipboard-write *; gamepad *'
 
@@ -45,16 +44,18 @@ export function HtmlViewFrame({ view, read, send, request }: {
       outstanding.clear()
     }
     const post = (message: object, transfer: Transferable[] = []) =>
-      target?.contentWindow?.postMessage({ tsugumi: 'view', message }, '*', transfer)
+      target.contentWindow?.postMessage({ tsugumi: 'view', message }, '*', transfer)
     const flush = () => {
       scheduled = false
-      if (loading.signal.aborted || !ready || html === undefined) return
+      if (loading.signal.aborted || !ready) return
       if (!mounted) {
+        if (html === undefined) return
         post({ type: 'mount', html })
+        html = undefined
         mounted = true
       }
       for (const message of pending) {
-        const bytes = message.bytes.slice().buffer
+        const bytes = message.bytes.buffer
         const id = ++ticket
         if (message.complete) outstanding.set(id, message.complete)
         post({ type: 'data', bytes, ticket: id }, [bytes])
@@ -89,7 +90,7 @@ export function HtmlViewFrame({ view, read, send, request }: {
       sending = false
     }
     const receive = (event: MessageEvent) => {
-      if (event.source !== target?.contentWindow) return
+      if (event.source !== target.contentWindow) return
       const data = event.data
       if (data?.tsugumi === 'ready') {
         ready = true
@@ -125,7 +126,7 @@ export function HtmlViewFrame({ view, read, send, request }: {
       }
     }
     window.addEventListener('message', receive)
-    target?.contentWindow?.postMessage({ tsugumi: 'probe' }, '*')
+    target.contentWindow?.postMessage({ tsugumi: 'probe' }, '*')
     setError('')
     setMessageError('')
     void read(view, loading.signal).then(source => {
@@ -140,6 +141,8 @@ export function HtmlViewFrame({ view, read, send, request }: {
     })
     return () => {
       loading.abort()
+      reverse.length = 0
+      html = undefined
       release()
       stop()
       window.removeEventListener('message', receive)

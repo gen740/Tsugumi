@@ -172,7 +172,8 @@ class WorkerProc {
   auto call_inputs(
       CallInputs inputs, uint64_t call_id, std::stop_token cancel,
       std::optional<std::chrono::steady_clock::time_point> deadline,
-      ArtifactOpen open_artifact) -> WorkerOutcome;
+      ArtifactOpen open_artifact, const std::function<void()>& on_progress = {})
+      -> WorkerOutcome;
   auto packed() const -> bool { return packed_; }
   auto next_call_id() -> uint64_t { return ++call_id_; }
   auto call_id() const -> uint64_t { return call_id_; }
@@ -211,11 +212,13 @@ class WorkerProc {
  private:
   // Cleanup after a failure whose diagnostic the caller must preserve.
   auto terminate_after_failure(bool force = false) -> void;
-  auto call_frame(std::string frame, uint64_t call_id, std::stop_token cancel,
+  template <typename Frame>
+  auto call_frame(Frame frame, uint64_t call_id, std::stop_token cancel,
                   std::optional<std::chrono::steady_clock::time_point> deadline,
                   ArtifactOpen open_artifact, bool create_artifacts,
                   std::span<const int> descriptors,
-                  std::shared_ptr<const workerd::SharedBuffer> result)
+                  std::shared_ptr<const workerd::SharedBuffer> result,
+                  const std::function<void()>& on_progress = {})
       -> WorkerOutcome;
   auto start_data_reader() -> void;
   auto stop_data_reader() -> void;

@@ -308,12 +308,18 @@ struct DetailHost<Content: View>: View {
 /// shortcuts (S, A, L, …) are enabled only while the canvas has the focus,
 /// so typing in a text field never triggers them.
 struct WorkbenchCommands: Commands {
-  @FocusedValue(\.projectSession) private var session
+  @FocusedValue(\.projectSession) private var detailSession
   @FocusedValue(\.workspace) private var workspace
-  @FocusedValue(\.workflowTab) private var tab
   @FocusedValue(\.canvasFocused) private var canvasFocused
   @FocusedValue(\.mainWindow) private var mainWindow
   @Environment(\.openWindow) private var openWindow
+
+  // Focus belongs to the window. Resolve its current project and tab together.
+  private var session: ProjectSession? { workspace?.session ?? detailSession }
+  private var tab: WorkflowTab? {
+    guard let workspace, let session = workspace.session, !EnvironmentOverlay.hasProblem(session) else { return nil }
+    return workspace.active
+  }
 
   private var onCanvas: Bool { canvasFocused ?? false }
   private var selected: CardKey? { tab?.selection.sorted().first }
@@ -475,7 +481,6 @@ extension Notification.Name {
 
 struct ProjectSessionKey: FocusedValueKey { typealias Value = ProjectSession }
 struct WorkspaceKey: FocusedValueKey { typealias Value = Workspace }
-struct WorkflowTabKey: FocusedValueKey { typealias Value = WorkflowTab }
 struct CanvasFocusedKey: FocusedValueKey { typealias Value = Bool }
 struct MainWindowKey: FocusedValueKey { typealias Value = Workspace }
 
@@ -487,10 +492,6 @@ extension FocusedValues {
   var workspace: Workspace? {
     get { self[WorkspaceKey.self] }
     set { self[WorkspaceKey.self] = newValue }
-  }
-  var workflowTab: WorkflowTab? {
-    get { self[WorkflowTabKey.self] }
-    set { self[WorkflowTabKey.self] = newValue }
   }
   /// The main window in front, with a project or on Home.
   var mainWindow: Workspace? {

@@ -35,7 +35,12 @@ const notePlace = (s: InstanceType<typeof ProjectSession>, id: string) => noteRe
 {
   // What the marquee touches, and nothing else.
   const { s, near, far, note, tab } = await setup()
-  const items = new Scene(s, []).itemsIn(everything)
+  const scene = new Scene(s, [])
+  assert.deepEqual(scene.visibleCards(everything), [near])
+  assert.deepEqual(scene.visibleCards(everything, far), [near, far])
+  assert.deepEqual(scene.visibleCards({ ...everything, x: 4900 }), [far])
+  assert.deepEqual(scene.visibleCards({ ...everything, width: 0 }), [near, far])
+  const items = scene.itemsIn(everything)
   assert.deepEqual(items.cards, [near])
   assert.deepEqual(items.notes, [note])
 

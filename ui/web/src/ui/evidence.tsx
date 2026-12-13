@@ -10,7 +10,7 @@ import { ProjectSession } from '../model/session'
 import { key } from '../model/documentValues'
 import { cardState, runState } from '../model/cardRunState'
 import { WorkflowTab } from '../model/workspace'
-import { D, R, RPCFailure, s, segs, sOpt } from '../wire/rpc'
+import { D, R, type FilePage, RPCFailure, s, segs, sOpt } from '../wire/rpc'
 import { Markdown } from './markdown'
 import { openWorkflowWindow } from './actions'
 import { artifactName, describeNamedValue } from '../wire/flatjson'
@@ -87,14 +87,14 @@ function EvidenceArtifact({ session, target, artifact }: { session: ProjectSessi
   const [broken, setBroken] = useState(artifact.broken === true)
   const [choice, setChoice] = useState<'ask' | 'open' | 'cancel'>('ask')
   const [deleted, setDeleted] = useState(false)
-  const [bytes, setBytes] = useState<R.FileContentT>()
+  const [bytes, setBytes] = useState<FilePage>()
   const [error, setError] = useState<string>()
   const member = target.member ?? (artifact.members[0] ? s(artifact.members[0].path) : undefined)
   const openAnyway = broken && choice === 'open'
   useEffect(() => {
     let alive = true
     if (!session.rpc || !member || deleted || (broken && !openAnyway)) return
-    void session.rpc.call<R.FileContentT>(R.RequestPayload.ArtifactReadRequest, Object.assign(new R.ArtifactReadRequestT(), {
+    void session.rpc.call<FilePage>(R.RequestPayload.ArtifactReadRequest, Object.assign(new R.ArtifactReadRequestT(), {
       artifactId: artifact.artifactId, member, limitBytes: 65536, openAnyway,
     })).then(page => { if (alive) setBytes(page) }).catch(e => {
       if (!alive) return
@@ -111,7 +111,7 @@ function EvidenceArtifact({ session, target, artifact }: { session: ProjectSessi
   let preview: ReactNode = member ? L('読み込み中…') : L('ファイルはありません')
   if (bytes) {
     preview = L('バイナリの成果物です')
-    const data = Uint8Array.from(bytes.bytes)
+    const data = bytes.bytes
     const mime = /\.png$/i.test(member ?? '') ? 'image/png' : /\.jpe?g$/i.test(member ?? '') ? 'image/jpeg' : undefined
     if (mime && bytes.eof === true) preview = <img alt={member} style={{ maxWidth: '100%' }} src={`data:${mime};base64,${btoa(Array.from(data, c => String.fromCharCode(c)).join(''))}`} />
     else { try { preview = <pre className="selectable wrap-pre">{new TextDecoder('utf-8', { fatal: true }).decode(data)}</pre> } catch { /* The binary label remains visible. */ } }

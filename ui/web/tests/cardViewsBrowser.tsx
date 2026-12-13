@@ -4,7 +4,8 @@ import { createRoot } from 'react-dom/client'
 import { LiveView, LiveViews, ViewMode } from '../src/model/liveViews'
 import { Observable } from '../src/model/observable'
 import type { ProjectSession } from '../src/model/session'
-import { ProjectCardViews } from '../src/ui/cardViews'
+import { panelRects } from '../src/model/viewPanels'
+import { ProjectCardViews, viewFrames } from '../src/ui/cardViews'
 import '../src/styles.css'
 import '../src/styles/canvas.css'
 
@@ -76,7 +77,14 @@ const reports: Report[] = []
 window.addEventListener('message', event => {
   if (event.data?.viewTest) reports.push({ ...event.data.viewTest, origin: event.origin })
 })
-const render = () => flushSync(() => root.render(<ProjectCardViews session={project as unknown as ProjectSession} />))
+const camera = { zoom: 1, x: 0, y: 0 }
+const scope: string[] = []
+const canvas = Object.assign(new Observable(), {
+  camera, viewport: { x: 0, y: 0, width: innerWidth, height: innerHeight }, tab: new Observable(),
+  screen: ({ x, y }: { x: number; y: number }) => ({ x: x * camera.zoom + camera.x, y: y * camera.zoom + camera.y }),
+  scene: () => ({ session: project, scope, cardKeys: [[...scope, 'a'].join('/')], obstacles: () => [], outlineRect: () => ({ x: 0, y: 10, width: 120, height: 80 }) }),
+}) as unknown as import('../src/model/canvas').CanvasController
+const render = () => flushSync(() => root.render(<ProjectCardViews session={project as unknown as ProjectSession} canvas={canvas} />))
 function open(session: string, mode: number, type = ViewType.html, width = 0, height = 0) {
   const view = new LiveView(session, 'a', 'view', type, mode, width, height)
   project.liveViews.open(view)
@@ -114,9 +122,40 @@ async function test() {
   // Panels dock beside each other; detaching and attaching only moves the frame.
   assert(frameOf('first').classList.contains('view-window-panel'), 'A panel view docks as a panel')
   const panelFrame = frameOf('first').querySelector('iframe')!
-  const panelTop = frameOf('first').getBoundingClientRect().top
-  assert(frameOf('second').getBoundingClientRect().top > panelTop, 'Docked panels share the side, one above another')
-  buttonOf('first', 'ウィンドウで表示').click()
+  const panel = frameOf('first')
+  const a = panel.getBoundingClientRect(), b = frameOf('second').getBoundingClientRect()
+  assert(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, 'New panels avoid each other')
+  equal([panel.offsetLeft, panel.offsetWidth, panel.offsetHeight], [176, 400, 280], 'Panel sits beside its Card')
+  camera.zoom = 0.5
+  camera.x = 12
+  render()
+  equal([panel.offsetLeft, panel.getBoundingClientRect().width], [100, 200], 'Panel follows pan and zoom')
+  const title = panel.querySelector('header')!
+  title.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 100 }))
+  window.dispatchEvent(new PointerEvent('pointermove', { clientX: 125 }))
+  window.dispatchEvent(new PointerEvent('pointerup'))
+  camera.zoom = 1
+  camera.x = 0
+  render()
+  equal(panel.offsetLeft, 226, 'Dragging a zoomed panel moves it in world coordinates')
+  scope.push('nested')
+  render()
+  assert(panel.getAttribute('aria-hidden') === 'true', 'Other scopes hide the panel')
+  scope.pop()
+  render()
+  assert(!panel.hasAttribute('aria-hidden') && panel.querySelector('iframe') === panelFrame, 'Returning keeps the frame')
+  const firstFrame = viewFrames.frame(first, 0)
+  viewFrames.update(firstFrame, { minimized: true })
+  render()
+  assert(!panelRects(canvas.scene()).has(first) && panel.classList.contains('minimized'), 'Fold removes the panel from the scene')
+  viewFrames.update(firstFrame, { minimized: false })
+  render()
+  equal(panel.offsetLeft, 226, 'Unfold keeps the moved position')
+  panelRects(canvas.scene(), true)
+  render()
+  equal([frameOf('bad').offsetLeft, panel.offsetLeft], [176, 592], 'Arrange sorts equal names by session and aligns the columns')
+  equal(frameOf('second').offsetTop - panel.offsetTop, 296, 'Arrange groups panels into rows with clearance')
+  title.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
   render()
   assert(frameOf('first').classList.contains('view-window-window'), 'A panel detaches into a window')
   assert(frameOf('first').querySelector('iframe') === panelFrame, 'Detaching keeps the same frame element')
@@ -149,7 +188,7 @@ async function test() {
   const z = (session: string) => Number(frameOf(session).style.zIndex)
   frameOf('first').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
   render()
-  assert(z('first') > z('win'), 'A click raises its window')
+  assert(z('first') > z('second') && z('first') < z('win'), 'Panels rise inside the canvas, below windows')
   windowed.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
   render()
   assert(z('win') > z('first'), 'A click on the other window raises that one')

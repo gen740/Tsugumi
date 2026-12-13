@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <set>
 #include <stdexcept>
 #include <system_error>
 
@@ -61,7 +60,7 @@ auto worker_disposition(bool reuse, bool alive, bool between_calls,
 auto accept_outputs(std::vector<RawOutput> raw,
                     std::span<const types::PortType> ports)
     -> std::vector<Value> {
-  std::set<std::string_view> seen;
+  std::vector<bool> seen(ports.size());
   std::vector<Value> outputs;
   outputs.reserve(raw.size());
   for (auto& output : raw) {
@@ -70,13 +69,15 @@ auto accept_outputs(std::vector<RawOutput> raw,
     if (port == ports.end())
       throw Failed(FailureKind::output_invalid, "unknown output " + name,
                    {{"port", name}});
-    if (!seen.insert(name).second)
+    const auto index = static_cast<size_t>(port - ports.begin());
+    if (seen[index])
       throw Failed(FailureKind::output_invalid,
                    "output " + name + " produced twice", {{"port", name}});
-    outputs.push_back({name, port->type, std::move(output.bytes), {}});
+    seen[index] = true;
+    outputs.push_back({std::move(output.name), port->type, std::move(output.bytes), {}});
   }
-  for (const auto& port : ports)
-    if (port.required && !seen.contains(port.name))
+  for (size_t i = 0; i < ports.size(); ++i)
+    if (const auto& port = ports[i]; port.required && !seen[i])
       throw Failed(FailureKind::output_invalid,
                    "required output " + port.name + " is missing",
                    {{"port", port.name}});
@@ -142,7 +143,7 @@ auto run_invocation(const ReleaseWorker& release_worker,
     auto outcome = worker.call_inputs(
         {invocation.inputs, invocation.outputs, invocation.timeout_ms,
          stage_path, !reuse},
-        id, invocation.cancel, deadline, open);
+        id, invocation.cancel, deadline, open, invocation.on_progress);
     result.failure = std::move(outcome.failure);
     between_calls = true;
     worker.set_logs(nullptr);

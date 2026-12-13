@@ -10,7 +10,7 @@ enum Stage: Int, CaseIterable, Identifiable {
     switch self {
     case .waiting: return String(localized: "入力待ち")
     case .prepare: return String(localized: "スキーマ生成")
-    case .evaluate: return String(localized: "Nix 評価")
+    case .evaluate: return String(localized: "環境の確認")
     case .build: return "build"
     case .execute: return "run"
     case .validate: return "validate"
@@ -32,7 +32,7 @@ enum Stage: Int, CaseIterable, Identifiable {
     switch self {
     case .waiting: return String(localized: "入力待ち")
     case .prepare: return String(localized: "スキーマ生成中")
-    case .evaluate: return String(localized: "Nix 評価中")
+    case .evaluate: return String(localized: "環境を確認中")
     case .build: return String(localized: "build 中")
     case .execute: return String(localized: "実行中")
     case .validate: return String(localized: "出力を検証中")

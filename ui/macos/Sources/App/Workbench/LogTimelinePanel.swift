@@ -149,7 +149,7 @@ struct RunTimelineView: View {
   var run: Tsugumi_RPC_RunStatusT?
   /// A Card, and the invocation when a checkpoint's flag was clicked.
   let onSelect: (CardKey, UInt64?) -> Void
-  @State private var entries: [TimelineEntry] = []
+  @State private var entries: [CardKey: [TimelineEntry]] = [:]
   /// The checkpoints a past run reached; the current run's are the session's.
   @State private var reached: [Checkpoint] = []
   @State private var loading = false
@@ -165,18 +165,26 @@ struct RunTimelineView: View {
 
   var body: some View {
     let live = runId == session.currentRunId && session.runActive
+    TimelineView(.animation(minimumInterval: 1.0 / 20, paused: !live)) { _ in
+      timeline(live: live)
+    }
+    .task(id: live ? nil : runId) { window = nil; await load() }
+    .task(id: runId) { await loadCheckpoints() }
+  }
+
+  private func timeline(live: Bool) -> some View {
     let list = live ? session.timeline : entries
-    let rows = Array(Set(list.map(\.card))).sorted()
+    let rows = list.keys.sorted()
     // The axis starts when the run was accepted and ends when it ended (or
     // now, on the core's clock), like the elapsed time of the run control.
     let status = runId == session.currentRunId ? session.runStatus : run
     let now = session.coreNow()
-    let start = status?.acceptedAt ?? list.compactMap(\.startedAt).min() ?? 0
-    let lastEnd = list.map { $0.endedAt ?? (live ? now : ($0.startedAt ?? start)) }.max() ?? start
-    let end = max(start + 1, status?.endedAt ?? (live ? now : lastEnd), lastEnd)
+    let start = status?.acceptedAt ?? list.values.joined().compactMap(\.startedAt).min() ?? 0
+    let lastEnd = live ? now : list.values.joined().reduce(start) { max($0, $1.endedAt ?? $1.startedAt ?? start) }
+    let end = max(start + 1, status?.endedAt ?? lastEnd, lastEnd)
     let total = Double(end - start)
     let shown = window ?? 0...total
-    Group {
+    return Group {
       if let readError { Text(readError).foregroundStyle(.red) }
       else if list.isEmpty {
         if loading { ProgressView() } else {
@@ -199,7 +207,7 @@ struct RunTimelineView: View {
             HStack(alignment: .top, spacing: 0) {
               VStack(alignment: .leading, spacing: 0) {
                 ForEach(rows, id: \.self) { k in
-                  let n = list.filter { $0.card == k }.count
+                  let n = list[k]?.count ?? 0
                   HStack(spacing: 4) {
                     Text(session.displayName(k)).lineLimit(1)
                     Spacer(minLength: 2)
@@ -225,8 +233,6 @@ struct RunTimelineView: View {
         }
       }
     }
-    .task(id: live ? nil : runId) { window = nil; await load() }
-    .task(id: runId) { await loadCheckpoints() }
   }
 
   /// A flag at the time each checkpoint was reached, labelled with its title;
@@ -262,31 +268,32 @@ struct RunTimelineView: View {
     reached = points.map { Checkpoint(run: runId, $0) }
   }
 
-  private func chart(list: [TimelineEntry], rows: [CardKey], start: Int64, live: Bool, now: Int64,
+  private func chart(list: [CardKey: [TimelineEntry]], rows: [CardKey], start: Int64, live: Bool, now: Int64,
                      shown: ClosedRange<Double>, total: Double, width: CGFloat) -> some View {
     let span = max(1, shown.upperBound - shown.lowerBound)
     func x(_ t: Int64) -> CGFloat { CGFloat((Double(t - start) - shown.lowerBound) / span) * width }
-    let rowIndex = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1, $0) })
-    let hovered = hoverPoint.flatMap { p in hit(list, rowIndex, p, x: x) }
+    let hovered = hoverPoint.flatMap { p in hit(list, rows, p, now: live ? now : nil, x: x) }
     return ZStack(alignment: .topLeading) {
       Canvas { ctx, size in
         for (i, _) in rows.enumerated() where i % 2 == 1 {
           ctx.fill(Path(CGRect(x: 0, y: CGFloat(i) * Self.rowHeight, width: size.width, height: Self.rowHeight)),
                    with: .color(.secondary.opacity(0.06)))
         }
-        for e in list {
-          guard let row = rowIndex[e.card], let s = e.startedAt else { continue }
-          let f = e.endedAt ?? (live ? now : s)
-          let x0 = x(s), x1 = max(x0 + 2, x(f))
-          guard x1 >= 0, x0 <= size.width else { continue }
+        for (row, card) in rows.enumerated() {
           let y = CGFloat(row) * Self.rowHeight + 3, h = Self.rowHeight - 6
-          ctx.fill(Path(roundedRect: CGRect(x: x0, y: y, width: x1 - x0, height: h), cornerRadius: 2), with: .color(e.state.color.opacity(0.35)))
-          // Stages inside the invocation, each in its own colour.
-          for st in e.stages {
-            guard let a = st.start else { continue }
-            let b = st.end ?? (live ? now : a)
-            let sx0 = x(a), sx1 = max(sx0 + 1, x(b))
-            ctx.fill(Path(CGRect(x: sx0, y: y, width: sx1 - sx0, height: h)), with: .color(Self.color(st.stage).opacity(0.85)))
+          for e in list[card] ?? [] {
+            guard let s = e.startedAt else { continue }
+            let f = e.endedAt ?? (live ? now : s)
+            let x0 = x(s), x1 = max(x0 + 2, x(f))
+            guard x1 >= 0, x0 <= size.width else { continue }
+            ctx.fill(Path(roundedRect: CGRect(x: x0, y: y, width: x1 - x0, height: h), cornerRadius: 2), with: .color(e.state.color.opacity(0.35)))
+            // Stages inside the invocation, each in its own colour.
+            for st in e.stages {
+              guard let a = st.start else { continue }
+              let b = st.end ?? (live ? now : a)
+              let sx0 = x(a), sx1 = max(sx0 + 1, x(b))
+              ctx.fill(Path(CGRect(x: sx0, y: y, width: sx1 - sx0, height: h)), with: .color(Self.color(st.stage).opacity(0.85)))
+            }
           }
         }
         if let a = dragFrom, let b = dragTo {
@@ -326,11 +333,13 @@ struct RunTimelineView: View {
     })
   }
 
-  private func hit(_ list: [TimelineEntry], _ rows: [CardKey: Int], _ p: CGPoint, x: (Int64) -> CGFloat) -> TimelineEntry? {
+  private func hit(_ list: [CardKey: [TimelineEntry]], _ rows: [CardKey], _ p: CGPoint,
+                   now: Int64?, x: (Int64) -> CGFloat) -> TimelineEntry? {
     let row = Int(p.y / Self.rowHeight)
-    return list.last { e in
-      guard rows[e.card] == row, let s = e.startedAt else { return false }
-      let x0 = x(s), x1 = max(x0 + 2, x(e.endedAt ?? s))
+    guard rows.indices.contains(row) else { return nil }
+    return list[rows[row]]?.last { e in
+      guard let s = e.startedAt else { return false }
+      let x0 = x(s), x1 = max(x0 + 2, x(e.endedAt ?? now ?? s))
       return p.x >= x0 - 2 && p.x <= x1 + 2
     }
   }
@@ -358,13 +367,15 @@ struct RunTimelineView: View {
 
   /// A past run's invocations, read per Card with RunInvocations.
   private func load() async {
-    entries = []
+    // Keep the final live frame visible while the complete history loads.
+    entries = runId == session.currentRunId && !session.runActive ? session.timeline : [:]
     readError = nil
     loading = false
     guard let runId, !(runId == session.currentRunId && session.runActive), let rpc = session.rpc else { return }
     loading = true
     defer { if !Task.isCancelled { loading = false } }
     do {
+      var loaded: [CardKey: [TimelineEntry]] = [:]
       let latest = try await rpc.latestInvocations(runId: runId)
       for summary in latest.records.compactMap({ $0 }) {
         let card = summary.card.path
@@ -373,13 +384,15 @@ struct RunTimelineView: View {
           try Task.checkCancellation()
           let page = try await rpc.invocations(runId: runId, card: card, cursor: cursor)
           try Task.checkCancellation()
-          entries += page.records.compactMap { $0 }.map { r in
+          loaded[key(card), default: []] += page.records.compactMap { $0 }.map { r in
             TimelineEntry(card: key(card), invocation: r.invocation ?? 0, state: r.state,
                           startedAt: r.startedAt, endedAt: r.endedAt, stages: TimelineEntry.stages(r.stages))
           }
           cursor = page.nextCursor
         } while cursor != nil
       }
+      try Task.checkCancellation()
+      entries = loaded
     } catch {
       if !Task.isCancelled { readError = error.localizedDescription }
     }

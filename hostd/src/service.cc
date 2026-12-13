@@ -1025,14 +1025,18 @@ struct Service::State {
       return wire::HostReply(request.request_id, activity);
     }
     CheckStores();
-    if (const auto* report = r->value_as_ViewPresentationRequest()) {
+    auto present = [&](const auto* report) {
       if (!events->host_connections.contains(request.conn))
         throw Failure(FailureCode::disconnected,
                       "View presentation connection closed");
       if (!report->closed()) registry.Root(report->project_id()->str());
       views.Report(request.conn, *report);
       return wire::HostReply(request.request_id, S::AcknowledgementT{});
-    }
+    };
+    if (const auto* report = r->value_as_ViewPresentationRequest())
+      return present(report);
+    if (const auto* report = r->value_as_CanvasPresentationRequest())
+      return present(report);
     if (const auto* complete = r->value_as_ViewActionCompleteRequest()) {
       views.Complete(request.conn, *complete);
       return wire::HostReply(request.request_id, S::AcknowledgementT{});
@@ -1612,6 +1616,7 @@ auto Service::dispatch(RequestIn request) -> void {
       host_request && host_request->value_as_ViewActionRequest()
           ? state_->view_requests
       : host_request && (host_request->value_as_ViewPresentationRequest() ||
+                         host_request->value_as_CanvasPresentationRequest() ||
                          host_request->value_as_ViewActionCompleteRequest() ||
                          host_request->value_as_ViewWindowsRequest())
           ? state_->view_updates

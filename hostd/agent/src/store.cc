@@ -163,20 +163,23 @@ auto Apply(SessionState& s, const json::Members& record) -> void {
     auto messages = json::Array(s.messages);
     const auto from = std::min<uint64_t>(json::UInt(json::Get(record, "from")),
                                          messages.size());
-    auto next = std::vector<std::string>(messages.begin(),
-                                         messages.begin() + from);
-    for (auto& message : json::Array(json::Get(record, "messages", "[]")))
-      next.push_back(std::move(message));
-    const auto after = json::Encode(next);
-    const auto parsed = ParseMessages(after);
-    if (json::Bool(json::Get(record, "archive", "true"), true)) {
-      const auto removed = RemovedMessages(ParseMessages(s.messages), parsed);
+    // The journal retains the prefix verbatim. Its resources are already
+    // registered and only the replaced suffix can enter the archive.
+    const auto suffix = json::Get(record, "messages", "[]");
+    const auto parsed = ParseMessages(suffix);
+    if (from < messages.size() &&
+        json::Bool(json::Get(record, "archive", "true"), true)) {
+      const auto previous = ParseMessages(json::Encode(messages | std::views::drop(from)));
+      const auto removed = RemovedMessages(previous, parsed);
       if (!removed.empty()) s.archives.push_back(SerializeMessages(removed));
     }
     for (const auto& resource : agent::Resources(parsed))
       if (!resource.empty() && !std::ranges::contains(s.resources, resource))
         s.resources.push_back(resource);
-    s.messages = after;
+    messages.resize(from);
+    for (auto& message : json::Array(suffix))
+      messages.push_back(std::move(message));
+    s.messages = json::Encode(messages);
     s.updated = static_cast<int64_t>(json::UInt(json::Get(record, "updated")));
   } else if (type == "title") {
     s.title = json::Text(record, "title");
@@ -228,11 +231,13 @@ auto Apply(SessionState& s, const json::Members& record) -> void {
                  json::UInt(json::Get(record, "task"))));
     if (!helper) throw std::runtime_error("messages for an unknown helper");
     const auto saved = json::Get(record, "messages", "[]");
-    auto archive = ParseMessages(helper->archive);
     const auto removed =
         Helpers::Displaced(ParseMessages(helper->messages), ParseMessages(saved));
-    archive.insert(archive.end(), removed.begin(), removed.end());
-    helper->archive = SerializeMessages(archive);
+    if (!removed.empty()) {
+      auto archive = ParseMessages(helper->archive);
+      archive.insert(archive.end(), removed.begin(), removed.end());
+      helper->archive = SerializeMessages(archive);
+    }
     helper->messages = saved;
   } else if (type == "delegation") {
     StoredDelegation delegation{json::Text(record, "parent"),
@@ -708,7 +713,7 @@ auto ConversationStore::SaveMessages(const std::string& id,
   session.Write(json::Encode(json::Members{
       {"type", Quote("messages")},
       {"from", Number(from)},
-      {"messages", json::Encode(std::vector(next.begin() + from, next.end()))},
+      {"messages", json::Encode(next | std::views::drop(from))},
       {"archive", Boolean(mode != SaveMode::PrepareSend)},
       {"updated", Number(static_cast<uint64_t>(Now()))}}));
 }

@@ -376,6 +376,11 @@ TEST_F(AgentExclusionRPC, FileReadListWriteAndPolicyChangesAreEnforcedByHost) {
   EXPECT_FALSE(std::filesystem::exists(directory.path /
                                        "project/definitions/hidden/new.txt"));
 }
+TEST_F(AgentExclusionRPC, CanvasPixelsCannotBypassExclusions) {
+  const auto conversation = Open({"definitions/hidden", ".git"});
+  EXPECT_EQ(Error(Tool(conversation, "project_snapshot", "{}")),
+            "permission_denied");
+}
 TEST_F(AgentExclusionRPC, ProjectFileOffsetsAddressTheVisibleGraph) {
   for (const auto* id : {"public", "hidden"})
     Write(directory.path / "project/definitions" / id / "_card.json",

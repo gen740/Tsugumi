@@ -71,11 +71,13 @@ auto ProviderNamed(std::string_view name) -> Tsugumi::Service::ProviderId;
 struct Image {
   std::string media_type;
   std::string data;
+  auto operator==(const Image&) const -> bool = default;
 };
 
 struct WebSource {
   std::string url;
   std::string title;
+  auto operator==(const WebSource&) const -> bool = default;
 };
 
 struct ContentBlock {
@@ -93,6 +95,7 @@ struct ContentBlock {
   std::vector<std::string> resource_ids;
   std::vector<WebSource> sources;
   std::string error;
+  auto operator==(const ContentBlock&) const -> bool = default;
 };
 
 struct Message {

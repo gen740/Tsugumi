@@ -1,3 +1,4 @@
+import { panelRects } from './viewPanels'
 // Camera, scene geometry and canvas-wide actions of one tab (fit all, zoom,
 // add note, find, group, Draft), shared by the canvas, its floating
 // controls, the menus and the shortcuts.
@@ -68,7 +69,10 @@ const contains = (r: Rect, p: Pt) => p.x >= r.x && p.x <= r.x + r.width && p.y >
 /** Everything a canvas draws and hit-tests, computed once per update. */
 export class Scene {
   readonly cardKeys: CardKey[]
-  private readonly wiring: ReturnType<ProjectSession['canvasWiring']>
+  private waiting?: Set<string>
+  private wiring?: ReturnType<ProjectSession['canvasWiring']>
+  private readonly origins = new Map<CardKey, Pt>()
+  private readonly lit = new Set<string>()
   private datas = new Map<CardKey, CardNodeData>()
   private geos = new Map<CardKey, CardGeometry>()
   private _boundary?: Boundary | null
@@ -76,14 +80,16 @@ export class Scene {
   private _junctions?: JunctionPlace[]
 
   constructor(readonly session: ProjectSession, readonly scope: string[], readonly selectedConnection?: number, readonly drag: SceneDrag = {}) {
-    this.wiring = session.canvasWiring(scope)
     this.cardKeys = session.cards(scope).map((c) => str(get(c, 'id'))).filter((x): x is string => !!x).map((id) => key([...scope, id]))
   }
 
   data(k: CardKey): CardNodeData {
     let d = this.datas.get(k)
     if (!d) {
-      d = this.session.nodeData(k, { wiring: this.wiring })
+      d = this.session.nodeData(k, {
+        waiting: this.waiting ??= this.session.draftWaiting(this.scope),
+        wiring: this.wiring ??= this.session.canvasWiring(this.scope),
+      })
       this.datas.set(k, d)
     }
     return d
@@ -99,9 +105,14 @@ export class Scene {
   }
 
   origin(k: CardKey): Pt {
-    const p = this.session.placedPosition(k)
-    const d = this.drag.cards
-    return d && d.keys.has(k) ? { x: p.x + d.dx, y: p.y + d.dy } : p
+    let p = this.origins.get(k)
+    if (!p) {
+      p = this.session.placedPosition(k)
+      const d = this.drag.cards
+      if (d?.keys.has(k)) p = { x: p.x + d.dx, y: p.y + d.dy }
+      this.origins.set(k, p)
+    }
+    return p
   }
 
   cardRect(k: CardKey): Rect {
@@ -117,6 +128,12 @@ export class Scene {
   portWorld(k: CardKey, port: string, output: boolean): Pt {
     const o = this.origin(k), p = this.geometry(k).port(port, output)
     return { x: o.x + p.x, y: o.y + p.y }
+  }
+
+  /** Keep the full scene for routing and hit tests, but only mount nearby Cards. */
+  visibleCards(viewport: Rect, editing?: CardKey): CardKey[] {
+    if (viewport.width <= 0 || viewport.height <= 0) return this.cardKeys
+    return this.cardKeys.filter(k => k === editing || this.drag.cards?.keys.has(k) || intersects(viewport, this.cardRect(k)))
   }
 
   /** What a marquee (world units) touches. */
@@ -204,16 +221,9 @@ export class Scene {
     return this._junctions
   }
 
-  /** How a junction is drawn: as its most lit wire (a value on its way, or carried). */
-  junctionStyle(j: JunctionPlace): WireStyle {
-    const rank: WireStyle[] = ['normal', 'carried', 'active']
-    let best = 0
-    for (const c of this.session.connections(this.scope)) {
-      const fc = str(get(c, 'from', 'card')), tc = str(get(c, 'to', 'card'))
-      if (!fc || !tc || key([...this.scope, fc]) !== j.card || (str(get(c, 'from', 'port')) ?? NEW_PORT) !== j.port) continue
-      best = Math.max(best, rank.indexOf(this.style(j.card, j.port, key([...this.scope, tc]))))
-    }
-    return rank[best]
+  /** Selection changes the stroke, not whether a branch carries a value. */
+  junctionLit(j: JunctionPlace): boolean {
+    return this.lit.has(`${j.card}\0${j.port}`)
   }
 
   /** Every wire of the scope, routed once and used for drawing, hover and clicks alike. */
@@ -236,13 +246,15 @@ export class Scene {
       const fp = str(get(c, 'from', 'port')) ?? NEW_PORT, tp = str(get(c, 'to', 'port')) ?? NEW_PORT
       const fk = key([...this.scope, fc]), tk = key([...this.scope, tc])
       const id = `${fk}\0${fp}`, junction = junctions.get(id)
+      const style = this.style(fk, fp, tk)
       if (junction) {
+        if (style !== 'normal') this.lit.add(id)
         const members = branches.get(id)
         if (members) members.push(ends.length)
         else branches.set(id, [ends.length])
       }
       ends.push({ a: junction ?? this.portWorld(fk, fp, true), b: this.portWorld(tk, tp, false), wire: {
-        connection: i, style: i === this.selectedConnection ? 'selected' : this.style(fk, fp, tk),
+        connection: i, style: i === this.selectedConnection ? 'selected' : style,
         dotted: isDraftWire(kind, fk, tk), ...s.executionWire(fk, fp),
       } })
     })
@@ -326,29 +338,29 @@ export class Scene {
     return best
   }
 
-  /** Everything shown: Cards, notes, groups, the boundary bars and the wires. */
-  bounds(): Rect | null {
-    let r: Rect | null = null
-    const add = (x: Rect) => (r = r ? union(r, x) : x)
-    for (const k of this.cardKeys) add(this.cardRect(k))
-    for (const n of this.session.notes(this.scope)) add(noteRect(n))
-    for (const g of this.session.groups(this.scope)) add(this.groupRect(this.groupMembers(g)))
-    const b = this.boundary
-    if (b) {
-      add(b.top)
-      add(b.bottom)
+  /** Keep the spaces between wire segments available for new panels. */
+  *obstacles(): Generator<Rect> {
+    for (const k of this.cardKeys) yield this.cardRect(k)
+    for (const n of this.session.notes(this.scope)) yield noteRect(n)
+    for (const g of this.session.groups(this.scope)) yield this.groupRect(this.groupMembers(g))
+    if (this.boundary) {
+      yield this.boundary.top
+      yield this.boundary.bottom
     }
-    for (const w of this.wires) if (w.pts.length) add(ptsBounds(w.pts))
+    for (const { pts } of this.wires)
+      for (let i = 1; i < pts.length; i++) yield rectBetween(pts[i - 1], pts[i])
+  }
+
+  bounds(arrange = false): Rect | null {
+    let r: Rect | null = null
+    for (const box of this.obstacles()) r = r ? union(r, box) : box
+    for (const box of panelRects(this, arrange).values()) r = r ? union(r, box) : box
     return r
   }
 }
 
-function ptsBounds(pts: Pt[]): Rect {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-  for (const p of pts) {
-    x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y)
-  }
-  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+export function rectBetween(a: Pt, b: Pt): Rect {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) }
 }
 
 function distTo(p: Pt, pts: Pt[]): number {
@@ -400,6 +412,7 @@ export interface CanvasOverlay {
 }
 
 export class CanvasController extends Observable implements CanvasOverlay {
+  viewport?: Rect
   size = { width: 0, height: 0 }
   editingNote?: string
   editingGroup?: string
@@ -489,8 +502,8 @@ export class CanvasController extends Observable implements CanvasOverlay {
   }
 
   /** Frames everything shown in the scope in the part of the canvas its floating controls leave free. */
-  fitAll() {
-    const r = this.scene().bounds()
+  fitAll(arrange = false) {
+    const r = this.scene().bounds(arrange)
     if (!r || this.size.width <= 0) return
     const c = fitCamera(r, this.size, { top: 52, left: 8, bottom: 48, right: 8 }, 1.2, 24)
     if (c) this.setCamera(c)
@@ -498,7 +511,7 @@ export class CanvasController extends Observable implements CanvasOverlay {
 
   /** Arrange, then show all of the arranged graph (not where the view was). */
   async arrange() {
-    if (this.session.connected && await this.session.arrange(this.tab.scope)) this.fitAll()
+    if (this.session.connected && await this.session.arrange(this.tab.scope)) this.fitAll(true)
   }
 
   /** A scope shown for the first time (no saved camera) shows its whole flow. */

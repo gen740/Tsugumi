@@ -1,3 +1,5 @@
+import { panelRects } from '../model/viewPanels'
+import { viewFrames } from '../model/viewFrames'
 import { connectionKey } from '../model/presence'
 import { agentAppearance } from '../model/agentAppearance'
 import { InlineParamEdit, RevisionEditNotice } from './revisionEdit'
@@ -9,7 +11,7 @@ import { CSSProperties, Fragment, ReactNode, useCallback, useEffect, useLayoutEf
 import { app } from '../model/app'
 import { HelperBirds } from './helperBirds'
 import { WritingPanels } from './writingPanel'
-import { Boundary, canvasFor, midPoint, pathToScreen, SceneDrag } from '../model/canvas'
+import { Boundary, canvasFor, midPoint, pathToScreen, rectBetween, SceneDrag } from '../model/canvas'
 import { CardNodeData, failedStage, markedStages, NEW_PORT, Pt, Rect, snapToGrid, Stage, STAGE_INFO, STAGE_STATUS_LABEL, StageItem } from '../model/canvasKit'
 import { measureNote, noteRect } from '../model/noteGeometry'
 import { useObserve } from '../model/observable'
@@ -76,7 +78,7 @@ function startButton(session: ProjectSession, k: CardKey, trigger: boolean) {
 export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   const cv = canvasFor(session, tab)
   const noteMeasured = useCallback(() => cv.changed(), [cv])
-  useObserve(session, tab, cv, prefs, agentAppearance)
+  useObserve(session, tab, cv, prefs, agentAppearance, viewFrames)
   const root = useRef<HTMLDivElement>(null)
   const [templatePlacement, setTemplatePlacement] = useState<TemplatePlacement>()
   const [cardDrag, setCardDrag] = useState<SceneDrag['cards']>()
@@ -84,7 +86,7 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
   const [junctionDrag, setJunctionDrag] = useState<SceneDrag['junction']>()
   /** A wire being drawn from a port: from an output (to an input), or from an input back to an output. */
   const [pending, setPending] = useState<{ from: [CardKey, string]; fromOutput: boolean; point: Pt }>()
-  const [marquee, setMarquee] = useState<{ start: Pt; end: Pt }>()
+  const [marquee, setMarquee] = useState<Rect>()
   const [panning, setPanning] = useState(false)
   const [noteDrag, setNoteDrag] = useState<{ id: string; dx: number; dy: number }>()
   const [hover, setHover] = useState<HoverTarget>()
@@ -127,6 +129,8 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     const el = root.current
     if (!el) return
     const update = () => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      cv.viewport = { x, y, width, height }
       cv.size = { width: el.clientWidth, height: el.clientHeight }
       cv.fitIfNew()
       cv.changed()
@@ -134,7 +138,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     const o = new ResizeObserver(update)
     o.observe(el)
     update()
-    return () => o.disconnect()
+    return () => {
+      o.disconnect()
+      cv.viewport = undefined
+      cv.changed()
+    }
   }, [cv])
   useEffect(() => cv.fitIfNew(), [cv, scene.cardKeys.length, scope.join('/')])
 
@@ -371,13 +379,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     clearHover()
     const start = local(e)
     if (e.shiftKey) {
-      drive(e, 2, (ev) => setMarquee({ start, end: local(ev) }), (ev, moved) => {
+      drive(e, 2, (ev) => setMarquee(rectBetween(start, local(ev))), (ev, moved) => {
         setMarquee(undefined)
         if (!moved) return backgroundTap(start)
-        const a = cv.world(start), b = cv.world(local(ev))
-        const r = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) }
         tab.selectedConnection = undefined
-        const items = scene.itemsIn(r)
+        const items = scene.itemsIn(rectBetween(cv.world(start), cv.world(local(ev))))
         tab.setSelection(items.cards, items.notes)
       })
       return
@@ -519,6 +525,13 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
 
   const b = scene.boundary
   const wires = scene.wires
+  const saveConnections = saveProgress === undefined ? undefined : session.connections(scope)
+  const margin = 96
+  const visible = scene.visibleCards({
+    ...cv.world({ x: -margin, y: -margin }),
+    width: cv.size.width > 0 ? (cv.size.width + 2 * margin) / z : 0,
+    height: cv.size.height > 0 ? (cv.size.height + 2 * margin) / z : 0,
+  }, session.inlineDraft?.card)
   const sel = tab.selection
   const selectedMid = tab.selectedConnection !== undefined ? midPoint(wires.find((w) => w.connection === tab.selectedConnection)?.pts ?? []) : undefined
   const shown: HoverTarget | undefined = hover ?? (cv.details !== undefined && session.instance(cv.details) ? { kind: 'card', k: cv.details } : undefined)
@@ -554,6 +567,14 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
       <div className="cv-bg" style={gridStyle(cam, prefs.showGrid, prefs.gridSize)}
         onPointerDown={onBackgroundDown} onDoubleClick={() => cv.fitAll()} onContextMenu={backgroundMenu} />
 
+      {[...panelRects(scene)].map(([view, panel]) => {
+        const card = scene.cardRect(view.card)
+        const center = (r: Rect) => screen({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+        const a = center(card), b = center(panel)
+        return <svg key={view.session} aria-hidden="true" className="cv-panel-link">
+          <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
+        </svg>
+      })}
       {session.groups(scope).map((g) => {
         const id = str(g.get('id'))
         if (!id) return null
@@ -595,7 +616,7 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
       <WireLayer wires={wires.map((w) => {
         const countLabel = w.count !== undefined ? `×${w.count}` : w.executionList && !w.fork && session.runActive ? '×?' : undefined
         const middle = countLabel ? midPoint(w.pts) : undefined
-        const connection = w.connection === undefined ? undefined : session.connections(scope)[w.connection]
+        const connection = w.connection === undefined ? undefined : saveConnections?.[w.connection]
         const drawProgress = saveProgress !== undefined && connection && saveStep?.wires.has(connectionKey(connection)) ? saveProgress : undefined
         return { d: pathToScreen(w.d, cam), style: w.style, dotted: w.dotted, executionList: w.executionList, drawProgress,
           countLabel, countAt: middle && screen(middle), fork: w.fork && screen(w.fork) }
@@ -616,22 +637,23 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
         // An output port's mark and a ring that parts it from the wires running through,
         // in its wires' colour, with an output port's hit area.
         const p = screen(j.at), d = Math.max(6, 8 * z) + 4, hit = Math.max(16, 18 * z)
-        const lit = scene.junctionStyle(j) !== 'normal'
+        const lit = scene.junctionLit(j)
         return <div key={`${j.card}\0${j.port}`} className={`cv-junction${lit ? ' lit' : ''}`} role="img" aria-label={L('分岐点')} title={L('分岐点（見た目だけ。ドラッグで動かせます）')}
           data-junction={`${j.card}.${j.port}`} style={{ left: p.x, top: p.y, width: d, height: d, ['--hit' as string]: `${Math.min(0, (d - hit) / 2)}px` }}
           onPointerDown={(e) => onJunctionDown(j, e)}
           onContextMenu={(e) => showMenu(e, [{ label: L('分岐点を外す'), disabled: !session.isEditable, action: () => session.setJunction(j.card, j.port, undefined) }])} />
       })}
 
-      {scene.cardKeys.map((k) => {
+      {visible.map((k) => {
         const data = scene.data(k)
         const g = scene.geometry(k)
+        const { width, height } = g.size
         const batch = session.executionBatch(k)
         const origin = screen(scene.origin(k))
         return (
           <Fragment key={k}>
           <CardNodeView data={data} zoom={z} selected={sel.has(k)} guide={'card:' + k}
-            style={placed(origin, g.size.width * z, g.size.height * z, data.draftEditing ? { zIndex: 1 } : undefined)}
+            style={placed(origin, width * z, height * z, data.draftEditing ? { zIndex: 1 } : undefined)}
             onPortDown={session.isEditable ? (port, output, e) => onPortDown(k, port, output, e) : undefined}
             draftEdit={session.inlineDraft?.card === k ? {
               draft: session.inlineDraft,
@@ -743,12 +765,7 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
         )
       })()}
 
-      {marquee && (
-        <div className="cv-marquee" style={{
-          left: Math.min(marquee.start.x, marquee.end.x), top: Math.min(marquee.start.y, marquee.end.y),
-          width: Math.abs(marquee.end.x - marquee.start.x), height: Math.abs(marquee.end.y - marquee.start.y),
-        }} />
-      )}
+      {marquee && <div className="cv-marquee" style={placed(marquee, marquee.width, marquee.height)} />}
 
       {selectedMid && tab.selectedConnection !== undefined && (() => {
         const m = screen(selectedMid)
@@ -838,6 +855,12 @@ export function cardMenu(workspace: Workspace, session: ProjectSession, tab: Wor
     { label: L('実行履歴…'), action: () => app.openWindow(session, { kind: 'executions', card: k }) },
     { label: L('成果物…'), action: () => app.openWindow(session, { kind: 'artifacts', card: k }) },
     { label: L('ログを表示'), action: () => showLog(workspace, k) },
+    ...[...(session.liveViews?.values() ?? [])].filter(view => view.card === k).flatMap(view => {
+      const frame = viewFrames.frame(view, 0)
+      if (frame.placement !== 'panel') return []
+      return [{ label: frame.minimized ? L('表示「{0}」を広げる', view.name) : L('表示「{0}」を折りたたむ', view.name),
+        action: () => viewFrames.update(frame, { minimized: !frame.minimized }) }]
+    }),
     { label: L('Skill を実行'), submenu: app.chat(session).skills.filter(s => s.scoped).map(s => ({ label: `$${s.name} (${s.scope?.join(', ') ?? ''})`, disabled: app.chat(session).busy, action: () => {
       workspace.set('showChat', true)
       app.chat(session).send(`$${s.name}`, [...targets], s.name)

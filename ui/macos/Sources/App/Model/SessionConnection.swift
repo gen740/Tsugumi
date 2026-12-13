@@ -24,7 +24,7 @@ extension ProjectSession {
 
   /// `action` is Start, MoveAsideAndOpen or AddRunSettingsAndOpen.
   func start(action: Tsugumi_Host_EnvironmentAction = .start) {
-    guard startTask == nil else { return }
+    guard !closed, startTask == nil else { return }
     // Shown as starting at once: the loading screen, never a "stopped" page
     // for the moment before the environment reports its state.
     switch environment {
@@ -35,12 +35,17 @@ extension ProjectSession {
       guard let self else { return }
       defer { startTask = nil }
       if observerToken == nil, endpointOverride == nil {
-        observerToken = await environments.observe(identity) { [weak self] s in
+        let token = await environments.observe(identity) { [weak self] s in
           Task { @MainActor in
             guard let self, !self.closed else { return }
             self.environment = s
           }
         }
+        guard !closed else {
+          await environments.stopObserving(identity, token)
+          return
+        }
+        observerToken = token
       }
       if !Task.isCancelled { await connect(action: action) }
     }
@@ -56,25 +61,32 @@ extension ProjectSession {
     terminals.environment(connected: value)
   }
 
-  /// The last window detaches its connection and observations. The resident
-  /// host keeps project execution alive. The caller first settles unsaved edits.
-  func close() async {
+  /// Stop local work before any suspension so a closing window cannot reconnect.
+  private func endPresentation() {
     closed = true
-    releaseCardViews()
+    cancelViewUpdates()
     viewEventsTask?.cancel()
+    viewEventsTask = nil
     startTask?.cancel()
-    terminals.closeAll()
+    attachmentTask?.cancel()
     listenTask?.cancel()
+    listenTask = nil
     reconnectTask?.cancel()
     reconnectTask = nil
-    await client?.close()
-    client = nil
     setConnected(false)
+  }
+
+  /// The last window detaches after settling edits. The resident host keeps running.
+  func close() async {
+    endPresentation()
+    terminals.closeAll()
+    let connection = client
+    client = nil
     if let t = observerToken {
-      await environments.stopObserving(identity, t)
       observerToken = nil
+      await environments.stopObserving(identity, t)
     }
-    // The resident host keeps project execution alive after this view closes.
+    await connection?.close()
     environment = .stopped
   }
 
@@ -96,8 +108,11 @@ extension ProjectSession {
       if Task.isCancelled || closed { await c.close(); return }
       if endpointOverride == nil, viewEventsTask == nil {
         let events = await CoreHostClient.shared.viewEvents()
-        viewEventsTask = Task { [weak self] in
-          for await event in events { self?.applyHostViewEvent(event) }
+        // The session can close or another connection can subscribe during the actor hop.
+        if !closed, !Task.isCancelled, viewEventsTask == nil {
+          viewEventsTask = Task { [weak self] in
+            for await event in events { self?.applyHostViewEvent(event) }
+          }
         }
       }
       if Task.isCancelled || closed { await c.close(); return }
@@ -228,13 +243,7 @@ extension ProjectSession {
   /// restarts its environment nor takes in its state, so the stop is not
   /// queued behind that work. Nothing here waits.
   func endForQuit() {
-    closed = true
-    releaseCardViews()
-    viewEventsTask?.cancel()
-    startTask?.cancel()
-    listenTask?.cancel()
-    reconnectTask?.cancel()
-    reconnectTask = nil
+    endPresentation()
   }
 
   func stopEnvironment() {
@@ -264,7 +273,7 @@ extension ProjectSession {
     listenTask = Task { [weak self] in
       while !Task.isCancelled {
         let (batch, finished) = await inbox.take()
-        guard let self else { receiver.cancel(); return }
+        guard !Task.isCancelled, let self else { receiver.cancel(); return }
         if !batch.isEmpty { self.notificationBatches += 1 }
         // A gap ends the batch: the rest is read again after reconnecting.
         for event in batch where await self.handle(event) == false { break }
@@ -318,15 +327,17 @@ final class NotificationInbox: @unchecked Sendable {
         return (batch, done)
       }
       if let ready { return ready }
-      await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-        lock.lock()
-        if !items.isEmpty || done {
-          lock.unlock()
-          c.resume()
-        } else {
-          waiter = c
-          lock.unlock()
+      await withTaskCancellationHandler {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+          let ready = lock.withLock {
+            if !items.isEmpty || done { return true }
+            waiter = c
+            return false
+          }
+          if ready { c.resume() }
         }
+      } onCancel: {
+        self.finish()
       }
     }
   }

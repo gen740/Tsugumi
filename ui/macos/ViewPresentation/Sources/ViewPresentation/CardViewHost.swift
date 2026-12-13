@@ -89,6 +89,33 @@ final class CardWebView: WKWebView {
         }
       }
       Object.defineProperty(window, 'tsugumi', { value: api })
+      // WebKit can pause animation frames behind other windows while still
+      // delivering data. A snapshot needs the chart drawn for that data.
+      // Keep native scheduling and cancellation, and let a snapshot drain
+      // just one pending frame, leaving callbacks it schedules for later.
+      const request = requestAnimationFrame.bind(window)
+      const cancel = cancelAnimationFrame.bind(window)
+      const pending = new Map()
+      window.requestAnimationFrame = callback => {
+        if (typeof callback !== 'function') return request(callback)
+        const id = request(time => {
+          if (pending.delete(id)) callback.call(window, time)
+        })
+        pending.set(id, callback)
+        return id
+      }
+      window.cancelAnimationFrame = id => {
+        cancel(id)
+        pending.delete(Number(id) >>> 0)
+      }
+      const drawFrame = () => {
+        const time = performance.now()
+        for (const [id, callback] of [...pending]) {
+          if (!pending.delete(id)) continue
+          cancel(id)
+          try { callback.call(window, time) } catch (error) { reportError(error) }
+        }
+      }
       // Elements marked data-tsugumi-drag move the window. Their rects go to
       // the UI, which hit-tests them itself, so a drag works while this page
       // is busy; they follow the DOM as it changes.
@@ -118,7 +145,11 @@ final class CardWebView: WKWebView {
         queued.length = 0
         if (reportedDrop) port.postMessage({ type: 'dropped' })
         port.onmessage = ({ data }) => {
-          if (data?.type === 'sendResult') {
+          if (data?.type === 'snapshot') {
+            drawFrame()
+            data.done.postMessage(true)
+            data.done.close()
+          } else if (data?.type === 'sendResult') {
             const reply = replies.get(data.id)
             if (!reply) return
             replies.delete(data.id)
@@ -201,6 +232,19 @@ final class CardWebView: WKWebView {
     reverseBytes -= size
     port?.postMessage({ type: 'sendResult', id, error })
   }
+  window.tsugumiPrepareSnapshot = () => new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel()
+    const timer = setTimeout(() => {
+      port1.close()
+      reject(new Error('The view did not draw its frame'))
+    }, 2000)
+    port1.onmessage = () => {
+      clearTimeout(timer)
+      port1.close()
+      resolve(true)
+    }
+    port.postMessage({ type: 'snapshot', done: port2 }, [port2])
+  })
   window.tsugumiClose = () => {
     admission?.resolve()
     port?.close(); frame?.remove(); port = frame = admission = undefined
@@ -275,7 +319,7 @@ final class CardWebView: WKWebView {
     flush()
   }
 
-  func send(_ message: CardViewMessage, complete: @escaping () -> Void = {}) {
+  func send(_ message: Data, complete: @escaping () -> Void = {}) {
     guard !closed else { complete(); return }
     outbox.put(message, complete: complete)
     flush()
@@ -283,6 +327,8 @@ final class CardWebView: WKWebView {
 
   func snapshot(forRunPicture: Bool = false) async throws -> Data {
     guard mounted, !closed else { throw DawnViewError.unavailable }
+    _ = try await web.callAsyncJavaScript("return await tsugumiPrepareSnapshot()", arguments: [:], contentWorld: .page)
+    guard !closed else { throw DawnViewError.unavailable }
     let configuration = WKSnapshotConfiguration()
     if forRunPicture {
       let backing = web.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
@@ -317,10 +363,7 @@ final class CardWebView: WKWebView {
     Task {
       defer { complete(); sending = false; flush() }
       do {
-        switch message {
-        case .data(let bytes):
-          _ = try await web.callAsyncJavaScript("return await tsugumiData(text)", arguments: ["text": bytes.base64EncodedString()], contentWorld: .page)
-        }
+        _ = try await web.callAsyncJavaScript("return await tsugumiData(text)", arguments: ["text": message.base64EncodedString()], contentWorld: .page)
       } catch {
         if !closed { self.error = error.localizedDescription }
       }

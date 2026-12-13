@@ -15,11 +15,13 @@ private func opening(_ id: UUID = UUID(), type: CardViewType = .html) -> CardVie
 
 @Test func pendingDataKeepsItsOrder() {
   var box = CardViewOutbox()
-  box.put(.data(Data([1])))
-  box.put(.data(Data([2])))
-  box.put(.data(Data([3])))
-  #expect(box.take()?.0 == .data(Data([1])))
-  #expect(box.pending == [.data(Data([2])), .data(Data([3]))])
+  box.put(Data([1]))
+  box.put(Data([2]))
+  box.put(Data([3]))
+  #expect(box.take()?.0 == Data([1]))
+  box.put(Data([4]))
+  for n in 2...4 { #expect(box.take()?.0 == Data([UInt8(n)])) }
+  #expect(box.take() == nil)
 }
 
 @MainActor @Test func sameNameSessionsKeepIndependentQueuesUntilTheirCardClosesThem() {
@@ -144,9 +146,9 @@ private func viewDocument(_ out: Outside) -> String {
   host.web.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
   #expect(host.web.configuration.websiteDataStore.isPersistent == false)
 
-  host.send(.data(Data([0, 255, 0, 10])))
+  host.send(Data([0, 255, 0, 10]))
   try await host.mount(viewDocument(out))
-  host.send(.data(Data([9])))
+  host.send(Data([9]))
   try await waitForModel("the view exchanged messages") { probe.log.contains("data:9") && probe.log.contains("send-rejected") && probe.sent.count == 2 }
   #expect(probe.log.filter { $0 == "ready" || $0.hasPrefix("data:") } == ["ready", "data:0,255,0,10", "data:9"])
   #expect(probe.log.contains("send-ok"))
@@ -157,7 +159,7 @@ private func viewDocument(_ out: Outside) -> String {
 
   let closedLog = probe.log
   host.close()
-  host.send(.data(Data([2])))
+  host.send(Data([2]))
   try await Task.sleep(for: .milliseconds(300))
   #expect(probe.log == closedLog)
   #expect(out.requests.isEmpty)
@@ -194,6 +196,35 @@ private func viewDocument(_ out: Outside) -> String {
     let gap = try #require(bitmap.colorAt(x: x + 20, y: 520)?.usingColorSpace(.deviceRGB))
     #expect(gap.redComponent - line.redComponent > 0.4)
   }
+}
+
+@MainActor @Test func workflowSnapshotIncludesAnHTMLCanvasInABackgroundWindow() async throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let probe = Probe()
+  let host = HTMLViewHost(sendToCard: { to, bytes in probe.sent.append((to, bytes)) })
+  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 260),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+  window.contentView = host.web
+  defer { host.close(); window.orderOut(nil) }
+  // The SDK charts coalesce messages and draw on the next animation frame.
+  try await host.mount("""
+    <style>*{margin:0}</style><canvas width="400" height="260"></canvas><script>
+    tsugumi.onmessage = () => {
+      requestAnimationFrame(() => {
+        const ctx = document.querySelector('canvas').getContext('2d')
+        ctx.fillStyle = 'blue'
+        ctx.fillRect(0, 0, 400, 260)
+      })
+      tsugumi.send(new Uint8Array([1]), '*')
+    }
+    </script>
+    """)
+  host.send(Data([1]))
+  try await waitForModel("the chart received data", timeout: .seconds(10)) { !probe.sent.isEmpty }
+  let png = try await host.snapshot()
+  let bitmap = try #require(NSBitmapImageRep(data: png))
+  let pixel = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+  #expect(pixel.blueComponent - pixel.redComponent > 0.5)
 }
 
 @MainActor @Test func panelReadsDawnWasmBySession() async throws {
@@ -245,6 +276,45 @@ private func onePixelPNG() throws -> Data {
                                              samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                              colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
   return try #require(bitmap.representation(using: .png, properties: [:]))
+}
+
+@MainActor @Test func workflowSnapshotCompositesPanelPixelsAwayFromTheOrigin() async throws {
+  let presentation = CardViewPresentation()
+  defer { presentation.closeAll() }
+  let panel = opening(type: .picture)
+  let source = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16, pixelsHigh: 16, bitsPerSample: 8,
+    samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+  let rgb = try #require(source.bitmapData)
+  for y in 0..<source.pixelsHigh {
+    for x in 0..<source.pixelsWide {
+      let i = y * source.bytesPerRow + x * 3
+      rgb[i] = 255
+      rgb[i + 1] = 0
+      rgb[i + 2] = 0
+    }
+  }
+  presentation.showPicture(panel, png: try #require(source.representation(using: .png, properties: [:])), run: "r")
+  let image = try await presentation.panelImage(panel.id)
+  let rect = CGRect(x: -500, y: 3000, width: 160, height: 180)
+  let png = try GraphCanvas.renderSnapshot(bounds: rect) { camera in
+    CanvasCardPanel(presentation: presentation, opening: panel, size: rect.size, zoom: camera.zoom,
+                    onPress: {}, onDrag: { _ in }, onRelease: { _ in }, snapshot: image)
+      .position(camera.screen(CGPoint(x: rect.midX, y: rect.midY)))
+  }
+  let result = try #require(NSBitmapImageRep(data: png))
+  let center = try #require(result.colorAt(x: result.pixelsWide / 2, y: result.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+  #expect(center.redComponent > 0.8 && center.greenComponent < 0.2)
+}
+
+@MainActor @Test func workflowSnapshotFitsSparseCanvas() throws {
+  let rect = CGRect(x: -20000, y: -200, width: 50000, height: 400)
+  let png = try GraphCanvas.renderSnapshot(bounds: rect) { camera in
+    #expect(camera.screen(rect.origin).x > 0)
+    #expect(camera.screen(CGPoint(x: rect.maxX, y: rect.maxY)).x < 2560)
+    return Color.white
+  }
+  let result = try #require(NSBitmapImageRep(data: png))
+  #expect(result.pixelsWide == 2560)
 }
 
 @MainActor @Test func zoomedCanvasPicturePreservesSourceDetail() throws {

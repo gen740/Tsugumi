@@ -26,7 +26,7 @@ export async function cardArtifactArchive(rpc: Pick<RPCClient, 'history' | 'arti
         const id = archivePath(s(run.status?.runId), false)
         if (seen.has(id)) continue
         seen.add(id)
-        for (const artifact of await rpc.artifacts(id, card)) {
+        for (const artifact of await rpc.artifacts(id, card, signal)) {
           if (artifact.broken) { skipped++; continue }
           const uuid = archivePath(s(artifact.artifactId), false)
           const folder = id + '/' + uuid + '/'

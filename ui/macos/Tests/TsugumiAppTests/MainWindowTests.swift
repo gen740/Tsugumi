@@ -2,7 +2,56 @@ import Foundation
 import SwiftUI
 import Testing
 @testable import TsugumiApp
+import TsugumiLauncher
 import TsugumiTestSupport
+
+@Test func sidebarSelectionFollowsDisplayOrderAndCanvasChanges() {
+  var navigation = SidebarSelection()
+  let order = ["c", "a", "d", "b"]
+  #expect(navigation.next(in: [], selected: [], down: true) == nil)
+  #expect(navigation.next(in: order, selected: [], down: false) == "b")
+  var selection = navigation.select("d", in: order, selected: [], extend: false, toggle: false)
+  selection = navigation.select("c", in: order, selected: selection, extend: true, toggle: false)
+  #expect(selection == ["c", "a", "d"])
+  #expect(navigation.next(in: order, selected: selection, down: false) == "c")
+  selection = navigation.select("a", in: order, selected: selection, extend: true, toggle: false)
+  #expect(selection == ["a", "d"])
+  selection = navigation.select("a", in: order, selected: selection, extend: false, toggle: true)
+  #expect(selection == ["d"])
+  #expect(navigation.next(in: order, selected: ["b"], down: false) == "d")
+  #expect(navigation.select("d", in: order, selected: ["b"], extend: true, toggle: false) == ["d", "b"])
+}
+
+@MainActor @Test func closingAWorkspaceReleasesTheTabAndSessionDuringLayout() async throws {
+  let directory = try SyncTests.project()
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let workspace = Workspace()
+  weak var releasedSession: ProjectSession?
+  weak var releasedTab: WorkflowTab?
+  var resume: CheckedContinuation<String, Never>?
+  let (started, signal) = AsyncStream<Void>.makeStream()
+  defer { resume?.resume(returning: "{}"); signal.finish() }
+  do {
+    let session = ProjectSession(identity: try ProjectIdentity(url: directory), environments: EnvironmentManager(image: nil))
+    workspace.open(session)
+    releasedSession = session
+    releasedTab = workspace.active
+    session.prepareLayout = { _, _, _ in
+      await withCheckedContinuation { resume = $0; signal.yield() }
+    }
+    let layout = session.refreshDerivedLayout()
+    for await _ in started { break }
+    session.saveViewSoon(scope: [], selection: [])
+    workspace.close()
+    await session.close()
+    #expect(layout.isCancelled)
+    #expect(session.layoutTasks.isEmpty)
+    session.start()
+    #expect(session.startTask == nil)
+  }
+  #expect(releasedTab == nil)
+  #expect(releasedSession == nil)
+}
 
 /// Where a project goes among the main windows, each with its own project.
 @Test func aProjectOpensWhereItIsThenOnTheAskingHomeThenInANewWindow() {

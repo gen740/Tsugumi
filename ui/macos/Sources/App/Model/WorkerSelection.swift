@@ -7,6 +7,7 @@ import TsugumiRPC
 /// probe's limit in `timeout:<id>`); its diagnostic stays the full text.
 extension Tsugumi_Data_FailureT {
   var plainText: String? {
+    if kind == .nixFailed { return String(localized: "実行に必要な環境を準備できませんでした。") }
     guard let reasons = workerSelectionReasons else { return diagnosticText }
     let head = String(localized: "worker を選べなかったため、この Card は開始していません")
     return reasons.isEmpty ? head : head + ": " + reasons.joined(separator: String(localized: "、"))

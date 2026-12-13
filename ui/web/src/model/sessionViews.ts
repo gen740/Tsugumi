@@ -51,7 +51,7 @@ export abstract class SessionViews extends SessionOperations {
   async showRunPictures(runId: string | undefined) {
     const c = this.client
     this.pictureRun = runId
-    for (const [session, view] of [...this.liveViews]) if (view.picture && view.pictureRun !== runId) this.liveViews.close(session)
+    this.liveViews.removePictures(view => view.pictureRun !== runId)
     this.changed()
     if (!c || !runId) return
     const pictures = await c.runViewPictures(runId).catch(() => [] as R.RunViewPictureT[])
@@ -60,13 +60,17 @@ export abstract class SessionViews extends SessionOperations {
 
   protected async addRecordedPicture(c: RPCClient, runId: string, picture: R.RunViewPictureT) {
     const session = s(picture.session)
-    if (this.pictureRun !== runId || this.liveViews.has(session)) return
     const card = key(segs(picture.card))
     const name = s(picture.name)
-    // A live view of the same view replaces its picture.
-    if ([...this.liveViews.values()].some(view => view.live && view.card === card && view.name === name)) return
+    // A live replacement may arrive while the recorded PNG is in flight.
+    const wanted = () => {
+      if (this.client !== c || this.pictureRun !== runId || this.liveViews.has(session)) return false
+      for (const view of this.liveViews.values()) if (view.live && view.card === card && view.name === name) return false
+      return true
+    }
+    if (!wanted()) return
     const png = await c.readRunViewPicture(runId, session).catch(() => undefined)
-    if (!png || this.client !== c || this.pictureRun !== runId || this.liveViews.has(session)) return
+    if (!png || !wanted()) return
     const view = new LiveView(session, card, name, ViewType.unspecified, picture.mode, picture.width, picture.height)
     view.recorded = true
     view.freeze(png, runId)

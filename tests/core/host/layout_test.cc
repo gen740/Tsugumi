@@ -139,6 +139,43 @@ TEST(Layout, ExternalBranchesFollowThePhysicalOrderOfGroupPorts) {
   EXPECT_LT(at.at("upLeft").x, at.at("upRight").x);
 }
 
+TEST(Layout, EvenBranchesCenterTheSplitAndTheJoinedChain) {
+  for (const auto& [count, snap] : {std::pair{2, false}, std::pair{2, true},
+                                   std::pair{4, false}, std::pair{4, true}}) {
+    Scene scene;
+    scene.snap = snap;
+    scene.cards.push_back({"start", 0, 0, 120, 40, {}, {{"out", 60, 40}}});
+    Card join{"compare", 0, 0, 240, 80, {}, {{"out", 120, 80}}};
+    for (int i = 0; i < count; ++i) {
+      const auto id = std::to_string(i);
+      scene.cards.push_back(
+          {id, 0, 0, 240, 80, {{"in", 120, 0}}, {{"out", 120, 80}}});
+      join.inputs.push_back({id, 240.0 * (i + 1) / (count + 1), 0});
+      scene.wires.push_back({"start", "out", id, "in"});
+      scene.wires.push_back({id, "out", "compare", id});
+    }
+    scene.cards.push_back(join);
+    scene.cards.push_back({"record", 0, 0, 240, 80, {{"in", 120, 0}}, {}});
+    scene.wires.push_back({"compare", "out", "record", "in"});
+
+    const auto result = arrange(scene);
+    std::map<std::string, double> x;
+    for (const auto& p : result.cards) x[p.id] = p.x;
+    // The branch point follows the two middle input ports. Off-grid
+    // placement can leave different gaps at the outer edges.
+    const auto left = x.at(std::to_string(count / 2 - 1));
+    const auto right = x.at(std::to_string(count / 2));
+    const double middle = (left + right) / 2 + 120;
+    EXPECT_DOUBLE_EQ(x.at("start") + 60, middle);
+    EXPECT_DOUBLE_EQ(x.at("compare") + 120, middle);
+    EXPECT_DOUBLE_EQ(x.at("record") + 120, middle);
+    if (count == 2) continue;
+    const auto forks = junctions(scene, result);
+    ASSERT_EQ(forks.size(), 1u);
+    EXPECT_DOUBLE_EQ(forks.front().x, middle);
+  }
+}
+
 TEST(Layout, ALongBranchStaysNearItsDestination) {
   Scene scene;
   scene.snap = true;

@@ -3,6 +3,34 @@ import XCTest
 @testable import TsugumiVMRuntime
 
 final class IdleMemoryTests: XCTestCase {
+  func testFailedRestoreReturnsMemoryAndCanRetry() async throws {
+    let queue = DispatchQueue(label: "restore failure")
+    let initial = expectation(description: "initial idle")
+    let returned = expectation(description: "idle after failed restore")
+    let full: UInt64 = 4 << 30
+    var targets: [UInt64] = []
+    let memory = queue.sync {
+      IdleMemory(queue: queue, fullBytes: full, delay: .seconds(0), setTarget: { target in
+        targets.append(target)
+        if targets.count == 1 { initial.fulfill() }
+        if targets.count == 3 { returned.fulfill() }
+      }, snapshot: { throw CancellationError() })
+    }
+    defer { queue.sync { memory.stop() } }
+    await fulfillment(of: [initial], timeout: 5)
+    let restore = try XCTUnwrap(queue.sync { memory.hold() })
+    do {
+      try await restore.value
+      XCTFail("expected restore failure")
+    } catch is CancellationError {}
+    queue.sync { memory.release() }
+    await fulfillment(of: [returned], timeout: 5)
+    XCTAssertEqual(queue.sync { targets }, [IdleMemory.idleBytes, full, IdleMemory.idleBytes])
+    let retry = try XCTUnwrap(queue.sync { memory.hold() })
+    _ = await retry.result
+    queue.sync { memory.release() }
+  }
+
   func testLastUserReleasesMemoryAndNewUsersShareTheRestore() async throws {
     let queue = DispatchQueue(label: "idle memory test")
     let fullBytes: UInt64 = 4 << 30

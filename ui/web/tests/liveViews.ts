@@ -32,9 +32,11 @@ const wire: Transport = { close() {}, async call(bytes) {
   switch (valueType) {
     case RequestPayload.ViewCreditRequest: credits.push(value as R.ViewCreditRequestT); break
     case RequestPayload.ViewSendRequest: reverse.push(value as R.ViewSendRequestT); break
+    case RequestPayload.ArtifactReadRequest:
+    case RequestPayload.ProjectFileReadRequest:
     case RequestPayload.CardViewReadRequest: {
       const read = value as R.CardViewReadRequestT
-      reads.push(read)
+      if (valueType === RequestPayload.CardViewReadRequest) reads.push(read)
       const offset = Number(read.offset)
       const bytes = [...source.subarray(offset, offset + 2)]
       return reply(R.ReplyPayload.FileContent, Object.assign(new R.FileContentT(), {
@@ -85,6 +87,7 @@ assert.deepEqual(credits.map(c => c.creditId), [99n], 'credit waits for presenta
 const seen: [string, number[]][] = []
 const capture = (session: string) => (message: ViewMessage) => {
   seen.push([session, [...message.bytes]])
+  structuredClone(message.bytes, { transfer: [message.bytes.buffer] })
   message.complete?.()
 }
 const off = a.listen(capture(first))
@@ -130,6 +133,34 @@ send(first, [42], 4n)
 flush()
 assert.equal(credits.at(-1)?.creditId, 4n, 'in-flight data returns credit after a close')
 assert.equal(live.liveViews.get(second), b)
+
+assert.deepEqual(await client.readFile('plot', 3n), source)
+assert.deepEqual(await client.readArtifact('artifact', 'plot'), source)
+assert.deepEqual(await client.readArtifact('artifact', 'plot', 2), source.slice(0, 2))
+const chunks = []
+for await (const chunk of client.artifactChunks('artifact', 'plot')) chunks.push(...chunk)
+assert.deepEqual(chunks, [...source])
+function withPageEdit(edit: (content: R.FileContentT) => void) {
+  return new RPCClient({ ...wire, async call(bytes, timeout) {
+    const frameBytes = await wire.call(bytes, timeout)
+    const message = R.Message.getRootAsMessage(new ByteBuffer(frameBytes)).unpack()
+    edit((message.payload as R.ReplyT).value as R.FileContentT)
+    return frame(message)
+  } })
+}
+const empty = withPageEdit(page => Object.assign(page, { sizeBytes: 0n, bytes: [], nextOffset: 0n, eof: true }))
+assert.equal((await empty.readFile('empty', 3n)).length, 0)
+const stalled = withPageEdit(page => Object.assign(page, { bytes: [], nextOffset: 0n }))
+await assert.rejects(stalled.readFile('plot', 3n), { code: 'protocol' })
+const invalid = withPageEdit(page => { if (page.offset) page.hash = 'changed' })
+await assert.rejects(invalid.readArtifact('artifact', 'plot'), { kind: D.FailureKind.integrity_error })
+await assert.rejects(invalid.readFile('plot', 3n), { code: 'protocol' })
+
+const preview = new AbortController()
+let pages = 0
+const interrupted = withPageEdit(() => { pages++; preview.abort() })
+await assert.rejects(interrupted.readArtifact('artifact', 'plot', undefined, false, preview.signal), { name: 'AbortError' })
+assert.equal(pages, 1, 'leaving a preview stops the remaining pages')
 
 const controller = new AbortController()
 assert.equal(await client.readCardView(second, controller.signal), new TextDecoder().decode(source))

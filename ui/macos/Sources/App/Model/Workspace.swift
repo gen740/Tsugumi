@@ -157,7 +157,7 @@ final class Workspace {
   var tabs: [WorkflowTab] = []
   var activeTab: UUID?
   var showChat = true
-  var columns: NavigationSplitViewVisibility = .all
+  var showSidebar = true
   var showBottom = false
   var bottomPanel: BottomPanel = .log
   /// Log filter chosen from elsewhere (an issue, a Card menu, a stage icon).

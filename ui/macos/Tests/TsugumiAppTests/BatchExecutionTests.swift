@@ -4,6 +4,20 @@ import Testing
 @testable import TsugumiLauncher
 @testable import TsugumiRPC
 
+@Test func cancellingAnIdleNotificationListenerWakesItWithoutTraffic() async {
+  let inbox = NotificationInbox()
+  let listener = Task { await inbox.take() }
+  let watchdog = Task {
+    try await Task.sleep(for: .seconds(2))
+    Issue.record("The listener still needed a stream shutdown after cancellation")
+    inbox.finish()
+  }
+  listener.cancel()
+  let (events, finished) = await listener.value
+  watchdog.cancel()
+  #expect(events.isEmpty && finished)
+}
+
 @MainActor @Test func emptyBatchKeepsEarlierInvocationInTimeline() throws {
   let directory = try SyncTests.project()
   defer { try? FileManager.default.removeItem(at: directory) }
@@ -47,7 +61,57 @@ import Testing
 
   #expect(session.executionBatch("a")?.invocationCount == 0)
   #expect(session.canvasCardState("a") == .succeeded)
-  #expect(session.timeline.map(\.invocation) == [1])
+  #expect(session.timeline["a"]?.map(\.invocation) == [1])
+}
+
+@MainActor @Test func timelineGroupsInterleavedUpdatesAndResetsWithTheRun() throws {
+  let directory = try SyncTests.project()
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let session = ProjectSession(identity: try ProjectIdentity(url: directory), environments: EnvironmentManager(image: nil))
+  let status = Tsugumi_RPC_RunStatusT()
+  status.runId = "first"
+  session.runStatus = status
+
+  func send(_ card: String, _ number: UInt64, finished: Bool = false) {
+    let invocation = Tsugumi_RPC_InvocationSummaryT()
+    invocation.card = cardPath([card])
+    invocation.invocation = number
+    if finished {
+      invocation.state = .succeeded
+      invocation.endedAt = 30
+    } else {
+      invocation.state = .running
+      invocation.startedAt = 10
+      let stage = Tsugumi_RPC_StageTimeT()
+      stage.phase = .execute
+      invocation.stages = [stage]
+    }
+    let changed = Tsugumi_RPC_RunCardChangedT()
+    changed.invocation = invocation
+    let event = Tsugumi_RPC_RunEventT()
+    event.runId = session.currentRunId ?? ""
+    event.value = Tsugumi_RPC_RunEventValueUnion(changed, type: .runcardchanged)
+    session.applyRunEvent(event)
+  }
+
+  send("a", 1)
+  send("b", 1)
+  send("a", 2)
+  let snapshot = session.timeline
+  send("a", 1, finished: true)
+  #expect(snapshot["a"]?.first?.endedAt == nil)
+  #expect(session.timeline["a"]?.map(\.invocation) == [1, 2])
+  #expect(session.timeline["a"]?.first?.startedAt == 10)
+  #expect(session.timeline["a"]?.first?.endedAt == 30)
+  #expect(session.timeline["a"]?.first?.stages.first?.stage == .execute)
+  #expect(session.timeline["b"]?.first?.state == .running)
+
+  let next = Tsugumi_RPC_RunStatusT()
+  next.runId = "second"
+  session.runStatus = next
+  #expect(session.timeline.isEmpty)
+  send("a", 2)
+  #expect(session.timeline["a"]?.map(\.invocation) == [2])
 }
 
 @MainActor @Test(.hostService, arguments: [0, 1, 2])
@@ -109,7 +173,7 @@ func batchExecutionUsesRecordedWireCountsAndSelectsExactInvocations(count: Int) 
   #expect(wire.executionList)
   #expect(wire.count == UInt32(count))
   if count == 0 {
-    #expect(session.timeline.allSatisfy { $0.card != "a" })
+    #expect(session.timeline["a"] == nil)
     #expect(session.cardStates["a"] == nil)
   }
 

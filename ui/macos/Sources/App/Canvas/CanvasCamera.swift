@@ -37,7 +37,14 @@ struct CanvasCamera: Equatable {
   }
 }
 
+private struct CanvasZoomKey: EnvironmentKey {
+  static let defaultValue: CGFloat = 1
+}
+
 extension EnvironmentValues {
   /// The canvas zoom a view inside the canvas draws itself at (1 elsewhere).
-  @Entry var canvasZoom: CGFloat = 1
+  var canvasZoom: CGFloat {
+    get { self[CanvasZoomKey.self] }
+    set { self[CanvasZoomKey.self] = newValue }
+  }
 }

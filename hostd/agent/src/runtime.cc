@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <span>
 #include <utility>
 
 #include "agent/context.hh"
@@ -462,7 +463,7 @@ auto ClipCharacters(std::string_view text) -> std::string {
          " characters omitted]\n" + std::string(text.substr(tail));
 }
 
-auto Transcript(const std::vector<Message>& messages) -> std::string {
+auto Transcript(std::span<const Message> messages) -> std::string {
   std::string out;
   for (const auto& message : messages)
     for (const auto& block : message.content) {
@@ -525,12 +526,12 @@ auto Summarize(const ProviderConfig& config, std::string_view system,
                std::vector<Message>& messages,
                const std::vector<ToolSpec>& tools, std::stop_token stop,
                const RuntimeHooks& hooks, ContextUsage& context,
-               Trigger trigger, std::string_view focus = {}) -> bool {
+               Trigger trigger, std::vector<Message>& input,
+               std::string_view focus = {}) -> bool {
   ValidateHooks(hooks);
   CheckCancelled(stop);
   if (messages.empty()) return false;
-  const auto view = RequestMessages(messages);
-  const auto cut = KeepFrom(view);
+  const auto cut = KeepFrom(input);
   if (cut == 0) return false;
   const auto& prompt = Prompt();
   // A person's /compact focus goes after the format (pi's customInstructions).
@@ -547,11 +548,10 @@ auto Summarize(const ProviderConfig& config, std::string_view system,
            tokens + std::min<uint64_t>(kReserveMin, config.max_tokens) <=
                config.context_window_tokens;
   };
-  auto input = view;
+  auto count = Measure(config, system, messages, input, tools, context);
   input.push_back(TextMessage("user", instruction));
   auto request_tools = tools;
   auto summary_config = config;
-  auto count = Measure(config, system, messages, view, tools, context);
   count.estimated +=
       EstimateTextTokens(instruction) + EstimateTextTokens(nudge);
   bool transcript = false;
@@ -560,12 +560,12 @@ auto Summarize(const ProviderConfig& config, std::string_view system,
     auto message = TextMessage(
         "user",
         prompt.Section("Transcript") + "\n\n" +
-            Transcript({view.begin(),
-                        view.begin() + static_cast<std::ptrdiff_t>(cut)}));
+            Transcript(std::span(input).first(cut)));
     ContentBlock ask;
     ask.text = instruction;
     message.content.push_back(std::move(ask));
-    input = {std::move(message)};
+    input.clear();
+    input.push_back(std::move(message));
     request_tools.clear();
     summary_config.web_search = false;
     count = {.measured = 0,
@@ -626,6 +626,7 @@ auto Summarize(const ProviderConfig& config, std::string_view system,
                        : "the conversation summary has none of the headings "
                          "of compaction-prompt.md");
   }
+  input.clear();
   std::vector<Message> compacted;
   compacted.push_back(TextMessage(
       "user", "Summary of the earlier conversation:\n" + text,
@@ -690,7 +691,7 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
       if (options_.compact &&
           count.Total() >= CompactionCeiling(config.context_window_tokens) &&
           Summarize(config, system, messages, tools, stop, hooks, *context,
-                    Trigger::Automatic)) {
+                    Trigger::Automatic, request_messages)) {
         request_messages = RequestMessages(messages);
         count = Measure(config, system, messages, request_messages, tools,
                         *context);
@@ -708,11 +709,12 @@ auto Runtime::Run(const ProviderConfig& config, std::string_view system,
         // Compact once and resend; a second refusal ends the turn.
         if (!options_.compact || refused ||
             !Summarize(config, system, messages, tools, stop, hooks, *context,
-                       Trigger::Overflow))
+                       Trigger::Overflow, request_messages))
           throw ContextFull(error.what());
         refused = true;
         continue;
       }
+      request_messages.clear();
       refused = false;
       CheckCancelled(stop);
       AddUsage(result.usage, reply.usage);
@@ -858,8 +860,9 @@ auto Runtime::Compact(const ProviderConfig& config, std::string_view system,
                       const RuntimeHooks& hooks, ContextUsage* context,
                       std::string_view focus) const -> bool {
   ContextUsage local;
+  auto input = RequestMessages(messages);
   return Summarize(config, system, messages, tools, stop, hooks,
-                   context ? *context : local, Trigger::Manual, focus);
+                   context ? *context : local, Trigger::Manual, input, focus);
 }
 
 }  // namespace tsugumi::agent

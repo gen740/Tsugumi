@@ -17,6 +17,7 @@ page.matchMedia ??= () => ({ matches: false, addEventListener() {} })
 page.EventSource ??= class { addEventListener() {} close() {} }
 const { CardGeometry, Stage, STAGE_INFO } = await import('../src/model/canvasKit')
 const { ProjectSession } = await import('../src/model/session')
+const { Scene } = await import('../src/model/canvas')
 const { cardState } = await import('../src/model/cardRunState')
 const { stageProgressOf } = await import('../src/model/stagePipeline')
 const { formatShortDuration, relativeAge } = await import('../src/model/format')
@@ -24,7 +25,7 @@ const { stagePipeline } = await import('../src/model/stagePipeline')
 const { CardNodeView, statusLine } = await import('../src/ui/cardNode')
 const { cardHoverContent, HoverBubble, hoverContent } = await import('../src/ui/canvas')
 const { D } = await import('../src/wire/rpc')
-const { failureText, notStartedText } = await import('../src/model/workerSelection')
+const { diagnosticText, failureText, notStartedText } = await import('../src/model/workerSelection')
 const { parse } = await import('../shared/json')
 type Data = import('../src/model/canvasKit').CardNodeData
 
@@ -51,6 +52,30 @@ const long = card('a long name of a Card '.repeat(6))
   for (const d of [running, queued, succeeded, failed, long]) assert.deepEqual(new CardGeometry(d).size, size, d.title)
   const g = new CardGeometry(card())
   assert.ok(g.face && !g.summary, 'the description is on hover')
+}
+
+{
+  // A scene shares one dependency pass, even when the waiting set is empty.
+  const s = new ProjectSession('/p', 'k', 'p')
+  const ids = ['source', 'middle', 'sink']
+  const connections = ['middle', 'sink'].map((id, i) => ({
+    from: { card: ids[i], port: 'out' }, to: { card: id, port: 'in' },
+  }))
+  s.project = parse(projectFixture({ canvas: { cards: ids.map(id => ({ id })), connections } }))
+  for (const id of ids) s.confirmedDefinitions.set(id, parse(cardFixture('code')))
+  let passes = 0
+  const waiting = s.draftWaiting.bind(s)
+  s.draftWaiting = scope => { passes++; return waiting(scope) }
+  const ready = new Scene(s, [])
+  for (const id of ids) assert.equal(ready.data(id).result, undefined)
+  assert.equal(passes, 1)
+  s.confirmedDefinitions.set('source', parse(cardFixture('draft')))
+  const blocked = new Scene(s, [])
+  assert.equal(blocked.data('source').result, undefined)
+  assert.equal(blocked.data('middle').result, 'Draft のため実行しない')
+  assert.equal(blocked.data('sink').result, 'Draft のため実行しない')
+  assert.equal(passes, 2)
+  assert.equal(s.nodeData('sink').result, blocked.data('sink').result)
 }
 
 {
@@ -334,7 +359,8 @@ const long = card('a long name of a Card '.repeat(6))
   const esc = '\u001b'
   const raw = `${esc}[31;1merror:${esc}[0m unable to download '${esc}[35;1mhttps://c.example/x.narinfo${esc}[0m': HTTP error ${esc}[35;1m502${esc}[0m`
   const old = Object.assign(new D.FailureT(), { kind: D.FailureKind.nix_failed, diagnostic: raw })
-  assert.equal(failureText(old), "error: unable to download 'https://c.example/x.narinfo': HTTP error 502")
+  assert.notEqual(failureText(old), diagnosticText(old))
+  assert.equal(diagnosticText(old), "error: unable to download 'https://c.example/x.narinfo': HTTP error 502")
   const line = statusLine({ ...card(), state: D.CardState.failed, invocation: 1n, failure: raw, stage: stages('done', 'done', 'failed') })
   assert.equal(line.text, "validate: unable to download 'https://c.example/x.narinfo': HTTP error 502")
   assert.equal(plainText(`see ${esc}]8;;https://e.example${esc}\\the docs${esc}]8;;\u0007`), 'see the docs')

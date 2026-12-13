@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cstddef>
@@ -605,8 +606,86 @@ namespace {
 // every live process below it, each including the children it reaped.
 auto sample_tree(pid_t root, bool with_root) -> std::optional<uint64_t> {
 #ifdef __linux__
-  std::map<pid_t, std::vector<pid_t>> below;
-  std::map<pid_t, uint64_t> ticks;
+  const auto per_second = ::sysconf(_SC_CLK_TCK);
+  if (per_second <= 0) return std::nullopt;
+  const auto millis = [per_second](uint64_t ticks) {
+    return ticks * 1000 / static_cast<uint64_t>(per_second);
+  };
+  const auto number = [](std::string_view text) {
+    uint64_t value = 0;
+    for (const char c : text) {
+      if (c < '0' || c > '9') return value;
+      value = value * 10 + static_cast<uint64_t>(c - '0');
+    }
+    return value;
+  };
+  struct Usage {
+    pid_t parent;
+    uint64_t ticks;
+  };
+  std::string line;
+  const auto usage = [&](const std::filesystem::path& dir)
+      -> std::optional<Usage> {
+    std::ifstream file(dir / "stat");
+    if (!std::getline(file, line)) return std::nullopt;
+    // After "pid (comm)": state ppid ... utime stime cutime cstime are
+    // fields 3, 4 and 14-17 of the line.
+    const auto close = line.rfind(')');
+    if (close == line.npos) return std::nullopt;
+    std::array<std::string_view, 15> fields;
+    size_t count = 0;
+    std::string_view rest(line);
+    rest.remove_prefix(close + 1);
+    while (count < fields.size()) {
+      const auto start = rest.find_first_not_of(' ');
+      if (start == rest.npos) break;
+      rest.remove_prefix(start);
+      const auto end = rest.find(' ');
+      fields[count++] = rest.substr(0, end);
+      if (end == rest.npos) break;
+      rest.remove_prefix(end);
+    }
+    if (count != fields.size()) return std::nullopt;
+    const auto ticks = number(fields[11]) + number(fields[12]) +
+                       number(fields[13]) + number(fields[14]);
+    return Usage{static_cast<pid_t>(number(fields[1])), ticks};
+  };
+
+  // Children belong to the thread that spawned them. Check every thread,
+  // including helpers in a resident worker. Fall back to the process table
+  // when the kernel lacks CONFIG_PROC_CHILDREN or a task exits mid-sample.
+  const auto subtree = [&]() -> std::optional<uint64_t> {
+    std::vector<std::pair<pid_t, pid_t>> todo{{root, 0}};
+    uint64_t total = 0;
+    while (!todo.empty()) {
+      const auto [pid, parent] = todo.back();
+      todo.pop_back();
+      const std::filesystem::path dir("/proc/" + std::to_string(pid));
+      const auto sample = usage(dir);
+      if (!sample || (parent && sample->parent != parent)) return std::nullopt;
+      if (parent || with_root) total += sample->ticks;
+
+      std::error_code ec;
+      std::filesystem::directory_iterator task(dir / "task", ec), end;
+      while (task != end) {
+        std::ifstream children(task->path() / "children");
+        if (!children) return std::nullopt;
+        for (pid_t child; children >> child;) todo.emplace_back(child, pid);
+        if (!children.eof()) return std::nullopt;
+        task.increment(ec);
+      }
+      if (ec) return std::nullopt;
+    }
+    return millis(total);
+  };
+  if (const auto value = subtree()) return value;
+
+  struct Child {
+    pid_t pid;
+    uint64_t ticks;
+  };
+  std::map<pid_t, std::vector<Child>> below;
+  std::optional<uint64_t> own;
   std::error_code ec;
   for (const auto& entry : std::filesystem::directory_iterator("/proc", ec)) {
     const auto name = entry.path().filename().string();
@@ -614,53 +693,23 @@ auto sample_tree(pid_t root, bool with_root) -> std::optional<uint64_t> {
           return c >= '0' && c <= '9';
         }))
       continue;
-    std::ifstream file(entry.path() / "stat");
-    std::string line;
-    if (!std::getline(file, line)) continue;
-    // After "pid (comm)": state ppid ... utime stime cutime cstime are
-    // fields 3, 4 and 14-17 of the line.
-    const auto close = line.rfind(')');
-    if (close == line.npos) continue;
-    std::vector<std::string_view> fields;
-    std::string_view rest(line);
-    rest.remove_prefix(close + 1);
-    while (fields.size() < 15) {
-      const auto start = rest.find_first_not_of(' ');
-      if (start == rest.npos) break;
-      rest.remove_prefix(start);
-      const auto end = rest.find(' ');
-      fields.push_back(rest.substr(0, end));
-      if (end == rest.npos) break;
-      rest.remove_prefix(end);
-    }
-    if (fields.size() < 15) continue;
-    const auto number = [](std::string_view text) {
-      uint64_t value = 0;
-      for (const char c : text) {
-        if (c < '0' || c > '9') return value;
-        value = value * 10 + static_cast<uint64_t>(c - '0');
-      }
-      return value;
-    };
+    const auto sample = usage(entry.path());
+    if (!sample) continue;
     const auto pid = static_cast<pid_t>(number(name));
-    below[static_cast<pid_t>(number(fields[1]))].push_back(pid);
-    ticks[pid] = number(fields[11]) + number(fields[12]) + number(fields[13]) +
-                 number(fields[14]);
+    if (pid == root) own = sample->ticks;
+    below[sample->parent].push_back({pid, sample->ticks});
   }
-  const auto per_second = static_cast<uint64_t>(::sysconf(_SC_CLK_TCK));
-  if (!per_second) return std::nullopt;
-  const auto own = ticks.find(root);
-  if (with_root && own == ticks.end()) return std::nullopt;
-  uint64_t total = with_root ? own->second : 0;
-  std::vector<pid_t> todo = below[root];
+  if (with_root && !own) return std::nullopt;
+  uint64_t total = with_root ? *own : 0;
+  auto todo = std::move(below[root]);
   while (!todo.empty()) {
-    const auto pid = todo.back();
+    const auto child = todo.back();
     todo.pop_back();
-    total += ticks[pid];
-    const auto& next = below[pid];
-    todo.insert(todo.end(), next.begin(), next.end());
+    total += child.ticks;
+    if (const auto it = below.find(child.pid); it != below.end())
+      todo.insert(todo.end(), it->second.begin(), it->second.end());
   }
-  return total * 1000 / per_second;
+  return millis(total);
 #elif defined(__APPLE__)
   // rusage_info times are Mach absolute time units.
   static const auto timebase = [] {

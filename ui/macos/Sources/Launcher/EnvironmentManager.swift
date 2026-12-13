@@ -10,7 +10,7 @@ public actor EnvironmentManager {
   public nonisolated let vm: HostRuntimeSnapshot
   private let client: CoreHostClient
   private let runtimeArguments: [String]
-  private var token: UUID?
+  private var subscription: Task<UUID, Never>?
   private var states: [String: EnvironmentState] = [:]
   private var observers: [String: [UUID: @Sendable (EnvironmentState) -> Void]] = [:]
   private var pipes: [UInt64: TerminalPipe] = [:]
@@ -28,14 +28,25 @@ public actor EnvironmentManager {
   public nonisolated func controlDir(_ project: ProjectIdentity) -> URL {
     support.appendingPathComponent("environments/\(project.id)/control")
   }
+  deinit {
+    if let subscription {
+      Task { [client] in await client.removeHostObserver(subscription.value) }
+    }
+  }
   private func prepare() async {
-    guard token == nil else { return }
-    await client.configureRuntime(runtimeArguments)
-    token = await client.observeHost { [weak self] event in Task { await self?.event(event) } }
+    // Concurrent project opens share one subscription, including during setup.
+    if subscription == nil {
+      subscription = Task { [weak self, client, runtimeArguments] in
+        await client.configureRuntime(runtimeArguments)
+        return await client.observeHost { [weak self] event in Task { await self?.event(event) } }
+      }
+    }
+    _ = await subscription?.value
   }
   private func set(_ key: String, _ state: EnvironmentState) {
+    guard let listeners = observers[key] else { return }
     states[key] = state
-    for handler in observers[key]?.values ?? Dictionary<UUID, @Sendable (EnvironmentState) -> Void>().values { handler(state) }
+    for handler in listeners.values { handler(state) }
   }
   public func observe(_ project: ProjectIdentity, _ handler: @escaping @Sendable (EnvironmentState) -> Void) async -> UUID {
     await prepare()
@@ -44,7 +55,13 @@ public actor EnvironmentManager {
     Task { _ = try? await environment(project, .state) }
     return id
   }
-  public func stopObserving(_ project: ProjectIdentity, _ token: UUID) { observers[project.id]?[token] = nil }
+  public func stopObserving(_ project: ProjectIdentity, _ token: UUID) {
+    observers[project.id]?[token] = nil
+    if observers[project.id]?.isEmpty == true {
+      observers[project.id] = nil
+      states[project.id] = nil
+    }
+  }
   private func adopt(_ value: [String: Any]) -> EnvironmentState {
     let state: EnvironmentState
     switch value["phase"] as? Tsugumi_Host_EnvironmentPhase ?? .stopped {

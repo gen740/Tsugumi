@@ -27,6 +27,20 @@ export function FailureSourceLink({ failure, onOpenSource }: { failure: D.Failur
   return <Row><Button onClick={() => onOpenSource(source, line)}>{args.get('cell') ?? source} · {source}:{line}</Button></Row>
 }
 
+function FailureDetails({ failure, model }: { failure: D.FailureT; model: CardEditorModel }) {
+  const summary = failureText(failure)
+  const diagnostic = diagnosticText(failure)
+  const environment = failure.kind === D.FailureKind.nix_failed
+  return <>
+    {!environment && <Value label={L('失敗の種類')} value={D.FailureKind[failure.kind] ?? String(failure.kind)} />}
+    {summary && <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{summary}</span></Row>}
+    {diagnostic && diagnostic !== summary && (environment
+      ? <details><summary>{L('詳細')}</summary><div className="selectable wrap-pre">{diagnostic}</div></details>
+      : <Row><span className="caption secondary selectable wrap-pre">{diagnostic}</span></Row>)}
+    <FailureSourceLink failure={failure} onOpenSource={(source, line) => model.openSource(source, line)} />
+  </>
+}
+
 function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId: string }) {
   const [pending, setPending] = useState<{ target: string; category: R.RunRecordCategory; label: string }>()
   const [busy, setBusy] = useState(false)
@@ -55,6 +69,53 @@ function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId:
   </>
 }
 
+/** One cursor per Card and history kind. A refresh supersedes any page in flight. */
+function useCardRuns(session: ProjectSession, card: CardKey, artifactsOnly: boolean) {
+  const [runs, setRuns] = useState<R.RunSummaryT[]>([])
+  const [runId, setRunId] = useState<string>()
+  const [cursor, setCursor] = useState<string>()
+  const [error, setError] = useState<string>()
+  const [loaded, setLoaded] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const generation = useRef(0)
+  const rpc = session.rpc
+
+  async function load(after?: string) {
+    const request = ++generation.current
+    setBusy(true)
+    try {
+      if (!rpc) throw new Error(L('実行環境に接続していません'))
+      const limit = after ? 50 : Math.min(500, Math.max(50, runs.length))
+      const page = await rpc.history(path(card), artifactsOnly, limit, after ?? null)
+      if (request !== generation.current) return
+      const byId = new Map<string, R.RunSummaryT>()
+      if (after) for (const row of runs) byId.set(s(row.status!.runId), row)
+      for (const row of page.runs) {
+        const id = sOpt(row.status?.runId)
+        if (id) byId.set(id, row)
+      }
+      setRuns([...byId.values()])
+      setCursor(sOpt(page.nextCursor))
+      setRunId(current => current && byId.has(current) ? current : byId.keys().next().value)
+      setError(undefined)
+    } catch (e) {
+      if (request === generation.current) setError(rpcErrorText(e))
+    } finally {
+      if (request === generation.current) { setLoaded(true); setBusy(false) }
+    }
+  }
+
+  useEffect(() => {
+    void load()
+    return () => { generation.current++ }
+  }, [rpc, card, artifactsOnly, session.lastFinished, session.currentRunId, session.runActive,
+    session.remoteHistoryRevision, session.recordingRevision, attempt])
+
+  const more = cursor && <Button disabled={busy} onClick={() => void load(cursor)}>{L('さらに表示')}</Button>
+  return { runs, runId, setRunId, loaded, error, more, attempt, retry: () => setAttempt(n => n + 1) }
+}
+
 type Filter = 'all' | 'succeeded' | 'failed'
 
 const INVOCATION_HELP = () => L('Card は入力がそろうたびに 1 回呼び出されます（実行リストなら要素ごと）。ほかの実行の呼び出しは左の一覧で実行を選びます。')
@@ -66,36 +127,13 @@ const INVOCATION_HELP = () => L('Card は入力がそろうたびに 1 回呼び
 export function CardExecutionView({ session, model }: { session: ProjectSession; model: CardEditorModel }) {
   useObserve(session)
   const cardKey = model.cardKey
-  const [runs, setRuns] = useState<R.RunSummaryT[]>([])
   const [filter, setFilter] = useState<Filter>('all')
-  const [runId, setRunId] = useState<string>()
-  const [error, setError] = useState<string>()
-  const [loaded, setLoaded] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-
-  useEffect(() => {
-    const rpc = session.rpc
-    if (!rpc) {
-      setError(L('実行環境に接続していません'))
-      setLoaded(true)
-      return
-    }
-    let alive = true
-    void rpc.history(path(cardKey), false, 100).then((p) => {
-      if (!alive) return
-      setRuns(p.runs)
-      setRunId((cur) => (cur && p.runs.some((r) => s(r.status!.runId) === cur) ? cur : p.runs[0] ? s(p.runs[0].status!.runId) : undefined))
-      setError(undefined)
-    }).catch((e) => alive && setError(L('履歴を読み込めません: {0}', rpcErrorText(e)))).finally(() => alive && setLoaded(true))
-    return () => {
-      alive = false
-    }
-  }, [session.lastFinished, session.currentRunId, session.remoteHistoryRevision, session.recordingRevision, session.rpc, cardKey, attempt])
+  const { runs, runId, setRunId, loaded, error, retry, more } = useCardRuns(session, cardKey, false)
   if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('履歴を読み込んでいます…')}</span></div>
   if (!runs.length && error) {
     return (
       <Empty title={L('履歴を読み込めませんでした')} icon="exclamationmark.triangle" description={error}>
-        <Button onClick={() => setAttempt(attempt + 1)}>{L('再試行')}</Button>
+        <Button onClick={retry}>{L('再試行')}</Button>
       </Empty>
     )
   }
@@ -131,6 +169,7 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
               )
             })}
           </div>
+          {more}
         </div>,
         <div key="detail" className="col fill">
           {!runId ? <Empty title={L('実行を選んでください')} icon="list.bullet.rectangle" /> : (
@@ -273,18 +312,7 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
                   {summary.waitingInputs.length > 0 && <Value label={L('待っていた入力')} value={summary.waitingInputs.map((w) => s(w.port)).join(', ')} />}
                 </>
               )}
-              {record.status!.failure && (
-                <>
-                  <Value label={L('失敗の種類')} value={D.FailureKind[record.status!.failure.kind] ?? String(record.status!.failure.kind)} />
-                  {failureText(record.status!.failure) !== diagnosticText(record.status!.failure)
-                    ? <>
-                      <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{failureText(record.status!.failure)}</span></Row>
-                      <Row><span className="caption secondary selectable wrap-pre">{diagnosticText(record.status!.failure)}</span></Row>
-                    </>
-                    : <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{diagnosticText(record.status!.failure)}</span></Row>}
-                  <FailureSourceLink failure={record.status!.failure} onOpenSource={(source, line) => model.openSource(source, line)} />
-                </>
-              )}
+              {record.status!.failure && <FailureDetails failure={record.status!.failure} model={model} />}
               <Value label={L('この実行での集計')} value={L('呼び出し {0} · 成功 {1} · 失敗 {2}', record.aggregate?.calls ?? 0n, record.aggregate?.succeeded ?? 0n, record.aggregate?.failed ?? 0n)} />
               {rec?.inputSources.map((x, i) => <Value key={i} label={L('入力元 {0}', s(x.port))} value={`${session.displayPath(segs(x.card))} · ${L('{0} 回目', String(x.invocation ?? 0n))}`} />)}
               {record.orphaned && <Row><span className="secondary">{L('この Card は文書から削除されています。')}</span></Row>}
@@ -338,17 +366,16 @@ function artifactCaption(a: R.ArtifactInfoT): string {
 /** Retained outputs of one Card: run/invocation → outputs → files → preview. */
 export function CardArtifactsView({ session, cardKey }: { session: ProjectSession; cardKey: CardKey }) {
   useObserve(session)
-  const [runs, setRuns] = useState<R.RunSummaryT[]>([])
-  const [runId, setRunId] = useState<string>()
+  const { runs, runId, setRunId, loaded, error: historyError, more, attempt, retry } = useCardRuns(session, cardKey, true)
   const [artifacts, setArtifacts] = useState<R.ArtifactInfoT[]>([])
   const [artifactId, setArtifactId] = useState<string>()
   const [member, setMember] = useState<string>()
   const [search, setSearch] = useState('')
   const [preview, setPreview] = useState<Preview>()
   const [error, setError] = useState<string>()
-  const [loaded, setLoaded] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  const [approved, setApproved] = useState<R.ArtifactInfoT>()
+  const [listing, setListing] = useState(true)
+  const [listAttempt, setListAttempt] = useState(0)
+  const [approved, setApproved] = useState<{ artifact: R.ArtifactInfoT; member?: string }>()
   const archive = useRef<AbortController>()
   const [archiving, setArchiving] = useState(false)
   const [archiveMessage, setArchiveMessage] = useState('')
@@ -383,7 +410,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
   }
   const selected = artifacts.find((a) => s(a.artifactId) === artifactId)
 
-  const openAnyway = selected !== undefined && selected === approved
+  const openAnyway = selected !== undefined && selected === approved?.artifact && member === approved.member
   const needsChoice = selected?.broken === true && !openAnyway
   function select(a?: R.ArtifactInfoT) {
     setApproved(undefined)
@@ -398,49 +425,33 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
   }
   useEffect(() => {
     const rpc = session.rpc
-    if (!rpc) {
-      setError(L('実行環境に接続していません'))
-      setLoaded(true)
-      return
-    }
-    let alive = true
-    void rpc.history(path(cardKey), true, 100).then((p) => {
-      if (!alive) return
-      setRuns(p.runs)
-      setRunId((cur) => p.runs.some(r => s(r.status?.runId) === cur) ? cur : sOpt(p.runs[0]?.status?.runId))
-      setError(undefined)
-    }).catch((e) => alive && setError(L('成果物を読み込めません: ') + rpcErrorText(e))).finally(() => alive && setLoaded(true))
-    return () => {
-      alive = false
-    }
-  }, [session.lastFinished, session.runActive, session.recordingRevision, session.rpc, cardKey, attempt])
-  useEffect(() => {
-    const rpc = session.rpc
-    if (!rpc || !runId) return setArtifacts([])
-    let alive = true
-    void rpc.artifacts(runId, path(cardKey)).then((a) => {
-      if (!alive) return
-      setArtifacts(a)
-      select(a[0]?.broken ? undefined : a[0])
-    }).catch(() => alive && setArtifacts([]))
-    return () => {
-      alive = false
-    }
-    // An artifact made without keep is listed while its run runs and is gone when it ends.
-  }, [runId, cardKey, session.recordingRevision, session.lastFinished, attempt])
+    setArtifacts([])
+    select()
+    setListing(true)
+    if (!rpc || !runId) { setListing(false); return }
+    const controller = new AbortController()
+    void rpc.artifacts(runId, path(cardKey), controller.signal).then(rows => {
+      if (controller.signal.aborted) return
+      setArtifacts(rows)
+      select(rows[0]?.broken ? undefined : rows[0])
+    }).catch(e => {
+      if (!controller.signal.aborted) setError(rpcErrorText(e))
+    }).finally(() => { if (!controller.signal.aborted) setListing(false) })
+    return () => { controller.abort() }
+  }, [runId, cardKey, session.rpc, session.recordingRevision, session.lastFinished, attempt, listAttempt])
   useEffect(() => {
     setPreview(undefined)
     if (!session.rpc || !selected || !member || needsChoice) return
     let url: string | undefined
-    let alive = true
+    const controller = new AbortController()
     const entry = selected.members.find(m => s(m.path) === member)
     if (!entry) return
     const size = Number(entry.sizeBytes)
     const ext = member.split('.').pop()?.toLowerCase() ?? ''
     const htmlPreview = canPreviewArtifactHTML(member, size)
     const prefix = 256 * 1024
-    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix, openAnyway).then((data) => {
-      if (!alive) return
+    void session.rpc.readArtifact(s(selected.artifactId), member, htmlPreview || IMAGE_TYPES[ext] ? undefined : prefix, openAnyway, controller.signal).then((data) => {
+      if (controller.signal.aborted) return
       const html = htmlPreview ? artifactHTML(member, data) : undefined
       if (html !== undefined) {
         setPreview({ kind: 'html', html })
@@ -456,32 +467,35 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
         }
       }
       setError(undefined)
-    }).catch((e) => alive && readFailed(e, selected))
+    }).catch((e) => !controller.signal.aborted && readFailed(e, selected))
     return () => {
-      alive = false
+      controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, member, openAnyway, needsChoice, session.rpc])
 
-  if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('成果物を読み込んでいます…')}</span></div>
-  if (!runs.length && error) {
+  if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('Artifacts を読み込んでいます…')}</span></div>
+  if (!runs.length && historyError) {
     return (
-      <Empty title={L('成果物を読み込めませんでした')} icon="exclamationmark.triangle" description={error}>
-        <Button onClick={() => setAttempt(attempt + 1)}>{L('再試行')}</Button>
+      <Empty title={L('Artifacts を読み込めませんでした')} icon="exclamationmark.triangle" description={historyError}>
+        <Button onClick={retry}>{L('再試行')}</Button>
       </Empty>
     )
   }
-  if (!runs.length) return <Empty title={L('成果物のある実行はありません')} icon="shippingbox" />
+  if (!runs.length) return <Empty title={L('この Card の Artifacts はありません')} icon="shippingbox" />
 
   const q = search.toLowerCase()
   const mark = runMark(runs.find(r => s(r.status?.runId) === runId))
-  const members = (selected?.members ?? []).filter((m) => !q || s(m.path).toLowerCase().includes(q))
+  const matches = (m: R.ArtifactMemberT) => s(m.path).toLowerCase().includes(q)
+  const matching = q ? artifacts.filter(a => a.members.some(matches)) : artifacts
+  const members = (q ? selected?.members.filter(matches) : selected?.members) ?? []
   return (
     <div className="col fill">
       <div className="row gap8 center pad6 border-bottom">
         <Select label={L('実行')} style={{ maxWidth: 360 }} value={runId ?? ''} onChange={(v) => setRunId(v || undefined)}
           options={runs.map((r) => ({ value: s(r.status!.runId), label: `${formatMillis(r.status!.acceptedAt)} · ${runState(r.status!.state).label}${runMark(r) ? ` · ${runMark(r)}` : ''}` }))} />
+        {more}
         <span className="spacer" />
         {mark && <span className="caption">{mark}</span>}
         <Button icon="arrow.down.to.line" help={L('この Card のすべての実行')} disabled={archiving || !session.rpc}
@@ -491,12 +505,17 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
         )}
       </div>
       {archiveMessage && <div role="status" className="caption pad6 selectable">{archiveMessage}</div>}
+      {historyError && <div role="alert" className="caption pad6 selectable">{historyError} <Button onClick={retry}>{L('再試行')}</Button></div>}
       <div className="flex1 min0">
-        <HSplit sizes={[220, 280, null]} min={[180, 220, 260]}>
+        {listing ? <div className="center-fill"><Spinner /></div>
+          : !artifacts.length ? error
+            ? <Empty title={L('Artifacts を読み込めませんでした')} description={error}><Button onClick={() => setListAttempt(n => n + 1)}>{L('再試行')}</Button></Empty>
+            : <Empty title={L('この実行の Artifacts にファイルはありません')} icon="shippingbox" />
+          : <HSplit sizes={[220, 280, null]} min={[180, 220, 260]}>
           {[
             <div key="a" className="list fill" role="listbox" aria-label={L('成果物')}>
-              {!artifacts.length && <Empty small title={L('成果物はありません')} icon="shippingbox" description={L('成果物を出力した実行で確認できます。')} />}
-              {artifacts.map((a) => (
+              {!matching.length && <Empty small title={L('見つかりません')} icon="magnifyingglass" />}
+              {matching.map((a) => (
                 <div key={s(a.artifactId)} role="option" aria-selected={s(a.artifactId) === artifactId}
                   className={`list-row clickable col-start${s(a.artifactId) === artifactId ? ' selected' : ''}`}
                   onClick={() => select(a)}>
@@ -509,7 +528,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
               <div className="pad6"><TextField small value={search} onChange={setSearch} placeholder={L('ファイルを検索')} style={{ width: '100%' }} /></div>
               <div className="list flex1" role="listbox" aria-label={L('ファイル')}>
                 {members.map((m) => (
-                  <div key={s(m.path)} role="option" aria-selected={s(m.path) === member} className={`list-row clickable${s(m.path) === member ? ' selected' : ''}`} onClick={() => setMember(s(m.path))}>
+                  <div key={s(m.path)} role="option" aria-selected={s(m.path) === member} className={`list-row clickable${s(m.path) === member ? ' selected' : ''}`} onClick={() => { setApproved(undefined); setError(undefined); setMember(s(m.path)) }}>
                     <Icon name="doc" /><span className="ellipsis flex1">{s(m.path)}</span>
                     <span className="caption secondary nowrap">{formatBytes(m.sizeBytes)}</span>
                   </div>
@@ -517,18 +536,18 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
               </div>
             </div>,
             needsChoice && selected ? <BrokenArtifactPrompt key={s(selected.artifactId)} session={session} artifact={selected}
-              onOpen={() => setApproved(selected)} onCancel={() => select()} onDeleted={() => { select(); setAttempt(n => n + 1) }} /> :
+              onOpen={() => setApproved({ artifact: selected, member })} onCancel={() => select()} onDeleted={() => { select(); retry() }} /> :
             <div key="p" className="fill scroll">
               {preview?.kind === 'html' && <ArtifactHTMLPreview html={preview.html} />}
               {preview?.kind === 'text' && <pre className="pad8 mono selectable small-text wrap-pre">{preview.text}</pre>}
               {preview?.kind === 'image' && (/\.pdf$/i.test(member ?? '') ? <iframe title="preview" src={preview.url} className="fill" /> : <img src={preview.url} alt={member} className="preview-image" />)}
               {preview?.kind === 'binary' && <Empty title={L('プレビューできません')} icon="doc.questionmark" description={L('バイナリ {0} bytes。書き出して確認してください。', preview.size)} />}
-              {!preview && <Empty title={selected && !selected.members.length ? L('ファイルはありません') : member ? L('読み込み中…') : L('ファイルを選んでください')} icon="eye" />}
+              {!preview && <Empty title={selected && !selected.members.length ? L('ファイルはありません') : member && !error ? L('読み込み中…') : L('ファイルを選んでください')} icon="eye" />}
             </div>,
           ]}
-        </HSplit>
+        </HSplit>}
       </div>
-      {error && <div className="caption pad6 selectable" style={{ color: 'var(--red)' }}>{error}</div>}
+      {!!artifacts.length && error && <div className="caption pad6 selectable" style={{ color: 'var(--red)' }}>{error}</div>}
     </div>
   )
 }

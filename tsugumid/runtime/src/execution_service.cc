@@ -4,12 +4,10 @@
 #include <unistd.h>
 
 #include <chrono>
-#include <condition_variable>
 #include <algorithm>
 #include <mutex>
 #include <optional>
 #include <stop_token>
-#include <thread>
 
 #include "remote_execution_service.hh"
 #include "run_scratch.hh"
@@ -33,50 +31,25 @@ namespace {
 constexpr uid_t kCardUid = 65534;
 #endif
 
-// Every few seconds while the Card's call runs, the CPU time its worker's
-// process tree used since the call began, added to what the summary already
-// holds (its Nix build's) and published with the invocation's summary as a
-// remote worker's job progress is. stop() takes a last sample, so a short
-// call counts too. The sampler owns cpu_ms only while it runs: stop() returns
-// once it no longer touches the summary, and the caller stops it before
-// anything else changes the summary again.
+// Sample on the calling thread during long waits and once before the worker
+// is released, including calls too short for a progress update.
 class CpuSampler {
  public:
-  CpuSampler(pid_t worker, InvocationSummaryData& summary,
-             std::function<void()> publish)
+  CpuSampler(pid_t worker, InvocationSummaryData& summary)
       : worker_(worker),
         base_(summary.cpu_ms.value_or(0)),
         start_(proc::tree_cpu_ms(worker)),
-        summary_(summary) {
-    if (!start_) return;
-    thread_ = std::jthread(
-        [this, publish = std::move(publish)](std::stop_token stop) {
-          std::mutex mutex;
-          std::condition_variable_any tick;
-          for (;;) {
-            {
-              std::unique_lock lock(mutex);
-              tick.wait_for(lock, stop, std::chrono::seconds(2),
-                            [] { return false; });
-            }
-            if (stop.stop_requested()) return;
-            if (sample()) publish();
-          }
-        });
-  }
-  auto stop() -> void {
-    if (!thread_.joinable()) return;
-    thread_.request_stop();
-    thread_.join();
-    sample();
-  }
-  ~CpuSampler() { stop(); }
-  CpuSampler(const CpuSampler&) = delete;
+        summary_(summary) {}
 
- private:
+  auto stop() -> void {
+    sample();
+    start_.reset();
+  }
+
   // A process tree only gains CPU time. Less means the worker is gone (its
   // id may already name another process): keep the last value.
   auto sample() -> bool {
+    if (!start_) return false;
     const auto now = proc::tree_cpu_ms(worker_);
     if (!now || *now < *start_) return false;
     const auto used = base_ + (*now - *start_);
@@ -85,11 +58,11 @@ class CpuSampler {
     return true;
   }
 
+ private:
   pid_t worker_;
   uint64_t base_;
   std::optional<uint64_t> start_;
   InvocationSummaryData& summary_;
-  std::jthread thread_;
 };
 
 class PreparedLocalExecution final : public PreparedExecution {
@@ -378,24 +351,23 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
           const WorkerViewRequest& control) {
         return service->view_control(origin, views, endpoint, control);
       };
-  CpuSampler cpu(lease.worker->process_id(), s, request.publish);
+  CpuSampler cpu(lease.worker->process_id(), s);
+  invocation.on_progress = [&] {
+    if (cpu.sample() && request.publish) request.publish();
+  };
   // The call has answered when its timing arrives; validation changes the
   // summary next.
   invocation.on_timing = [&](int64_t begin, int64_t end) {
     cpu.stop();
     request.on_timing(begin, end);
   };
-  invocation.validate = [&](workerd::InvocationResult& result) {
-    cpu.stop();
-    if (request.validate) request.validate(result);
-  };
+  invocation.validate = request.validate;
   auto completed = workerd::run_invocation(
       [&](auto worker, bool keep, const auto& reason) {
         cpu.stop();
         workers_.release(std::move(worker), keep, reason);
       },
       lease, reuse, invocation);
-  cpu.stop();
   if (!build.card_probe) {
     service_.record_artifacts(s, completed.created);
     // The Card has run: publishing never delays its start.

@@ -126,7 +126,6 @@ struct CardNodeData: Equatable {
   var worker: String?
 
   var isDraft: Bool { kind == .draft }
-  var isRouting: Bool { kind == .merge || kind == .collect }
 
   /// "Invocation #3 · Succeeded" and the like; nil before the first invocation.
   var runText: String? {

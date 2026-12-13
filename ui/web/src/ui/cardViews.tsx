@@ -9,140 +9,27 @@ import { ViewType } from '../../shared/gen/tsugumi/data/view-type'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { ViewMode, type LiveView } from '../model/liveViews'
-import { Observable, useObserve } from '../model/observable'
+import { useObserve } from '../model/observable'
 import { type ProjectSession } from '../model/session'
-import { raiseWindow, topWindow } from '../model/windowOrder'
+import { topWindow } from '../model/windowOrder'
 import { DawnViewCanvas, type ReadDawnView } from './dawnViewCanvas'
 import { announceCheckpoint } from '../model/checkpoints'
-import { edgeResized, insideRects, NotificationBudget, placedRect, sizedRect, type ViewRequest } from '../model/viewRequests'
+import { edgeResized, insideRects, sizedRect, type ViewRequest } from '../model/viewRequests'
 import { HtmlViewFrame, type ReadHtmlView, type SendHtmlView } from './htmlViewFrame'
 import { Icon } from './icons'
 
-/** Where a view window is: docked over the canvas, floating, or filling the page. */
-type ViewPlacement = 'panel' | 'window' | 'page'
-type Rect = { x: number; y: number; width: number; height: number }
+import { panelRects } from '../model/viewPanels'
+import type { CanvasController } from '../model/canvas'
+import type { Rect } from '../model/canvasKit'
+import { viewFrames, ViewFrame, windowChrome, type ViewPlacement } from '../model/viewFrames'
+export { viewFrames, ViewFrame, windowChrome }
 
-const titleHeight = 30
-const defaultSize = { width: 760, height: 510 }
-
-export class ViewFrame {
-  minimized = false
-  z = raiseWindow()
-  /** The floating rectangle, kept while the view is docked or fills the page. */
-  rect: Rect
-
-  /** The view's drag regions (its logical pixels): a pointer down there moves the window. */
-  dragRegions: Rect[] = []
-  /** At most 3 notifications in 30 seconds for this view. */
-  readonly budget = new NotificationBudget()
-
-  constructor(public placement: ViewPlacement, view: LiveView, index: number,
-    page = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }) {
-    const chrome = view.undecorated ? 0 : titleHeight
-    if (view.placed) {
-      this.rect = placedRect({ width: view.width || defaultSize.width, height: (view.height || defaultSize.height) + chrome },
-        view.x, view.y, page)
-      return
-    }
-    const width = Math.min(view.width || defaultSize.width, page.width - 24)
-    const height = Math.min((view.height || defaultSize.height) + chrome, page.height - 24)
-    const offset = (index % 6) * 24
-    this.rect = {
-      x: Math.max(12, (page.width - width) / 2 + offset),
-      y: Math.max(12, (page.height - height) / 2 + offset),
-      width, height,
-    }
-  }
-}
-
-/** A floating window's title line, gone when the Card asked for none. */
-export const windowChrome = (view: LiveView, placement: ViewPlacement) =>
-  view.undecorated && placement === 'window' ? 0 : titleHeight
-
-/** The presentation of every open view; the views themselves live in their project. */
-class ViewFrames extends Observable {
-  private readonly frames = new WeakMap<LiveView, ViewFrame>()
-
-  frame(view: LiveView, index: number): ViewFrame {
-    let frame = this.frames.get(view)
-    if (!frame) {
-      const placement = view.mode === ViewMode.window ? 'window' : view.mode === ViewMode.fullscreen ? 'page' : 'panel'
-      frame = new ViewFrame(placement, view, index)
-      // A run's pictures shown on opening the project or choosing the run
-      // wait in the strip, except panels.
-      if (view.recorded && placement !== 'panel') frame.minimized = true
-      this.frames.set(view, frame)
-    }
-    return frame
-  }
-
-  update(frame: ViewFrame, change: Partial<Pick<ViewFrame, 'placement' | 'minimized' | 'rect' | 'dragRegions'>>) {
-    Object.assign(frame, change)
-    if (change.minimized === false || change.placement) frame.z = raiseWindow()
-    this.changed()
-  }
-
-  focus(frame: ViewFrame) {
-    if (topWindow() === frame.z) return
-    frame.z = raiseWindow()
-    this.changed()
-  }
-}
-
-export const viewFrames = new ViewFrames()
-
-/** The canvas area that panels dock to; the page when there is none. */
-function useDockArea(): Rect {
-  const measure = () => {
-    const area = document.querySelector('.workbench-canvas')?.getBoundingClientRect()
-    return area ? { x: area.left, y: area.top, width: area.width, height: area.height }
-      : { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight }
-  }
-  const [area, setArea] = useState(measure)
-  useEffect(() => {
-    const refresh = () => setArea((previous: Rect) => {
-      const next = measure()
-      return Object.entries(next).every(([key, value]) => previous[key as keyof Rect] === value) ? previous : next
-    })
-    const observer = new ResizeObserver(refresh)
-    let canvas: Element | null | undefined
-    const watch = () => {
-      const current = document.querySelector('.workbench-canvas')
-      if (current === canvas) return
-      canvas = current
-      observer.disconnect()
-      observer.observe(document.body)
-      if (canvas) observer.observe(canvas)
-      refresh()
-    }
-    // The canvas area comes and goes with the project page.
-    const mutations = new MutationObserver(watch)
-    mutations.observe(document.body, { childList: true, subtree: true })
-    window.addEventListener('resize', refresh)
-    watch()
-    return () => {
-      observer.disconnect()
-      mutations.disconnect()
-      window.removeEventListener('resize', refresh)
-    }
-  }, [])
-  return area
-}
-
-/** Panels share the right side of the canvas, one above another. */
-function panelRect(area: Rect, index: number, count: number): Rect {
-  const inset = 8
-  const width = Math.min(area.width - 2 * inset, Math.max(320, Math.round(area.width * 0.42)))
-  const height = (area.height - inset * (count + 1)) / count
-  return { x: area.x + area.width - width - inset, y: area.y + inset + index * (height + inset), width, height }
-}
-
-export function ProjectCardViews({ session }: { session: ProjectSession }) {
-  useObserve(session, viewFrames)
-  const area = useDockArea()
+export function ProjectCardViews({ session, canvas }: { session: ProjectSession; canvas?: CanvasController }) {
+  useObserve(session, viewFrames, canvas, canvas?.tab)
+  const area = canvas?.viewport
   const views = [...session.liveViews.values()]
   const frames = views.map((view, index) => viewFrames.frame(view, index))
-  const panels = views.filter((_, index) => frames[index].placement === 'panel' && !frames[index].minimized)
+  const panels = canvas && area && frames.some(f => f.placement === 'panel' && !f.minimized) ? panelRects(canvas.scene()) : undefined
 
   // Focus inside an html view's frame never reaches this document as a click.
   useEffect(() => {
@@ -156,13 +43,13 @@ export function ProjectCardViews({ session }: { session: ProjectSession }) {
     return () => window.removeEventListener('blur', blur)
   })
 
-  const minimized = views.filter((_, index) => frames[index].minimized)
+  const minimized = views.filter((_, index) => frames[index].minimized && frames[index].placement !== 'panel')
   return <>
     {views.map((view, index) => {
       const frame = frames[index]
-      const panel = panels.indexOf(view)
+      const panel = panels?.get(view)
       return <CardViewWindow key={view.session} view={view} frame={frame} project={session}
-        dock={panel >= 0 ? panelRect(area, panel, panels.length) : undefined} />
+        dock={canvas && area && panel ? { area, origin: canvas.screen(panel), zoom: canvas.camera.zoom } : undefined} />
     })}
     {minimized.length > 0 && <nav className="view-dock" aria-label={L('最小化したビュー')}>
       {minimized.map(view => <button key={view.session} type="button" className="view-dock-item"
@@ -175,7 +62,7 @@ export function ProjectCardViews({ session }: { session: ProjectSession }) {
 
 const viewTitle = (project: ProjectSession, view: LiveView) => `${project.displayName(view.card)} · ${view.name}`
 
-function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame: ViewFrame; project: ProjectSession; dock?: Rect }) {
+function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame: ViewFrame; project: ProjectSession; dock?: { area: Rect; origin: { x: number; y: number }; zoom: number } }) {
   const element = useRef<HTMLElement>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [error, setError] = useState('')
@@ -208,12 +95,17 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
 
   /** Moves the window, or resizes it from the edges `edges` (n, s, e, w). */
   const drag = (event: React.PointerEvent, edges = '') => {
-    if (event.button !== 0 || frame.placement !== 'window') return
+    if (event.button !== 0 || frame.placement === 'page') return
     event.preventDefault()
     const x0 = event.clientX, y0 = event.clientY
-    const start = frame.rect
+    const panel = dock && frame.panel
+    const start = panel ?? frame.rect
     const move = (m: PointerEvent) => {
       const dx = m.clientX - x0, dy = m.clientY - y0
+      if (panel && dock) {
+        viewFrames.update(frame, { panel: { ...panel, x: panel.x + dx / dock.zoom, y: panel.y + dy / dock.zoom } })
+        return
+      }
       viewFrames.update(frame, { rect: edges
         ? edgeResized(start, edges, dx, dy)
         : {
@@ -225,11 +117,15 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      window.removeEventListener('blur', up)
       document.body.classList.remove('dragging-window')
     }
     document.body.classList.add('dragging-window')
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    window.addEventListener('blur', up)
   }
 
   const chrome = windowChrome(view, frame.placement)
@@ -272,27 +168,41 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
     const body = (event.currentTarget as HTMLElement).getBoundingClientRect()
     if (insideRects(frame.dragRegions, event.clientX - body.left, event.clientY - body.top)) drag(event)
   }
-  const rect = frame.placement === 'window' ? frame.rect : frame.placement === 'panel' ? dock ?? frame.rect : undefined
+  const panel = frame.placement === 'panel'
+  const hidden = frame.minimized || (panel && !dock)
+  const rect = frame.placement === 'window' ? frame.rect : undefined
+  const panelStyle = () => {
+    if (!dock || !frame.panel) return {}
+    const { area, origin, zoom } = dock
+    const { width, height } = frame.panel
+    // Clip in unscaled coordinates. Keep the same iframe or worker mounted.
+    const cut = [-origin.y / zoom, width - (area.width - origin.x) / zoom,
+      height - (area.height - origin.y) / zoom, -origin.x / zoom ]
+    return { left: area.x + origin.x, top: area.y + origin.y, width, height,
+      transform: `scale(${zoom})`, transformOrigin: '0 0',
+      clipPath: `inset(${cut.map(v => Math.max(0, v) + 'px').join(' ')})` }
+  }
   const front = topWindow() === frame.z
   const button = (label: string, icon: string, action: () => void) =>
     <button type="button" className="view-window-button" aria-label={label} title={label}
       onPointerDown={event => event.stopPropagation()} onClick={action}><Icon name={icon} size={12} /></button>
 
   return <section ref={element} data-view-window={view.session} role="dialog" aria-label={title}
-    aria-hidden={frame.minimized || undefined}
-    className={`float-window view-window view-window-${frame.placement}${front ? ' front' : ''}${frame.minimized ? ' minimized' : ''}${undecorated ? ' undecorated' : ''}`}
-    style={{ zIndex: frame.z, ...(rect && { left: rect.x, top: rect.y, width: rect.width, height: rect.height }) }}
+    aria-hidden={hidden || undefined}
+    className={`float-window view-window view-window-${frame.placement}${front ? ' front' : ''}${hidden ? ' minimized' : ''}${undecorated ? ' undecorated' : ''}`}
+    style={{ zIndex: panel ? (front ? 16 : 15) : frame.z, ...panelStyle(), ...(rect && { left: rect.x, top: rect.y, width: rect.width, height: rect.height }) }}
     onPointerDownCapture={() => viewFrames.focus(frame)} onFocusCapture={() => viewFrames.focus(frame)}
     onKeyDownCapture={escape}>
     {undecorated && <button type="button" className="view-window-corner-minimize" aria-label={L('最小化')} title={L('最小化（Esc）')}
       onPointerDown={event => event.stopPropagation()} onClick={minimize}><Icon name="minus" size={8} /></button>}
     {!undecorated && <header className="float-title" onPointerDown={event => drag(event)}
-      onDoubleClick={() => frame.placement !== 'panel' && place(frame.placement === 'page' ? 'window' : 'page')}>
+      title={panel ? L('ドラッグで移動、ダブルクリックで別ウインドウに表示') : undefined}
+      onDoubleClick={event => { if (!(event.target as Element).closest('button')) place(frame.placement === 'window' ? 'page' : 'window') }}>
       {/* Only a Card closes its view: this page can minimize it, never end it. */}
-      <div className="traffic">
+      {!panel && <div className="traffic">
         <button type="button" className="traffic-minimize" aria-label={L('最小化')} title={L('最小化')}
           onPointerDown={event => event.stopPropagation()} onClick={minimize}><Icon name="minus" size={8} /></button>
-      </div>
+      </div>}
       <span className="float-title-text">{title}</span>
       {view.picture && <span className="caption view-window-picture">{L('実行終了時の画像')}</span>}
       <div className="view-window-buttons">
@@ -304,8 +214,8 @@ function CardViewWindow({ view, frame, project, dock }: { view: LiveView; frame:
       </div>
     </header>}
     {error && <p className="caption view-window-error" role="alert">{error}</p>}
-    <div className="float-body">
-      <CardViewContent view={view} project={project} hidden={frame.minimized} request={request} />
+    <div className="float-body" onDoubleClick={panel && view.picture ? () => place('window') : undefined}>
+      <CardViewContent view={view} project={project} hidden={hidden} request={request} />
       {/* Hit-tested here, so a drag starts even while the view is busy. */}
       {frame.placement === 'window' && frame.dragRegions.map((r, i) => <div key={i} className="view-drag-region"
         style={{ left: r.x, top: r.y, width: r.width, height: r.height }} onPointerDown={startDrag} />)}

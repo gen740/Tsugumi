@@ -7,7 +7,7 @@ import { hostCall } from '../wire/host'
 import { D, R, RPCClient, RPCError, RPCFailure, s, segs, sOpt, uuid, rpcErrorText } from '../wire/rpc'
 import { StageProgress } from './canvasKit'
 import { type CardKey, key } from './documentValues'
-import { failureText, notStartedText } from './workerSelection'
+import { buildDiagnosticText, failureText, notStartedText } from './workerSelection'
 import { L } from '../i18n'
 import { stageProgressOf } from './stagePipeline'
 import { announceCheckpoint, type Checkpoint, checkpointOf } from './checkpoints'
@@ -126,7 +126,9 @@ export abstract class SessionRuns extends SessionViews {
     if (!prev || prev.invocation <= n) {
       const sent = new Set(inv.outputsSent.map((x) => s(x)))
       this.cardStates.set(k, {
-        state: inv.state, invocation: n, phase: inv.stages.at(-1)?.phase ?? D.Phase.unspecified, failure: failureText(inv.failure), notStarted: notStartedText(inv.failure),
+        state: inv.state, invocation: n, phase: inv.stages.at(-1)?.phase ?? D.Phase.unspecified, failure: failureText(inv.failure),
+        buildDiagnostic: buildDiagnosticText(inv.failure),
+        notStarted: notStartedText(inv.failure),
         executionState: inv.executionState,
         reusedRun: sOpt(inv.reusedRun), executionService: sOpt(inv.executionService), executionActivity: inv.executionActivity,
         executionActivityDetail: sOpt(inv.executionActivityDetail), executionLastActivity: inv.executionLastActivity,

@@ -123,8 +123,9 @@ export abstract class SessionCanvas extends SessionRuns {
   }
 
   /** Whether a Card does not run because it needs a Draft's output. */
-  waitsOnDraft(k: CardKey): boolean {
-    return this.draftWaiting(path(k).slice(0, -1)).has(path(k).pop() ?? k)
+  private waitsOnDraft(k: CardKey, waiting?: ReadonlySet<string>): boolean {
+    const parts = path(k)
+    return (waiting ?? this.draftWaiting(parts.slice(0, -1))).has(parts.at(-1) ?? k)
   }
 
   /** Card ids of a scope that do not run because of a Draft. */
@@ -225,7 +226,10 @@ export abstract class SessionCanvas extends SessionRuns {
     return map
   }
 
-  nodeData(k: CardKey, opts: { definition?: J; meta?: J; outputs?: PortData[]; wiring?: Map<CardKey, CardWires> } = {}): CardNodeData {
+  nodeData(k: CardKey, opts: {
+    definition?: J; meta?: J; outputs?: PortData[]
+    wiring?: Map<CardKey, CardWires>; waiting?: ReadonlySet<string>
+  } = {}): CardNodeData {
     const kind = opts.definition === undefined ? this.kind(k) : definitionKind(opts.definition)
     const state = this.cardStates.get(k)
     const batch = this.executionBatch(k)
@@ -256,7 +260,7 @@ export abstract class SessionCanvas extends SessionRuns {
     return {
       title: title?.trim() ? title : this.displayName(k), kind, runMark: state || batch ? runMark(this.runStatus) : undefined, symbol: cardIcon(kind, str(get(def, 'symbol'))), summary: summary || undefined,
       inputs: visualPorts(ports.inputs, false), outputs: visualPorts(opts.outputs ?? ports.outputs, true),
-      result: !state && kind !== 'draft' && this.waitsOnDraft(k) ? L('Draft のため実行しない') : undefined,
+      result: !state && kind !== 'draft' && this.waitsOnDraft(k, opts.waiting) ? L('Draft のため実行しない') : undefined,
       activity: state?.transfer ?? executionActivityText(state)?.short ?? pending,
       state: kind === 'subgraph' ? this.compositeState(k) : this.canvasCardState(k), stage: empty ? undefined : this.stageProgress(k), executionList,
       invocation: empty ? 0n : state?.invocation ?? 0n, runContinues: this.runActive,

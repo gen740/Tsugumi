@@ -93,25 +93,33 @@ auto send_packed_descriptor(int socket, int descriptor, std::stop_token cancel,
   }
 }
 
-auto send_frame(trace::Link& link, int fd, const std::string& frame,
+auto send_frame(trace::Link& link, int fd, std::string_view frame,
                 std::stop_token cancel, Deadline deadline, bool observe)
     -> void {
   rpc::frame::CheckSize(frame.size(), kMaxWorkerFrameBytes);
-  const auto prefix =
-      rpc::frame::EncodePrefix(static_cast<uint32_t>(frame.size()));
-  std::string buf(prefix.data(), prefix.size());
-  buf += frame;
-  struct Wipe {
-    std::string& data;
-    ~Wipe() { clear_secret(data); }
-  } wipe{buf};
-  size_t offset = 0;
-  while (offset < buf.size()) {
+  auto prefix = rpc::frame::EncodePrefix(static_cast<uint32_t>(frame.size()));
+  // sendmsg only reads its iovecs. A short write can stop in either part.
+  iovec parts[] = {{prefix.data(), prefix.size()},
+                   {const_cast<char*>(frame.data()), frame.size()}};
+  msghdr message{};
+  message.msg_iov = parts;
+  message.msg_iovlen = 2;
+  while (message.msg_iovlen) {
     throw_if_stopped(cancel, deadline);
-    const auto count =
-        ::send(fd, buf.data() + offset, buf.size() - offset, kSendFlags);
+    const auto count = ::sendmsg(fd, &message, kSendFlags);
     if (count > 0) {
-      offset += static_cast<size_t>(count);
+      auto sent = static_cast<size_t>(count);
+      while (sent) {
+        auto& part = *message.msg_iov;
+        if (sent < part.iov_len) {
+          part.iov_base = static_cast<char*>(part.iov_base) + sent;
+          part.iov_len -= sent;
+          break;
+        }
+        sent -= part.iov_len;
+        ++message.msg_iov;
+        --message.msg_iovlen;
+      }
       continue;
     }
     if (count < 0 && errno == EINTR) continue;
@@ -128,8 +136,8 @@ auto send_frame(trace::Link& link, int fd, const std::string& frame,
 auto build_worker_call(
     uint64_t call_id, const WorkerProc::CallInputs& invocation,
     const std::vector<W::WorkerSharedInput>* shared_inputs)
-    -> std::string {
-  flatbuffers::FlatBufferBuilder b(64 * 1024);
+    -> flatbuffers::DetachedBuffer {
+  flatbuffers::FlatBufferBuilder b;
   // The Card reads each nested message in place.
   auto message = [&](std::string_view s) {
     b.ForceVectorAlignment(s.size(), sizeof(uint8_t),
@@ -138,6 +146,7 @@ auto build_worker_call(
                           s.size());
   };
   std::vector<flatbuffers::Offset<C::CardPort>> ins;
+  ins.reserve(invocation.values.size());
   size_t shared_index = 0;
   for (size_t port = 0; port < invocation.values.size(); ++port) {
     const auto& v = invocation.values[port];
@@ -152,6 +161,7 @@ auto build_worker_call(
   }
   auto insv = b.CreateVector(ins);
   std::vector<flatbuffers::Offset<W::WorkerPort>> outs;
+  outs.reserve(invocation.outputs.size());
   for (const auto& p : invocation.outputs)
     outs.push_back(W::CreateWorkerPort(b, b.CreateString(p.name), p.required));
   const auto artifact_root =
@@ -176,8 +186,7 @@ auto build_worker_call(
   W::FinishWorkerMessageBuffer(b, mb.Finish());
   if (b.GetSize() > kMaxWorkerFrameBytes)
     throw Failed(FailureKind::resource_limit, "the worker call exceeds the frame limit");
-  return std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
-                     b.GetSize());
+  return b.Release();
 }
 
 }  // namespace workerd
@@ -187,9 +196,10 @@ auto worker_call_frame(uint64_t call_id, std::span<const Value> inputs,
                        std::optional<uint64_t> deadline_ms,
                        const std::filesystem::path& artifact_directory,
                        bool drain_display) -> std::string {
-  return workerd::build_worker_call(
+  const auto frame = workerd::build_worker_call(
       call_id,
       {inputs, outputs, deadline_ms, artifact_directory, drain_display});
+  return {reinterpret_cast<const char*>(frame.data()), frame.size()};
 }
 
 }  // namespace tsugumi

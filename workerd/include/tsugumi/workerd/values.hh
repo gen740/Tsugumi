@@ -88,6 +88,12 @@ class PayloadBytes {
     return PayloadBytes(Borrowed{bytes, std::move(buffer)});
   }
 
+  // Forward existing owners directly so loops never retain a chain of inputs.
+  auto share(std::shared_ptr<const void> owner) const -> PayloadBytes {
+    if (std::holds_alternative<Borrowed>(storage_)) return *this;
+    return borrow(view(), std::move(owner));
+  }
+
   auto shared_buffer() const -> std::shared_ptr<const workerd::SharedBuffer> {
     if (const auto* borrowed = std::get_if<Borrowed>(&storage_))
       if (const auto* buffer =

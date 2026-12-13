@@ -226,6 +226,9 @@ const Export kGamepad{"tsugumi_view_gamepad",
 auto make_engine() -> wasm_engine_t* {
   auto* config = wasm_config_new();
   if (!config) return nullptr;
+  // Hosts such as SwiftPM's test runner can reject thread exception ports
+  // with EXC_GUARD. Use Wasmtime's Unix signal handler for Wasm traps.
+  wasmtime_config_macos_use_mach_ports_set(config, false);
   wasmtime_config_epoch_interruption_set(config, true);
   return wasm_engine_new_with_config(config);
 }

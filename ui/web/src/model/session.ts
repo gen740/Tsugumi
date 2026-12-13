@@ -125,7 +125,7 @@ export class ProjectSession extends SessionVersions {
       case R.NotificationPayload.ViewOpened: {
         const { session, card, name, type, mode, width, height, flags, x, y } = e.value as R.ViewOpenedT
         const view = new LiveView(s(session), key(segs(card)), s(name), type, mode, width, height, flags, x, y)
-        for (const picture of this.liveViews.pictures(view.card, view.name)) this.liveViews.close(picture.session)
+        this.liveViews.removePictures(p => p.card === view.card && p.name === view.name)
         this.liveViews.open(view)
         this.reportLiveView(view, false)
         break
@@ -158,8 +158,11 @@ export class ProjectSession extends SessionVersions {
       case R.NotificationPayload.DisplayUpdated: {
         const { session, bytes, creditId } = e.value as LiveDisplayUpdate
         const client = this.client
+        // The renderer transfers the buffer before acknowledging delivery.
+        const size = bytes.length
+        const subscription = e.subscriptionId
         const complete = creditId === undefined ? undefined : () => {
-          void client?.viewCredit(e.subscriptionId, session, bytes.length, creditId).catch(() => {})
+          void client?.viewCredit(subscription, session, size, creditId).catch(() => {})
         }
         const view = this.liveViews.get(session)
         if (view) view.deliver({ bytes, complete })
@@ -175,8 +178,7 @@ export class ProjectSession extends SessionVersions {
       case R.NotificationPayload.RunCategoryDeleteResult: {
         const deleted = e.value as R.RunCategoryDeleteResultT
         if (deleted.category === R.RunRecordCategory.Views)
-          for (const [session, view] of [...this.liveViews])
-            if (view.picture && view.pictureRun === s(deleted.runId)) this.liveViews.close(session)
+          this.liveViews.removePictures(view => view.pictureRun === s(deleted.runId))
         if (deleted.category === R.RunRecordCategory.Values && s(deleted.runId) === this.currentRunId) {
           this.runValuesRevision++
           for (const state of this.cardStates.values()) {
@@ -191,8 +193,7 @@ export class ProjectSession extends SessionVersions {
       case R.NotificationPayload.RunHistoryDeleted: {
         const removed = new Set((e.value as R.RunHistoryDeletedT).runIds.map(s))
         if (this.currentRunId && removed.has(this.currentRunId)) this.runStatus = undefined
-        for (const [session, view] of [...this.liveViews])
-          if (view.pictureRun && removed.has(view.pictureRun)) this.liveViews.close(session)
+        this.liveViews.removePictures(view => !!view.pictureRun && removed.has(view.pictureRun))
         this.recordingRevision++
         this.changed()
         break

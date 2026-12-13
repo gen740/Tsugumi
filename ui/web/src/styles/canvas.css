@@ -198,3 +198,9 @@
 .dawn-view-text { position: absolute; box-sizing: border-box; border: 0; padding: 0; resize: none; overflow: hidden; opacity: 0; pointer-events: none; }
 .dawn-view-audio { position: absolute; inset: auto 8px 8px auto; }
 .dawn-view-waiting { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 8px; background: var(--text-bg); }
+
+/* Panel bounds are in canvas units, including the title strip. */
+.cv-panel-link { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; stroke: var(--purple); stroke-dasharray: 6 4; opacity: .55; }
+.view-window-panel .float-title { height: 20px; padding: 0 7px; cursor: grab; font-size: 11px; }
+.view-window-panel .view-window-button { height: 19px; }
+.view-window-panel .card-view-picture { cursor: zoom-in; }

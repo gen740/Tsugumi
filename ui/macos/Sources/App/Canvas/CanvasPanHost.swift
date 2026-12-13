@@ -98,6 +98,8 @@ struct CanvasPanHost<Content: View>: NSViewRepresentable {
 
   static func dismantleNSView(_ view: Container, coordinator: ()) {
     view.settle?.cancel()
+    view.settle = nil
+    view.hosting.rootView = AnyView(EmptyView())
   }
 
   func updateNSView(_ view: Container, context: Context) {

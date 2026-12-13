@@ -132,6 +132,73 @@ TEST(LocalWorker, DisconnectPreservesTheOutcomeWhenTerminationFails) {
   EXPECT_TRUE(terminated);
 }
 
+TEST(LocalWorker, CallInputsPreservesBinaryPayloadAcrossShortWrites) {
+  namespace W = Tsugumi::Worker;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
+  for (size_t i = 0; i < channels.size(); ++i) {
+    descriptors[i] = ::dup(channels[i].fd[0]);
+    ASSERT_GE(descriptors[i], 0);
+    ::fcntl(descriptors[i], F_SETFL, O_NONBLOCK);
+  }
+  const int small = 4096;
+  ASSERT_EQ(::setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &small,
+                         sizeof small), 0);
+  WorkerProc worker({descriptors, {}, {}, 0, 1, [] {}, [](bool) {}, [] {}});
+  std::string bytes(1 << 20, '\0');
+  for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<char>(i);
+  const std::vector<Value> inputs{{"arrival", nullptr, bytes, "schema"}};
+  const std::vector<types::PortType> outputs{{"out", true, nullptr}};
+  auto peer = std::async(std::launch::async, [&] {
+    const auto frame = rpc::frame::Read(channels[0].fd[1], 2 << 20);
+    ASSERT_TRUE(frame);
+    EXPECT_EQ(*frame, worker_call_frame(1, inputs, outputs, 5000, {}, false));
+    flatbuffers::FlatBufferBuilder b;
+    const auto output = W::CreateWorkerOutput(
+        b, b.CreateString("out"), b.CreateVector(
+            reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()));
+    const auto result = W::CreateWorkerResult(b, b.CreateVector(&output, 1));
+    W::FinishWorkerMessageBuffer(
+        b, W::CreateWorkerMessage(b, 1, W::WorkerPayload::WorkerResult,
+                                  result.Union()));
+    rpc::frame::Write(channels[0].fd[1],
+                      {reinterpret_cast<const char*>(b.GetBufferPointer()),
+                       b.GetSize()}, 2 << 20);
+  });
+  const auto outcome = worker.call_inputs(
+      {inputs, outputs, 5000, {}, false}, 1, {},
+      std::chrono::steady_clock::now() + std::chrono::seconds(5), {});
+  peer.get();
+  ASSERT_FALSE(outcome.failure);
+  ASSERT_EQ(outcome.outputs.size(), 1u);
+  EXPECT_EQ(outcome.outputs.front().bytes.view(), bytes);
+}
+
+TEST(LocalWorker, ProgressRunsOnTheWaitingThreadAndCanCancel) {
+  using namespace std::chrono_literals;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
+  for (size_t i = 0; i < channels.size(); ++i) {
+    descriptors[i] = ::dup(channels[i].fd[0]);
+    ASSERT_GE(descriptors[i], 0);
+    ::fcntl(descriptors[i], F_SETFL, O_NONBLOCK);
+  }
+  WorkerProc worker({descriptors, {}, {}, 0, 1, [] {}, [](bool) {}, [] {}});
+  std::stop_source stop;
+  const auto caller = std::this_thread::get_id();
+  int ticks = 0;
+  const auto outcome = worker.call_inputs(
+      {{}, {}, {}, {}, false}, 1, stop.get_token(),
+      std::chrono::steady_clock::now() + 6s, {}, [&] {
+        EXPECT_EQ(std::this_thread::get_id(), caller);
+        ++ticks;
+        stop.request_stop();
+      });
+  EXPECT_EQ(ticks, 1);
+  ASSERT_TRUE(outcome.failure);
+  EXPECT_EQ(outcome.failure->kind, FailureKind::cancelled);
+}
+
 TEST(LocalWorker, StopRequestWakesACallWithoutADeadline) {
   namespace W = Tsugumi::Worker;
   std::array<SocketPair, 3> channels;
