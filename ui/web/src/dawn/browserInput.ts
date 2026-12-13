@@ -47,8 +47,8 @@ export function observeInput(
     const pointer = (event: MouseEvent, kind: number, wheelX = 0, wheelY = 0) => {
       const rect = canvas.getBoundingClientRect()
       const locked = document.pointerLockElement === canvas
-      const x = locked ? event.movementX : event.clientX - rect.left
-      const y = locked ? event.movementY : event.clientY - rect.top
+      const x = locked ? event.movementX : (event.clientX - rect.left) * (rect.width ? canvas.clientWidth / rect.width : 1)
+      const y = locked ? event.movementY : (event.clientY - rect.top) * (rect.height ? canvas.clientHeight / rect.height : 1)
       input({ type: 'pointer', kind, x, y, buttons: event.buttons & 7, wheelX, wheelY, modifiers: modifiers(event) }, at(event))
     }
     canvas.addEventListener('pointermove', event => pointer(event, 0), { signal })

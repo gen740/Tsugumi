@@ -85,13 +85,16 @@ const area = { x: 0, y: 0, width: 1000, height: 800 }
   const target = () => Object.assign(new EventTarget(), {
     setAttribute() {}, removeAttribute() {}, focus() {}, style: {}, hidden: true, value: '',
   })
-  const canvas = target(), textarea = target()
+  const canvas = Object.assign(target(), {
+    clientWidth: 400, clientHeight: 260,
+    getBoundingClientRect: () => ({ left: 50, top: 20, width: 200, height: 130 }),
+  }), textarea = target()
   const sent: unknown[] = []
   const saved = page.document
   page.document = { activeElement: null, pointerLockElement: null }
   try {
     const input = observeInput(canvas as unknown as HTMLCanvasElement, textarea as unknown as HTMLTextAreaElement, 0,
-      { pointer: false, key: false, gamepad: false, composition: false, audio: false }, event => sent.push(event))
+      { pointer: true, key: false, gamepad: false, composition: false, audio: false }, event => sent.push(event))
     const paste = () => {
       const event = Object.assign(new Event('paste', { cancelable: true }),
         { clipboardData: { getData: (type: string) => type === 'text/plain' ? '貼り付け' : '' } })
@@ -103,6 +106,8 @@ const area = { x: 0, y: 0, width: 1000, height: 800 }
     input.textArea({ x: 0, y: 0, width: 100, height: 20 })
     paste()
     assert.deepEqual(sent, [{ type: 'text', text: '貼り付け' }])
+    canvas.dispatchEvent(Object.assign(new Event('pointermove'), { clientX: 150, clientY: 85, buttons: 0 }))
+    assert.deepEqual(sent.at(-1), { type: 'pointer', kind: 0, x: 200, y: 130, buttons: 0, wheelX: 0, wheelY: 0, modifiers: 0 })
     input.dispose()
   } finally {
     page.document = saved

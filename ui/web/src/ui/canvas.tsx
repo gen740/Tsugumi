@@ -1,3 +1,5 @@
+import { panelRects } from '../model/viewPanels'
+import { viewFrames } from '../model/viewFrames'
 import { connectionKey } from '../model/presence'
 import { agentAppearance } from '../model/agentAppearance'
 import { InlineParamEdit, RevisionEditNotice } from './revisionEdit'
@@ -76,7 +78,7 @@ function startButton(session: ProjectSession, k: CardKey, trigger: boolean) {
 export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   const cv = canvasFor(session, tab)
   const noteMeasured = useCallback(() => cv.changed(), [cv])
-  useObserve(session, tab, cv, prefs, agentAppearance)
+  useObserve(session, tab, cv, prefs, agentAppearance, viewFrames)
   const root = useRef<HTMLDivElement>(null)
   const [templatePlacement, setTemplatePlacement] = useState<TemplatePlacement>()
   const [cardDrag, setCardDrag] = useState<SceneDrag['cards']>()
@@ -127,6 +129,8 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     const el = root.current
     if (!el) return
     const update = () => {
+      const { x, y, width, height } = el.getBoundingClientRect()
+      cv.viewport = { x, y, width, height }
       cv.size = { width: el.clientWidth, height: el.clientHeight }
       cv.fitIfNew()
       cv.changed()
@@ -134,7 +138,11 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
     const o = new ResizeObserver(update)
     o.observe(el)
     update()
-    return () => o.disconnect()
+    return () => {
+      o.disconnect()
+      cv.viewport = undefined
+      cv.changed()
+    }
   }, [cv])
   useEffect(() => cv.fitIfNew(), [cv, scene.cardKeys.length, scope.join('/')])
 
@@ -554,6 +562,14 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
       <div className="cv-bg" style={gridStyle(cam, prefs.showGrid, prefs.gridSize)}
         onPointerDown={onBackgroundDown} onDoubleClick={() => cv.fitAll()} onContextMenu={backgroundMenu} />
 
+      {[...panelRects(scene)].map(([view, panel]) => {
+        const card = scene.cardRect(view.card)
+        const center = (r: Rect) => screen({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
+        const a = center(card), b = center(panel)
+        return <svg key={view.session} aria-hidden="true" className="cv-panel-link">
+          <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
+        </svg>
+      })}
       {session.groups(scope).map((g) => {
         const id = str(g.get('id'))
         if (!id) return null
@@ -838,6 +854,12 @@ export function cardMenu(workspace: Workspace, session: ProjectSession, tab: Wor
     { label: L('実行履歴…'), action: () => app.openWindow(session, { kind: 'executions', card: k }) },
     { label: L('成果物…'), action: () => app.openWindow(session, { kind: 'artifacts', card: k }) },
     { label: L('ログを表示'), action: () => showLog(workspace, k) },
+    ...[...(session.liveViews?.values() ?? [])].filter(view => view.card === k).flatMap(view => {
+      const frame = viewFrames.frame(view, 0)
+      if (frame.placement !== 'panel') return []
+      return [{ label: frame.minimized ? L('表示「{0}」を広げる', view.name) : L('表示「{0}」を折りたたむ', view.name),
+        action: () => viewFrames.update(frame, { minimized: !frame.minimized }) }]
+    }),
     { label: L('Skill を実行'), submenu: app.chat(session).skills.filter(s => s.scoped).map(s => ({ label: `$${s.name} (${s.scope?.join(', ') ?? ''})`, disabled: app.chat(session).busy, action: () => {
       workspace.set('showChat', true)
       app.chat(session).send(`$${s.name}`, [...targets], s.name)

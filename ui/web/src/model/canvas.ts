@@ -1,3 +1,4 @@
+import { panelRects } from './viewPanels'
 // Camera, scene geometry and canvas-wide actions of one tab (fit all, zoom,
 // add note, find, group, Draft), shared by the canvas, its floating
 // controls, the menus and the shortcuts.
@@ -326,19 +327,23 @@ export class Scene {
     return best
   }
 
-  /** Everything shown: Cards, notes, groups, the boundary bars and the wires. */
-  bounds(): Rect | null {
-    let r: Rect | null = null
-    const add = (x: Rect) => (r = r ? union(r, x) : x)
-    for (const k of this.cardKeys) add(this.cardRect(k))
-    for (const n of this.session.notes(this.scope)) add(noteRect(n))
-    for (const g of this.session.groups(this.scope)) add(this.groupRect(this.groupMembers(g)))
-    const b = this.boundary
-    if (b) {
-      add(b.top)
-      add(b.bottom)
+  /** Keep the spaces between wire segments available for new panels. */
+  *obstacles(): Generator<Rect> {
+    for (const k of this.cardKeys) yield this.cardRect(k)
+    for (const n of this.session.notes(this.scope)) yield noteRect(n)
+    for (const g of this.session.groups(this.scope)) yield this.groupRect(this.groupMembers(g))
+    if (this.boundary) {
+      yield this.boundary.top
+      yield this.boundary.bottom
     }
-    for (const w of this.wires) if (w.pts.length) add(ptsBounds(w.pts))
+    for (const { pts } of this.wires)
+      for (let i = 1; i < pts.length; i++) yield ptsBounds([pts[i - 1], pts[i]])
+  }
+
+  bounds(arrange = false): Rect | null {
+    let r: Rect | null = null
+    for (const box of this.obstacles()) r = r ? union(r, box) : box
+    for (const box of panelRects(this, arrange).values()) r = r ? union(r, box) : box
     return r
   }
 }
@@ -400,6 +405,7 @@ export interface CanvasOverlay {
 }
 
 export class CanvasController extends Observable implements CanvasOverlay {
+  viewport?: Rect
   size = { width: 0, height: 0 }
   editingNote?: string
   editingGroup?: string
@@ -489,8 +495,8 @@ export class CanvasController extends Observable implements CanvasOverlay {
   }
 
   /** Frames everything shown in the scope in the part of the canvas its floating controls leave free. */
-  fitAll() {
-    const r = this.scene().bounds()
+  fitAll(arrange = false) {
+    const r = this.scene().bounds(arrange)
     if (!r || this.size.width <= 0) return
     const c = fitCamera(r, this.size, { top: 52, left: 8, bottom: 48, right: 8 }, 1.2, 24)
     if (c) this.setCamera(c)
@@ -498,7 +504,7 @@ export class CanvasController extends Observable implements CanvasOverlay {
 
   /** Arrange, then show all of the arranged graph (not where the view was). */
   async arrange() {
-    if (this.session.connected && await this.session.arrange(this.tab.scope)) this.fitAll()
+    if (this.session.connected && await this.session.arrange(this.tab.scope)) this.fitAll(true)
   }
 
   /** A scope shown for the first time (no saved camera) shows its whole flow. */

@@ -272,7 +272,7 @@ export function App() {
   return (
     <div className={`app${isMac ? ' mac' : ''}`}>
       {body}
-      <WindowHost />
+      <WindowHost workspace={workspace} />
       <MenuHost />
       {workspace.session && <HostPathPrompt session={workspace.session} />}
       <CheckpointNotices workspace={workspace} />
