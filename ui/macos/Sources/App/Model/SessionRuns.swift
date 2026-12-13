@@ -51,6 +51,7 @@ extension ProjectSession {
     let n = inv.invocation ?? 0
     if prev == nil || prev!.invocation <= n {
       var next = CardRunState(state: inv.state, invocation: n, failure: inv.failure?.plainText)
+      if inv.failure?.kind == .nixFailed { next.buildDiagnostic = inv.failure?.diagnosticText ?? "" }
       next.notStarted = inv.failure?.notStartedText
       next.executionState = inv.executionState
       next.reusedRun = inv.reusedRun

@@ -44,7 +44,7 @@ struct StageLogView: View {
 
   private var groups: [Group] {
     let code = session.kind(key(card)) == .code
-    return (code ? [Group(id: "build", title: String(localized: "準備・Nix 評価・ビルド"), stages: [.prepare, .evaluate, .build], stream: .build)] : []) + [
+    return (code ? [Group(id: "build", title: String(localized: "準備・環境の確認・ビルド"), stages: [.prepare, .evaluate, .build], stream: .build)] : []) + [
       Group(id: "execute", title: String(localized: "実行"), stages: [.execute], stream: .output),
       Group(id: "save", title: String(localized: "出力検証・保存"), stages: [.validate, .save], stream: .journal),
     ]
@@ -65,6 +65,11 @@ struct StageLogView: View {
   }
 
   private var state: Tsugumi_Data_CardState? { live?.state ?? info?.record?.summary.state }
+  private var buildDiagnostic: String? {
+    if let live { return live.buildDiagnostic }
+    guard let f = info?.record?.summary.failure, f.kind == .nixFailed else { return nil }
+    return f.diagnosticText ?? ""
+  }
   private var failure: String? { live?.failure ?? info?.record?.summary.failure?.plainText }
   private var service: String? {
     let name = live?.executionService ?? info?.record?.summary.executionService
@@ -76,6 +81,7 @@ struct StageLogView: View {
 
   private func isOpen(_ g: Group) -> Bool {
     if let closed = folded[g.id] { return !closed }
+    if g.id == "build", status(g) == .failed, buildDiagnostic != nil { return false }
     func busy(_ g: Group) -> Bool { [SectionStatus.running, .waiting, .failed].contains(status(g)) }
     // Running, waiting and failed sections open; with none of them, the
     // execution's output is what the reader came for.
@@ -186,7 +192,7 @@ struct StageLogView: View {
   static func stageLabel(_ st: Stage) -> String {
     switch st {
     case .prepare: return String(localized: "準備")
-    case .evaluate: return String(localized: "Nix 評価")
+    case .evaluate: return String(localized: "環境の確認")
     case .build: return "build"
     case .execute: return "run"
     case .validate: return "validate"
@@ -226,6 +232,9 @@ struct StageLogView: View {
     .accessibilityLabel(Text(g.title + " · " + st.label))
     .accessibilityValue(Text(open ? String(localized: "開いています") : String(localized: "閉じています")))
     if open, let reader = readers[g.id] {
+      if st == .failed, g.id == "build", let detail = buildDiagnostic, !detail.isEmpty {
+        Text(detail).font(.caption).textSelection(.enabled).foregroundStyle(.secondary).padding(.horizontal, 8)
+      }
       if let e = reader.error { Text(e).font(.caption).foregroundStyle(StagePalette.failed).padding(.horizontal, 8) }
       // As tall as its text, up to the room there is; the room left goes
       // below the last section.

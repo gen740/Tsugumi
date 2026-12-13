@@ -14,6 +14,7 @@ struct CardRunState: Equatable {
   /// Number of the latest invocation in this run (1, 2, …); 0 = not run.
   var invocation: UInt64
   var failure: String?
+  var buildDiagnostic: String?
   /// Each worker's reason, when no worker could be chosen and so the Card never started.
   var notStarted: String?
   var executionState: Tsugumi_Data_RemoteExecutionState?

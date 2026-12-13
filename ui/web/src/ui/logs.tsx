@@ -12,7 +12,7 @@ import { formatDuration, formatMillis, formatShortDuration } from '../model/form
 import { type Checkpoint, checkpointOf } from '../model/checkpoints'
 import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
 import { D, R, RPCClient, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
-import { failureText } from '../model/workerSelection'
+import { diagnosticText, failureText } from '../model/workerSelection'
 import { Button, download, Empty, Select, Spinner } from './controls'
 import { LogSource, LogText, useLogStream } from './logWindowView'
 import { Icon } from './icons'
@@ -189,7 +189,7 @@ interface StageGroup {
 }
 
 const STAGE_LABEL: Partial<Record<Stage, string>> = {
-  [Stage.prepare]: L('準備'), [Stage.evaluate]: L('Nix 評価'), [Stage.build]: 'build',
+  [Stage.prepare]: L('準備'), [Stage.evaluate]: L('環境の確認'), [Stage.build]: 'build',
   [Stage.execute]: 'run', [Stage.validate]: 'validate', [Stage.save]: L('保存'),
 }
 
@@ -269,7 +269,7 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
 
   const code = session.kind(k) === 'code'
   const groups: StageGroup[] = [
-    ...(code ? [{ id: 'build' as const, title: L('準備・Nix 評価・ビルド'), stages: [Stage.prepare, Stage.evaluate, Stage.build], stream: D.LogStream.build }] : []),
+    ...(code ? [{ id: 'build' as const, title: L('準備・環境の確認・ビルド'), stages: [Stage.prepare, Stage.evaluate, Stage.build], stream: D.LogStream.build }] : []),
     { id: 'execute', title: L('実行'), stages: [Stage.execute], stream: D.LogStream.output },
     { id: 'save', title: L('出力検証・保存'), stages: [Stage.validate, Stage.save], stream: D.LogStream.journal },
   ]
@@ -278,7 +278,10 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
   const shownInvocation = invocation ?? live?.invocation ?? info?.selectedInvocation ?? undefined
   const stages: StageRecord[] = live ? live.stages : info?.record?.summary ? stageRecords(info.record.summary.stages) : []
   const state = live?.state ?? info?.record?.summary?.state
-  const failure = live?.failure ?? failureText(info?.record?.summary?.failure)
+  const recordedFailure = info?.record?.summary?.failure
+  const failure = live?.failure ?? failureText(recordedFailure)
+  const buildDiagnostic = live ? live.buildDiagnostic
+    : recordedFailure?.kind === D.FailureKind.nix_failed ? diagnosticText(recordedFailure) ?? '' : undefined
   const service = live?.executionService ?? (info?.record?.summary?.executionService ? s(info.record.summary.executionService) : undefined)
   const activity = executionActivityText(live)
   const ongoing = state === D.CardState.waiting || state === D.CardState.ready || state === D.CardState.preparing || state === D.CardState.running
@@ -295,6 +298,7 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
   const isOpen = (g: StageGroup) => {
     const closed = folded[g.id]
     if (closed !== undefined) return !closed
+    if (g.id === 'build' && status(g) === 'failed' && buildDiagnostic !== undefined) return false
     const busy = (x: StageGroup) => ['running', 'waiting', 'failed'].includes(status(x))
     // Running, waiting and failed sections open; with none of them, the
     // execution's output is what the reader came for.
@@ -393,6 +397,7 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
         </button>
         {opened && (
           <div className="stage-section-body">
+            {st === 'failed' && g.id === 'build' && buildDiagnostic && <div className="caption selectable stage-notice wrap-pre">{buildDiagnostic}</div>}
             {log.error && <div className="caption stage-notice" style={{ color: 'var(--stage-failed)' }}>{log.error}</div>}
             <LogText log={log} placeholder={placeholder(g, log)} />
             {log.truncatedAt != null && <div className="caption headline stage-notice">{truncationNotice(log.truncatedAt)}</div>}

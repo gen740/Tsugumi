@@ -296,12 +296,19 @@ struct CardExecutionView: View {
         }
       }
       if let f = r.status.failure {
-        LabeledContent("失敗の種類", value: String(describing: f.kind))
-        if let plain = f.plainText, plain != f.diagnosticText {
-          Text(plain).textSelection(.enabled).foregroundStyle(.red)
-          Text(f.diagnosticText ?? "").font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
+        if f.kind == .nixFailed {
+          Text(f.plainText ?? "").textSelection(.enabled).foregroundStyle(.red)
+          DisclosureGroup("詳細") {
+            Text(f.diagnosticText ?? "").font(.caption).textSelection(.enabled)
+          }
         } else {
-          Text(f.diagnosticText ?? "").textSelection(.enabled).foregroundStyle(.red)
+          LabeledContent("失敗の種類", value: String(describing: f.kind))
+          if let plain = f.plainText, plain != f.diagnosticText {
+            Text(plain).textSelection(.enabled).foregroundStyle(.red)
+            Text(f.diagnosticText ?? "").font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
+          } else {
+            Text(f.diagnosticText ?? "").textSelection(.enabled).foregroundStyle(.red)
+          }
         }
         let args = f.args.compactMap { $0 }
         if let source = args.first(where: { $0.key == "source" })?.value,

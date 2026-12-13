@@ -24,7 +24,7 @@ const { stagePipeline } = await import('../src/model/stagePipeline')
 const { CardNodeView, statusLine } = await import('../src/ui/cardNode')
 const { cardHoverContent, HoverBubble, hoverContent } = await import('../src/ui/canvas')
 const { D } = await import('../src/wire/rpc')
-const { failureText, notStartedText } = await import('../src/model/workerSelection')
+const { diagnosticText, failureText, notStartedText } = await import('../src/model/workerSelection')
 const { parse } = await import('../shared/json')
 type Data = import('../src/model/canvasKit').CardNodeData
 
@@ -334,7 +334,8 @@ const long = card('a long name of a Card '.repeat(6))
   const esc = '\u001b'
   const raw = `${esc}[31;1merror:${esc}[0m unable to download '${esc}[35;1mhttps://c.example/x.narinfo${esc}[0m': HTTP error ${esc}[35;1m502${esc}[0m`
   const old = Object.assign(new D.FailureT(), { kind: D.FailureKind.nix_failed, diagnostic: raw })
-  assert.equal(failureText(old), "error: unable to download 'https://c.example/x.narinfo': HTTP error 502")
+  assert.notEqual(failureText(old), diagnosticText(old))
+  assert.equal(diagnosticText(old), "error: unable to download 'https://c.example/x.narinfo': HTTP error 502")
   const line = statusLine({ ...card(), state: D.CardState.failed, invocation: 1n, failure: raw, stage: stages('done', 'done', 'failed') })
   assert.equal(line.text, "validate: unable to download 'https://c.example/x.narinfo': HTTP error 502")
   assert.equal(plainText(`see ${esc}]8;;https://e.example${esc}\\the docs${esc}]8;;\u0007`), 'see the docs')

@@ -807,7 +807,8 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   let failure = Tsugumi_Data_FailureT()
   failure.kind = .nixFailed
   failure.diagnostic = raw
-  #expect(failure.plainText == "error: unable to download 'https://c.example/x.narinfo': HTTP error 502")
+  #expect(failure.plainText != failure.diagnosticText)
+  #expect(failure.diagnosticText == "error: unable to download 'https://c.example/x.narinfo': HTTP error 502")
   var d = CardNodeData(title: "x", kind: .code, summary: nil, inputs: [], outputs: [])
   d.state = .failed
   d.invocation = 1

@@ -25,6 +25,7 @@ export interface CardRunState {
   invocation: bigint
   phase: D.Phase
   failure?: string
+  buildDiagnostic?: string
   /** Each worker's reason, when no worker could be chosen and so the Card never started. */
   notStarted?: string
   executionState?: D.RemoteExecutionState | null

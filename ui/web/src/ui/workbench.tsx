@@ -12,8 +12,8 @@ import { ProjectSession } from '../model/session'
 import { cardState, runState } from '../model/cardRunState'
 import { canvasFor } from '../model/canvas'
 import { BOTTOM_ICONS, BOTTOM_PANELS, BOTTOM_TITLES, BottomPanel, Workspace, WorkflowTab } from '../model/workspace'
-import { D, s as text } from '../wire/rpc'
-import { plainText } from '../model/terminalText'
+import { D } from '../wire/rpc'
+import { failureText } from '../model/workerSelection'
 import { CanvasWorkspace } from './canvasWorkspace'
 import { ChatPanel, PermissionHost, PermissionPrompt } from './chat'
 import { guide, OPEN_PANELS } from '../model/guide'
@@ -422,7 +422,7 @@ function StatusBar({ workspace, session, tab }: { workspace: Workspace; session:
           <Icon name={rs.icon} style={{ color: `var(--${rs.color})` }} />
           <span className="sb-long">{L('実行: {0}', rs.label)}</span><span className="sb-short">{rs.label}</span>
           {st === D.RunState.failed && failure && (
-            <span className="sb-long sb-full secondary ellipsis" style={{ maxWidth: 260 }}> · {failure.diagnostic ? plainText(text(failure.diagnostic)) : D.FailureKind[failure.kind]}</span>
+            <span className="sb-long sb-full secondary ellipsis" style={{ maxWidth: 260 }}> · {failureText(failure) ?? D.FailureKind[failure.kind]}</span>
           )}
         </span>
         <span className="vdivider sb-not-min" />

@@ -275,13 +275,18 @@ function RunInvocationDetail({ session, model, runId }: { session: ProjectSessio
               )}
               {record.status!.failure && (
                 <>
-                  <Value label={L('失敗の種類')} value={D.FailureKind[record.status!.failure.kind] ?? String(record.status!.failure.kind)} />
-                  {failureText(record.status!.failure) !== diagnosticText(record.status!.failure)
-                    ? <>
-                      <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{failureText(record.status!.failure)}</span></Row>
-                      <Row><span className="caption secondary selectable wrap-pre">{diagnosticText(record.status!.failure)}</span></Row>
-                    </>
-                    : <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{diagnosticText(record.status!.failure)}</span></Row>}
+                  {record.status!.failure.kind === D.FailureKind.nix_failed ? <>
+                    <Row><span className="selectable" style={{ color: 'var(--red)' }}>{failureText(record.status!.failure)}</span></Row>
+                    <details><summary>{L('詳細')}</summary><div className="selectable wrap-pre">{diagnosticText(record.status!.failure)}</div></details>
+                  </> : <>
+                    <Value label={L('失敗の種類')} value={D.FailureKind[record.status!.failure.kind] ?? String(record.status!.failure.kind)} />
+                    {failureText(record.status!.failure) !== diagnosticText(record.status!.failure)
+                      ? <>
+                        <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{failureText(record.status!.failure)}</span></Row>
+                        <Row><span className="caption secondary selectable wrap-pre">{diagnosticText(record.status!.failure)}</span></Row>
+                      </>
+                      : <Row><span className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{diagnosticText(record.status!.failure)}</span></Row>}
+                  </>}
                   <FailureSourceLink failure={record.status!.failure} onOpenSource={(source, line) => model.openSource(source, line)} />
                 </>
               )}
