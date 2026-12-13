@@ -38,6 +38,7 @@ struct Invocation {
   WorkerProc::LogSink log;
   WorkerProc::DisplaySink display;
   WorkerProc::ViewControl view_control;
+  std::function<void()> on_progress = {};
   std::function<void(int64_t, int64_t)> on_timing;
   std::function<void(InvocationResult&)> validate;
 };

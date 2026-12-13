@@ -174,6 +174,31 @@ TEST(LocalWorker, CallInputsPreservesBinaryPayloadAcrossShortWrites) {
   EXPECT_EQ(outcome.outputs.front().bytes.view(), bytes);
 }
 
+TEST(LocalWorker, ProgressRunsOnTheWaitingThreadAndCanCancel) {
+  using namespace std::chrono_literals;
+  std::array<SocketPair, 3> channels;
+  WorkerProc::Descriptors descriptors;
+  for (size_t i = 0; i < channels.size(); ++i) {
+    descriptors[i] = ::dup(channels[i].fd[0]);
+    ASSERT_GE(descriptors[i], 0);
+    ::fcntl(descriptors[i], F_SETFL, O_NONBLOCK);
+  }
+  WorkerProc worker({descriptors, {}, {}, 0, 1, [] {}, [](bool) {}, [] {}});
+  std::stop_source stop;
+  const auto caller = std::this_thread::get_id();
+  int ticks = 0;
+  const auto outcome = worker.call_inputs(
+      {{}, {}, {}, {}, false}, 1, stop.get_token(),
+      std::chrono::steady_clock::now() + 6s, {}, [&] {
+        EXPECT_EQ(std::this_thread::get_id(), caller);
+        ++ticks;
+        stop.request_stop();
+      });
+  EXPECT_EQ(ticks, 1);
+  ASSERT_TRUE(outcome.failure);
+  EXPECT_EQ(outcome.failure->kind, FailureKind::cancelled);
+}
+
 TEST(LocalWorker, StopRequestWakesACallWithoutADeadline) {
   namespace W = Tsugumi::Worker;
   std::array<SocketPair, 3> channels;

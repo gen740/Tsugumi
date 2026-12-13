@@ -172,7 +172,8 @@ class WorkerProc {
   auto call_inputs(
       CallInputs inputs, uint64_t call_id, std::stop_token cancel,
       std::optional<std::chrono::steady_clock::time_point> deadline,
-      ArtifactOpen open_artifact) -> WorkerOutcome;
+      ArtifactOpen open_artifact, const std::function<void()>& on_progress = {})
+      -> WorkerOutcome;
   auto packed() const -> bool { return packed_; }
   auto next_call_id() -> uint64_t { return ++call_id_; }
   auto call_id() const -> uint64_t { return call_id_; }
@@ -216,7 +217,8 @@ class WorkerProc {
                   std::optional<std::chrono::steady_clock::time_point> deadline,
                   ArtifactOpen open_artifact, bool create_artifacts,
                   std::span<const int> descriptors,
-                  std::shared_ptr<const workerd::SharedBuffer> result)
+                  std::shared_ptr<const workerd::SharedBuffer> result,
+                  const std::function<void()>& on_progress = {})
       -> WorkerOutcome;
   auto start_data_reader() -> void;
   auto stop_data_reader() -> void;

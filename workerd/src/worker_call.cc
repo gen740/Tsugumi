@@ -271,7 +271,8 @@ auto WorkerProc::call_frame(
     std::optional<std::chrono::steady_clock::time_point> deadline,
     ArtifactOpen open_artifact, bool create_artifacts,
     std::span<const int> descriptors,
-    std::shared_ptr<const workerd::SharedBuffer> result) -> WorkerOutcome {
+    std::shared_ptr<const workerd::SharedBuffer> result,
+    const std::function<void()>& on_progress) -> WorkerOutcome {
   // Release the serialized call as soon as the socket owns all its bytes.
   struct Outgoing {
     Frame storage;
@@ -319,7 +320,12 @@ auto WorkerProc::call_frame(
       const auto ready = [&] { return pending_.has_value(); };
       if (kill_at)
         data_ready_.wait_until(lock, *kill_at, ready);
-      else if (deadline)
+      else if (on_progress) {
+        const auto tick =
+            std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        data_ready_.wait_until(lock, cancel,
+                               deadline ? std::min(*deadline, tick) : tick, ready);
+      } else if (deadline)
         data_ready_.wait_until(lock, cancel, *deadline, ready);
       else
         data_ready_.wait(lock, cancel, ready);
@@ -365,6 +371,9 @@ auto WorkerProc::call_frame(
       } catch (const Failed&) {
       }
       kill_at = now + std::chrono::seconds(1);
+    } else if (!kill_at && on_progress) {
+      // Progress can publish a summary. Never hold the data lock here.
+      on_progress();
     }
     if (kill_at && now >= *kill_at) {
       terminate_after_failure(true);
@@ -375,12 +384,14 @@ auto WorkerProc::call_frame(
 
 auto WorkerProc::call_inputs(CallInputs inputs, uint64_t call_id,
                              std::stop_token cancel, workerd::Deadline deadline,
-                             ArtifactOpen open_artifact) -> WorkerOutcome {
+                             ArtifactOpen open_artifact,
+                             const std::function<void()>& on_progress)
+    -> WorkerOutcome {
   const bool create_artifacts = !inputs.artifact_directory.empty();
   if (!packed_)
     return call_frame(workerd::build_worker_call(call_id, inputs), call_id,
                       cancel, deadline, std::move(open_artifact),
-                      create_artifacts, {}, {});
+                      create_artifacts, {}, {}, on_progress);
 
   auto [writer, result] = workerd::allocate_shared_result();
   std::vector<int> descriptors{writer.get()};
@@ -408,7 +419,8 @@ auto WorkerProc::call_inputs(CallInputs inputs, uint64_t call_id,
   }
   return call_frame(workerd::build_worker_call(call_id, inputs, &shared_inputs),
                     call_id, cancel, deadline, std::move(open_artifact),
-                    create_artifacts, descriptors, std::move(result));
+                    create_artifacts, descriptors, std::move(result),
+                    on_progress);
 }
 
 }  // namespace tsugumi
