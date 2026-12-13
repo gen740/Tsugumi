@@ -1215,7 +1215,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   }
 
   auto route_batch(NodeRt& rt, const RunBatchData& batch,
-                   const std::vector<Produced>& members, uint64_t first,
+                   std::vector<Produced>& members, uint64_t first,
                    bool partial_result) -> void {
     for (const auto& output : batch.outputs) {
       const auto edge = out_edges_.find({rt.idx, output.port});
@@ -1226,7 +1226,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         const auto value = std::ranges::find(members[index].outputs,
                                              output.port, &Value::name);
         if (value != members[index].outputs.end())
-          group.members.push_back({std::make_shared<const Value>(*value),
+          group.members.push_back({std::make_shared<const Value>(std::move(*value)),
                                    output.port, rt.node->path, first + index});
       }
       for (const auto& [to, port] : edge->second) {
@@ -1522,9 +1522,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     }
     std::vector<Value> inputs;
     std::vector<InputSourceData> sources;
+    inputs.reserve(w.inputs.size());
+    sources.reserve(w.inputs.size());
     for (const auto& t : w.inputs) {
-      inputs.push_back(*t.value);
-      inputs.back().name = t.port;
+      const auto& v = *t.value;
+      inputs.push_back({t.port, v.type, v.bytes.share(t.value), v.schema});
       if (!t.from.empty())
         sources.push_back({t.port, t.from, t.from_inv});
     }
@@ -1566,16 +1568,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       }
       if (!out.failure && !w.recording && node.kind != CardType::Code) {
         stage_begin(s, Phase::validate);
-        const auto started = now_ms();
-        try {
-          validate_outputs(node, out.outputs);
-        } catch (const Failed& f) {
-          out.failure = f.failure;
-          out.outputs.clear();
-        }
+        const auto now = now_ms();
         svc_.server()->broadcast(timeline_note(run_id_, node.path, w.invocation,
-                                               Phase::validate, lane, started,
-                                               now_ms()));
+                                               Phase::validate, lane, now, now));
       }
     }
     bool was_cancel =
@@ -1598,7 +1593,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     rec.summary = s;
     rec.record_io =
         svc_.packed_builds() ? svc_.packed_debug() : node.settings.record_io;
-    rec.input_sources = sources;
+    rec.input_sources = std::move(sources);
     if (s.state == CardState::succeeded) {
       // Records, artifacts and saved values are written in the save stage.
       stage_begin(s, Phase::save);
@@ -1689,21 +1684,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     return out;
   }
 
-  auto validate_outputs(const Node& node, std::vector<Value>& outputs) -> void {
-    if (node.kind == CardType::Code || node.kind == CardType::Collect ||
-        node.kind == CardType::Merge || node.kind == CardType::Checkpoint)
-      return;
-    std::set<std::string> seen;
-    for (auto& value : outputs) {
-      const auto* port = node.output(value.name);
-      if (!port || !seen.insert(value.name).second)
-        throw Failed(FailureKind::output_invalid,
-                     "unknown or duplicate output " + value.name,
-                     {{"port", value.name}});
-      value.type = port->type;
-    }
-  }
-
   stdfs::path invocation_dir(const Node& node, uint64_t inv) {
     return private_disk_scratch(svc_.run_scratch() / "runs") / run_id_ /
            "work" / path_key(node.path) / std::to_string(inv);
@@ -1721,12 +1701,13 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       case CardType::Trigger: {
         FBB b;
         b.Finish(flatbuffers::Offset<void>(b.EndTable(b.StartTable())));
+        const auto& port = node.outputs.front();
         p.outputs.push_back(
-            {"out",
-             types::empty_type(),
+            {port.name,
+             port.type,
              std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
                          b.GetSize()),
-             schema_id(*types::empty_type())});
+             schema_id(*port.type)});
         break;
       }
       case CardType::Collect:
@@ -1857,7 +1838,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
                                                     started, now_ms()));
            };
            try {
-             validate_outputs(node, completed.outputs);
              if (svc_.packed_debug())
                for (const auto& value : completed.outputs)
                  if (!flatbuffers::Verify(

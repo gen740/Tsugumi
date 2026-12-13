@@ -14,6 +14,21 @@ namespace tsugumi::workerd {
 namespace {
 namespace stdfs = std::filesystem;
 
+TEST(WorkerOutputs, ForwardingSharesBytesWithoutRetainingIntermediateValues) {
+  auto source = std::make_shared<const Value>(
+      Value{"out", nullptr, std::string(4096, 'x'), {}});
+  const auto* data = source->bytes.data();
+  auto middle = std::make_shared<const Value>(
+      Value{"in", nullptr, source->bytes.share(source), {}});
+  auto payload = middle->bytes.share(middle);
+  std::weak_ptr<const Value> previous = middle;
+  source.reset();
+  middle.reset();
+  EXPECT_TRUE(previous.expired());
+  EXPECT_EQ(payload.data(), data);
+  EXPECT_EQ(payload.view(), std::string(4096, 'x'));
+}
+
 TEST(WorkerOutputs, OpaqueBytesAreForwarded) {
   const std::vector<types::PortType> ports{{"value", false, nullptr}};
   const std::string bytes("not a FlatBuffer\0", 17);
