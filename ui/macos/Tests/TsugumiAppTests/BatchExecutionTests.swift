@@ -4,6 +4,20 @@ import Testing
 @testable import TsugumiLauncher
 @testable import TsugumiRPC
 
+@Test func cancellingAnIdleNotificationListenerWakesItWithoutTraffic() async {
+  let inbox = NotificationInbox()
+  let listener = Task { await inbox.take() }
+  let watchdog = Task {
+    try await Task.sleep(for: .seconds(2))
+    Issue.record("The listener still needed a stream shutdown after cancellation")
+    inbox.finish()
+  }
+  listener.cancel()
+  let (events, finished) = await listener.value
+  watchdog.cancel()
+  #expect(events.isEmpty && finished)
+}
+
 @MainActor @Test func emptyBatchKeepsEarlierInvocationInTimeline() throws {
   let directory = try SyncTests.project()
   defer { try? FileManager.default.removeItem(at: directory) }

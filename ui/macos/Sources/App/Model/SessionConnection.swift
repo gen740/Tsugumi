@@ -96,8 +96,11 @@ extension ProjectSession {
       if Task.isCancelled || closed { await c.close(); return }
       if endpointOverride == nil, viewEventsTask == nil {
         let events = await CoreHostClient.shared.viewEvents()
-        viewEventsTask = Task { [weak self] in
-          for await event in events { self?.applyHostViewEvent(event) }
+        // The session can close or another connection can subscribe during the actor hop.
+        if !closed, !Task.isCancelled, viewEventsTask == nil {
+          viewEventsTask = Task { [weak self] in
+            for await event in events { self?.applyHostViewEvent(event) }
+          }
         }
       }
       if Task.isCancelled || closed { await c.close(); return }
@@ -264,7 +267,7 @@ extension ProjectSession {
     listenTask = Task { [weak self] in
       while !Task.isCancelled {
         let (batch, finished) = await inbox.take()
-        guard let self else { receiver.cancel(); return }
+        guard !Task.isCancelled, let self else { receiver.cancel(); return }
         if !batch.isEmpty { self.notificationBatches += 1 }
         // A gap ends the batch: the rest is read again after reconnecting.
         for event in batch where await self.handle(event) == false { break }
@@ -318,15 +321,17 @@ final class NotificationInbox: @unchecked Sendable {
         return (batch, done)
       }
       if let ready { return ready }
-      await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-        lock.lock()
-        if !items.isEmpty || done {
-          lock.unlock()
-          c.resume()
-        } else {
-          waiter = c
-          lock.unlock()
+      await withTaskCancellationHandler {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+          let ready = lock.withLock {
+            if !items.isEmpty || done { return true }
+            waiter = c
+            return false
+          }
+          if ready { c.resume() }
         }
+      } onCancel: {
+        self.finish()
       }
     }
   }
