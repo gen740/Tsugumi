@@ -196,6 +196,35 @@ private func viewDocument(_ out: Outside) -> String {
   }
 }
 
+@MainActor @Test func workflowSnapshotIncludesAnHTMLCanvasInABackgroundWindow() async throws {
+  NSApplication.shared.setActivationPolicy(.prohibited)
+  let probe = Probe()
+  let host = HTMLViewHost(sendToCard: { to, bytes in probe.sent.append((to, bytes)) })
+  let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 260),
+                        styleMask: [.borderless], backing: .buffered, defer: false)
+  window.contentView = host.web
+  defer { host.close(); window.orderOut(nil) }
+  // The SDK charts coalesce messages and draw on the next animation frame.
+  try await host.mount("""
+    <style>*{margin:0}</style><canvas width="400" height="260"></canvas><script>
+    tsugumi.onmessage = () => {
+      requestAnimationFrame(() => {
+        const ctx = document.querySelector('canvas').getContext('2d')
+        ctx.fillStyle = 'blue'
+        ctx.fillRect(0, 0, 400, 260)
+      })
+      tsugumi.send(new Uint8Array([1]), '*')
+    }
+    </script>
+    """)
+  host.send(.data(Data([1])))
+  try await waitForModel("the chart received data", timeout: .seconds(10)) { !probe.sent.isEmpty }
+  let png = try await host.snapshot()
+  let bitmap = try #require(NSBitmapImageRep(data: png))
+  let pixel = try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB))
+  #expect(pixel.blueComponent - pixel.redComponent > 0.5)
+}
+
 @MainActor @Test func panelReadsDawnWasmBySession() async throws {
   let presentation = CardViewPresentation()
   let view = opening(type: .dawn)
