@@ -16,10 +16,10 @@ struct MainWindow: View {
     Group {
       if model.setupNeeded {
         EnvironmentSetupView()
-      } else if let s = workspace.session {
-        WorkflowTabs(workspace: workspace, session: s, onSwitchProject: { model.leaveProject(in: workspace) })
       } else {
-        ProjectChooser(workspace: workspace, onOpen: { model.openProject($0, from: workspace, openWindow: openWindow) })
+        WorkspaceSplit(workspace: workspace, onSwitchProject: { model.leaveProject(in: workspace) }) {
+          ProjectChooser(workspace: workspace, onOpen: { model.openProject($0, from: workspace, openWindow: openWindow) })
+        }
       }
     }
     .onChange(of: UIScript.shared.request) { _, r in
@@ -135,19 +135,18 @@ struct WorkflowWindow: View {
   @State private var didRevealSelection = false
 
   var body: some View {
-    Group {
-      if let s = workspace.session {
-        WorkflowTabs(workspace: workspace, session: s, onSwitchProject: nil)
-          .onChange(of: s.rev) { _, _ in
-            if !didRevealSelection, let selected = ref.selected, let tab = workspace.active, s.instance(selected) != nil {
-              didRevealSelection = true
-              DispatchQueue.main.async { NotificationCenter.default.post(name: .canvasReveal, object: tab.id, userInfo: ["card": selected]) }
-            }
-          }
-      } else if let error {
+    WorkspaceSplit(workspace: workspace, onSwitchProject: nil) {
+      if let error {
         ContentUnavailableView("開けません", systemImage: "exclamationmark.triangle", description: Text(error))
       } else {
         ProgressView()
+      }
+    }
+    .onChange(of: workspace.session?.rev) { _, _ in
+      if !didRevealSelection, let selected = ref.selected, let tab = workspace.active,
+         let s = workspace.session, s.instance(selected) != nil {
+        didRevealSelection = true
+        DispatchQueue.main.async { NotificationCenter.default.post(name: .canvasReveal, object: tab.id, userInfo: ["card": selected]) }
       }
     }
     .task {

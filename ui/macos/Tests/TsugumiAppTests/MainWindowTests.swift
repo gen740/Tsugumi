@@ -2,7 +2,39 @@ import Foundation
 import SwiftUI
 import Testing
 @testable import TsugumiApp
+import TsugumiLauncher
 import TsugumiTestSupport
+
+@MainActor @Test func closingAWorkspaceReleasesTheTabAndSessionDuringLayout() async throws {
+  let directory = try SyncTests.project()
+  defer { try? FileManager.default.removeItem(at: directory) }
+  let workspace = Workspace()
+  weak var releasedSession: ProjectSession?
+  weak var releasedTab: WorkflowTab?
+  var resume: CheckedContinuation<String, Never>?
+  let (started, signal) = AsyncStream<Void>.makeStream()
+  defer { resume?.resume(returning: "{}"); signal.finish() }
+  do {
+    let session = ProjectSession(identity: try ProjectIdentity(url: directory), environments: EnvironmentManager(image: nil))
+    workspace.open(session)
+    releasedSession = session
+    releasedTab = workspace.active
+    session.prepareLayout = { _, _, _ in
+      await withCheckedContinuation { resume = $0; signal.yield() }
+    }
+    let layout = session.refreshDerivedLayout()
+    for await _ in started { break }
+    session.saveViewSoon(scope: [], selection: [])
+    workspace.close()
+    await session.close()
+    #expect(layout.isCancelled)
+    #expect(session.layoutTasks.isEmpty)
+    session.start()
+    #expect(session.startTask == nil)
+  }
+  #expect(releasedTab == nil)
+  #expect(releasedSession == nil)
+}
 
 /// Where a project goes among the main windows, each with its own project.
 @Test func aProjectOpensWhereItIsThenOnTheAskingHomeThenInANewWindow() {

@@ -3,17 +3,64 @@ import SwiftUI
 import TsugumiLauncher
 import TsugumiRPC
 
+/// The split view and its column visibility belong to the window. Replace
+/// both columns in place when a project closes, including a hidden sidebar.
+struct WorkspaceSplit<Home: View>: View {
+  @Bindable var workspace: Workspace
+  let onSwitchProject: (() -> Void)?
+  @Environment(AppModel.self) private var model
+  @ViewBuilder let home: () -> Home
+  @State private var safeTop: CGFloat = 0
+
+  private var columns: Binding<NavigationSplitViewVisibility> {
+    Binding(get: { workspace.session == nil ? .detailOnly : workspace.columns },
+            set: { if workspace.session != nil { workspace.columns = $0 } })
+  }
+
+  var body: some View {
+    // Sidebar, title and toolbar come from the split view so they never overlap,
+    // whatever the window size, sidebar width or project name.
+    NavigationSplitView(columnVisibility: columns) {
+      if let session = workspace.session, let tab = workspace.active {
+        WorkbenchSidebar(workspace: workspace, session: session, tab: tab, onSwitchProject: onSwitchProject)
+          .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
+          .windowTopStrip(height: safeTop) { WindowDragArea() }
+          // Where the split view's own button was: at the sidebar's end, and
+          // beside the window's buttons while the sidebar is hidden.
+          .toolbar(removing: .sidebarToggle)
+          .toolbar {
+            ToolbarSpacer(.flexible)
+            ToolbarItem { SidebarToggle(columns: $workspace.columns) }
+              .sharedBackgroundVisibility(.hidden)
+          }
+      } else {
+        Color.clear.toolbar(removing: .sidebarToggle)
+      }
+    } detail: {
+      if let session = workspace.session {
+        WorkflowTabs(chat: model.chat(for: session), workspace: workspace, session: session,
+                     safeTop: $safeTop, onSwitchProject: onSwitchProject)
+          .id(ObjectIdentifier(session))
+      } else {
+        home()
+      }
+    }
+    .tsugumiLoading(workspace.session.flatMap(EnvironmentOverlay.loading),
+      onCancel: workspace.session.flatMap { s in EnvironmentOverlay.canCancel(s) ? { s.stopEnvironment() } : nil })
+  }
+}
+
 /// Tabs of one project (the root workflow and opened child workflows) and the
 /// workbench of the active tab.
 struct WorkflowTabs: View {
-  @Environment(AppModel.self) private var model
+  let chat: ChatController
   @Bindable var workspace: Workspace
   @AppStorage("chat.width") private var chatWidth = 480.0
   let session: ProjectSession
   @State private var trustAnswered = false
   @State private var showChatList = false
   /// The window's top safe-area inset over the detail (title bar and toolbar).
-  @State private var safeTop: CGFloat = 0
+  @Binding var safeTop: CGFloat
   @State private var windowID: ObjectIdentifier?
   @State private var isFullScreen = false
   let onSwitchProject: (() -> Void)?
@@ -36,20 +83,19 @@ struct WorkflowTabs: View {
           if let tab = workspace.active {
             Workbench(workspace: workspace, session: session, tab: tab, showsCardViews: onSwitchProject != nil)
               .id(tab.id)
-              .focusedSceneValue(\.workflowTab, tab)
               .onChange(of: tab.scope) { session.saveViewSoon(scope: tab.scope, selection: tab.selection) }
               .onChange(of: tab.selection) { session.saveViewSoon(scope: tab.scope, selection: tab.selection) }
           }
         }
         if workspace.showChat {
           ChatColumn(width: $chatWidth) {
-            ChatPanel(session: session, chat: model.chat(for: session), detached: false, tab: workspace.active,
+            ChatPanel(session: session, chat: chat, detached: false, tab: workspace.active,
                       shown: workspace.showChat, showList: $showChatList)
           }
           // A load that failed while the project could not start (for example
           // before its old state was moved aside) is retried once it connects.
           .onChange(of: session.connected) { _, connected in
-            if connected { model.chat(for: session).hostConnected() }
+            if connected { chat.hostConnected() }
           }
         }
       }
@@ -57,30 +103,10 @@ struct WorkflowTabs: View {
   }
 
   var body: some View {
-    // Sidebar, title and toolbar come from the split view so they never overlap,
-    // whatever the window size, sidebar width or project name.
-    NavigationSplitView(columnVisibility: $workspace.columns) {
-      if let tab = workspace.active {
-        WorkbenchSidebar(workspace: workspace, session: session, tab: tab, onSwitchProject: onSwitchProject)
-          .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
-          .windowTopStrip(height: safeTop) { WindowDragArea() }
-          // Where the split view's own button was: at the sidebar's end, and
-          // beside the window's buttons while the sidebar is hidden.
-          .toolbar(removing: .sidebarToggle)
-          .toolbar {
-            ToolbarSpacer(.flexible)
-            ToolbarItem { SidebarToggle(columns: $workspace.columns) }
-              .sharedBackgroundVisibility(.hidden)
-          }
-      }
-    } detail: {
-      projectContent.frame(minWidth: 360)
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeTop = $0 }
-        .workbenchTopStrip(safeTop: safeTop, isFullScreen: isFullScreen && showsWorkbench && workspace.active != nil) { topStrip }
-        .toolbar { workbenchToolbar }
-    }
-    .tsugumiLoading(EnvironmentOverlay.loading(session), onCancel: EnvironmentOverlay.canCancel(session)
-      ? { session.stopEnvironment() } : nil)
+    projectContent.frame(minWidth: 360)
+      .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { safeTop = $0 }
+      .workbenchTopStrip(safeTop: safeTop, isFullScreen: isFullScreen && showsWorkbench && workspace.active != nil) { topStrip }
+      .toolbar { workbenchToolbar }
     // Answered once: saving the answer takes a moment, and the alert must not come back meanwhile.
     .alert("このプロジェクトを信頼しますか？", isPresented: Binding(get: { session.projectTrust == 0 && !trustAnswered }, set: { _ in })) {
       Button("信頼する") { trustAnswered = true; Task { await session.setProjectTrust(true) } }
@@ -88,9 +114,9 @@ struct WorkflowTabs: View {
     } message: {
       Text("信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。")
     }
-    .sheet(item: Binding(get: { model.chat(for: session).permissionPrompt }, set: { _ in })) { prompt in
+    .sheet(item: Binding(get: { chat.permissionPrompt }, set: { _ in })) { prompt in
       PermissionPromptView(prompt: prompt) { allow, selected in
-        model.chat(for: session).answerPermissions(id: prompt.id, allow: allow, selected: selected)
+        chat.answerPermissions(id: prompt.id, allow: allow, selected: selected)
       }
     }
     // A demo tour: Tsugumi of this chat leads it, following the real runs.
@@ -119,7 +145,6 @@ struct WorkflowTabs: View {
       let id = String(h.dropFirst(5))
       if session.instance(key(tab.scope + [id])) == nil, session.instance(key([id])) != nil { tab.enter([]) }
     }
-    .focusedSceneValue(\.projectSession, session)
     .focusedSceneValue(\.workspace, workspace)
     // Keep the window title for Mission Control and the Window menu.
     .navigationTitle(session.scopeName([]))
@@ -165,7 +190,7 @@ struct WorkflowTabs: View {
         TopStripLayout(chatWidth: chatWidth, chatOpen: workspace.showChat) {
           CanvasRunControl(session: session).fixedSize()
           if workspace.showChat {
-            ChatHeader(chat: model.chat(for: session), showList: $showChatList, detached: false,
+            ChatHeader(chat: chat, showList: $showChatList, detached: false,
                        onClose: { workspace.showChat = false })
               .workbenchToolbarCapsule()
           } else {

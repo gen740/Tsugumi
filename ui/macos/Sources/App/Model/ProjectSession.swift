@@ -303,11 +303,19 @@ final class ProjectSession {
 
   // MARK: - View state
 
-  func saveViewSoon(scope: [String], selection: Set<CardKey>) {
+  func cancelViewUpdates() {
     viewSaveTask?.cancel()
-    viewSaveTask = Task {
+    viewSaveTask = nil
+    for task in layoutTasks.values { task.cancel() }
+    layoutTasks.removeAll()
+  }
+
+  func saveViewSoon(scope: [String], selection: Set<CardKey>) {
+    guard !closed else { return }
+    viewSaveTask?.cancel()
+    viewSaveTask = Task { [weak self] in
       try? await Task.sleep(for: .milliseconds(600))
-      guard !Task.isCancelled, let client else { return }
+      guard !Task.isCancelled, let self, let client else { return }
       let v = ClientViewState(scope: scope, cameras: cameras.map { k, c in
         ClientViewState.Camera(scope: path(k), x: c.x, y: c.y, zoom: c.zoom)
       }, selectedCards: selection.sorted().map { path($0) })

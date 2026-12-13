@@ -193,18 +193,20 @@ extension ProjectSession {
     let saved = prefix.isEmpty ? confirmedLayout : externals[prefix]?.layout ?? .object([])
     let definitions = prefix.isEmpty ? confirmedDefinitionDrafts : externals[prefix]?.definitions ?? [:]
     layoutTasks[prefix]?.cancel()
-    let task = Task {
+    let task = Task { [weak self, prepareLayout] in
       do {
+        try Task.checkCancellation()
         let text = try await prepareLayout(graph.serialized(), saved.serialized(),
           definitions.mapValues { $0.card.serialized() })
+        guard let self, !Task.isCancelled else { return }
         let currentGraph = prefix.isEmpty ? confirmedProject : externals[prefix]?.project ?? .object([])
         let currentLayout = prefix.isEmpty ? confirmedLayout : externals[prefix]?.layout ?? .object([])
         let currentDefinitions = prefix.isEmpty ? confirmedDefinitionDrafts : externals[prefix]?.definitions ?? [:]
-        guard !Task.isCancelled, graph == currentGraph, saved == currentLayout,
+        guard graph == currentGraph, saved == currentLayout,
           definitions == currentDefinitions else { return }
         derivedLayouts[prefix] = try JSONValue.parse(text)
       } catch {
-        guard !Task.isCancelled else { return }
+        guard let self, !Task.isCancelled else { return }
         derivedLayouts[prefix] = nil
         notice = .error(error.localizedDescription)
       }
