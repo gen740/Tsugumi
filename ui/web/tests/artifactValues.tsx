@@ -196,3 +196,47 @@ const value = () => {
   } finally { view.unmount() }
 }
 console.log('artifact ids, states and panel: passed')
+
+// Earlier runs stay selectable even if the pages overlap. A failed list is
+// distinct from an empty run, and retry keeps the selected run.
+{
+  const row = (runId: string) => Object.assign(new R.RunSummaryT(), {
+    status: Object.assign(new R.RunStatusT(), { runId, acceptedAt: 0n, state: D.RunState.succeeded }),
+  })
+  let fail = true
+  const history: (string | null)[] = []
+  const session = {
+    subscribe: () => () => {},
+    rpc: {
+      history: async (_card: string[], only: boolean, _limit: number, cursor: string | null) => {
+        assert.ok(only)
+        history.push(cursor)
+        return cursor ? { runs: [row('new'), row('old')] } : { runs: [row('new')], nextCursor: 'more' }
+      },
+      artifacts: async (run: string) => {
+        if (run === 'old' && fail) throw new Error('fixture unavailable')
+        return []
+      },
+    },
+  } as unknown as ProjectSession
+  let view!: ReturnType<typeof create>
+  const tick = async () => { await setImmediate(); await setImmediate() }
+  act(() => { view = create(<CardArtifactsView session={session} cardKey="plot" />) })
+  try {
+    await tick()
+    const click = (label: string) => act(() => {
+      view.root.findAllByType(Button).find(b => b.props.children === label)!.props.onClick()
+    })
+    click(L('さらに表示'))
+    await tick()
+    assert.deepEqual(history, [null, 'more'])
+    assert.deepEqual(view.root.findAllByType('option').map(o => o.props.value), ['new', 'old'])
+    act(() => view.root.findByType('select').props.onChange({ target: { value: 'old' } }))
+    await tick()
+    assert.ok(JSON.stringify(view.toJSON()).includes('fixture unavailable'))
+    fail = false
+    click(L('再試行'))
+    await tick()
+    assert.ok(JSON.stringify(view.toJSON()).includes(L('この実行の Artifacts にファイルはありません')))
+  } finally { view.unmount() }
+}

@@ -12,7 +12,7 @@ import { formatDuration, formatMillis, formatShortDuration } from '../model/form
 import { type Checkpoint, checkpointOf } from '../model/checkpoints'
 import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
 import { D, R, RPCClient, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
-import { diagnosticText, failureText } from '../model/workerSelection'
+import { buildDiagnosticText, failureText } from '../model/workerSelection'
 import { Button, download, Empty, Select, Spinner } from './controls'
 import { LogSource, LogText, useLogStream } from './logWindowView'
 import { Icon } from './icons'
@@ -279,9 +279,9 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
   const stages: StageRecord[] = live ? live.stages : info?.record?.summary ? stageRecords(info.record.summary.stages) : []
   const state = live?.state ?? info?.record?.summary?.state
   const recordedFailure = info?.record?.summary?.failure
-  const failure = live?.failure ?? failureText(recordedFailure)
+  const failure = live ? live.failure : failureText(recordedFailure)
   const buildDiagnostic = live ? live.buildDiagnostic
-    : recordedFailure?.kind === D.FailureKind.nix_failed ? diagnosticText(recordedFailure) ?? '' : undefined
+    : buildDiagnosticText(recordedFailure)
   const service = live?.executionService ?? (info?.record?.summary?.executionService ? s(info.record.summary.executionService) : undefined)
   const activity = executionActivityText(live)
   const ongoing = state === D.CardState.waiting || state === D.CardState.ready || state === D.CardState.preparing || state === D.CardState.running
@@ -322,6 +322,14 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
     save: useLogStream(session, shown('save'), 'saveStages'),
   }
 
+  useEffect(() => {
+    setInfo(undefined)
+    setInfoError(undefined)
+    setFolded({})
+    setExportError(undefined)
+    open(focus)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runId, k, invocation])
   // State changes (a stage starts or ends) read the record again; new output
   // is read as LogAvailable announces it.
   const execution = `${session.currentRunId}|${session.runStatus?.state}|${liveState?.state}|${liveState?.phase}|${liveState?.invocation}|${session.remoteHistoryRevision}`
@@ -339,15 +347,7 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
     })
     return () => { alive = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runId, k, invocation, execution, attempt])
-  useEffect(() => {
-    setInfo(undefined)
-    setInfoError(undefined)
-    setFolded({})
-    setExportError(undefined)
-    open(focus)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runId, k, invocation])
+  }, [runId, k, invocation, execution, attempt, session.rpc, session.recordingRevision])
   useEffect(() => {
     open(focus)
     // eslint-disable-next-line react-hooks/exhaustive-deps

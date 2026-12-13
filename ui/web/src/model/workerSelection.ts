@@ -47,3 +47,7 @@ export function diagnosticText(failure?: D.FailureT | null): string | undefined 
  *  because no worker could be chosen; undefined for any other failure. */
 export const notStartedText = (failure?: D.FailureT | null): string | undefined =>
   workerSelectionReasons(failure)?.join(L('、'))
+
+/** An empty diagnostic still identifies a collapsed environment failure. */
+export const buildDiagnosticText = (failure?: D.FailureT | null): string | undefined =>
+  failure?.kind === D.FailureKind.nix_failed ? diagnosticText(failure) ?? '' : undefined
