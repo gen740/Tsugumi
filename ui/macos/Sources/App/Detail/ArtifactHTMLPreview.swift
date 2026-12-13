@@ -113,6 +113,12 @@ struct ArtifactHTMLPreview: NSViewRepresentable {
     return view
   }
 
+  static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+    coordinator.html = nil
+    view.navigationDelegate = nil
+    view.stopLoading()
+  }
+
   func updateNSView(_ view: WKWebView, context: Context) {
     guard context.coordinator.html != html else { return }
     context.coordinator.html = html

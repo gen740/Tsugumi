@@ -15,11 +15,13 @@ private func opening(_ id: UUID = UUID(), type: CardViewType = .html) -> CardVie
 
 @Test func pendingDataKeepsItsOrder() {
   var box = CardViewOutbox()
-  box.put(.data(Data([1])))
-  box.put(.data(Data([2])))
-  box.put(.data(Data([3])))
-  #expect(box.take()?.0 == .data(Data([1])))
-  #expect(box.pending == [.data(Data([2])), .data(Data([3]))])
+  box.put(Data([1]))
+  box.put(Data([2]))
+  box.put(Data([3]))
+  #expect(box.take()?.0 == Data([1]))
+  box.put(Data([4]))
+  for n in 2...4 { #expect(box.take()?.0 == Data([UInt8(n)])) }
+  #expect(box.take() == nil)
 }
 
 @MainActor @Test func sameNameSessionsKeepIndependentQueuesUntilTheirCardClosesThem() {
@@ -144,9 +146,9 @@ private func viewDocument(_ out: Outside) -> String {
   host.web.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
   #expect(host.web.configuration.websiteDataStore.isPersistent == false)
 
-  host.send(.data(Data([0, 255, 0, 10])))
+  host.send(Data([0, 255, 0, 10]))
   try await host.mount(viewDocument(out))
-  host.send(.data(Data([9])))
+  host.send(Data([9]))
   try await waitForModel("the view exchanged messages") { probe.log.contains("data:9") && probe.log.contains("send-rejected") && probe.sent.count == 2 }
   #expect(probe.log.filter { $0 == "ready" || $0.hasPrefix("data:") } == ["ready", "data:0,255,0,10", "data:9"])
   #expect(probe.log.contains("send-ok"))
@@ -157,7 +159,7 @@ private func viewDocument(_ out: Outside) -> String {
 
   let closedLog = probe.log
   host.close()
-  host.send(.data(Data([2])))
+  host.send(Data([2]))
   try await Task.sleep(for: .milliseconds(300))
   #expect(probe.log == closedLog)
   #expect(out.requests.isEmpty)
@@ -217,7 +219,7 @@ private func viewDocument(_ out: Outside) -> String {
     }
     </script>
     """)
-  host.send(.data(Data([1])))
+  host.send(Data([1]))
   try await waitForModel("the chart received data", timeout: .seconds(10)) { !probe.sent.isEmpty }
   let png = try await host.snapshot()
   let bitmap = try #require(NSBitmapImageRep(data: png))

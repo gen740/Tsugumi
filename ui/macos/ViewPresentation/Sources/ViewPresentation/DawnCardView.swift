@@ -263,18 +263,15 @@ struct DawnViewRepresentable: NSViewRepresentable {
     for (_, _, complete) in pending { complete() }
   }
 
-  func send(_ message: CardViewMessage, complete: @escaping () -> Void) {
+  func send(_ message: Data, complete: @escaping () -> Void) {
     if wasm != nil {
       outbox.put(message, complete: complete)
       return
     }
     let at = currentTime
     perform({ native in
-      switch message {
-      case .data(let data):
-        data.withUnsafeBytes {
-          tsugumi_view_host_message(native, $0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count), at)
-        }
+      message.withUnsafeBytes {
+        tsugumi_view_host_message(native, $0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count), at)
       }
     }, complete: { _ in complete() })
   }

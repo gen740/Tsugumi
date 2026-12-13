@@ -319,7 +319,7 @@ final class CardWebView: WKWebView {
     flush()
   }
 
-  func send(_ message: CardViewMessage, complete: @escaping () -> Void = {}) {
+  func send(_ message: Data, complete: @escaping () -> Void = {}) {
     guard !closed else { complete(); return }
     outbox.put(message, complete: complete)
     flush()
@@ -363,10 +363,7 @@ final class CardWebView: WKWebView {
     Task {
       defer { complete(); sending = false; flush() }
       do {
-        switch message {
-        case .data(let bytes):
-          _ = try await web.callAsyncJavaScript("return await tsugumiData(text)", arguments: ["text": bytes.base64EncodedString()], contentWorld: .page)
-        }
+        _ = try await web.callAsyncJavaScript("return await tsugumiData(text)", arguments: ["text": message.base64EncodedString()], contentWorld: .page)
       } catch {
         if !closed { self.error = error.localizedDescription }
       }

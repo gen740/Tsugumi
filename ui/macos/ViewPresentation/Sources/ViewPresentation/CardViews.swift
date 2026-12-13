@@ -67,31 +67,29 @@ public enum CardViewInput: Sendable {
   case gamepad(pad: UInt32, kind: UInt32, buttons: UInt32, lx: Float, ly: Float, rx: Float, ry: Float, lt: Float, rt: Float)
 }
 
-/// What a view host passes on to its view, in the order the core sent it.
-enum CardViewMessage: Equatable {
-  /// Opaque bytes the Card sent to this view.
-  case data(Data)
-}
-
-/// Messages waiting for a view that is still busy with an earlier one.
+/// Each message moves to the outgoing stack once. Removing the next one
+/// releases its bytes without shifting the rest of the queue.
 struct CardViewOutbox {
-  private var deliveries: [(CardViewMessage, () -> Void)] = []
-  var pending: [CardViewMessage] { deliveries.map { $0.0 } }
+  typealias Delivery = (Data, () -> Void)
+  private var incoming: [Delivery] = []
+  private var outgoing: [Delivery] = []
 
-  mutating func put(_ message: CardViewMessage, complete: @escaping () -> Void = {}) {
-    deliveries.append((message, complete))
+  mutating func put(_ bytes: Data, complete: @escaping () -> Void = {}) {
+    incoming.append((bytes, complete))
   }
 
-  mutating func take() -> (CardViewMessage, () -> Void)? {
-    deliveries.isEmpty ? nil : deliveries.removeFirst()
+  mutating func take() -> Delivery? {
+    if outgoing.isEmpty {
+      swap(&incoming, &outgoing)
+      outgoing.reverse()
+    }
+    return outgoing.popLast()
   }
 
   mutating func discard() {
-    let pending = deliveries
-    deliveries.removeAll()
-    for (_, complete) in pending { complete() }
+    while let (_, complete) = take() { complete() }
+    self = Self()
   }
-
 }
 
 public struct CardViewFilePage {
@@ -120,6 +118,7 @@ public struct CardViewFiles {
       try Task.checkCancellation()
       let page = try await page(session, offset)
       guard data.count + page.bytes.count <= Self.limit else { throw CardViewFileError.tooLarge }
+      if offset == 0 && page.eof { return page.bytes }
       data.append(page.bytes)
       if page.eof { return data }
       guard let next = page.nextOffset, next > offset else { throw CardViewFileError.malformed }
@@ -206,23 +205,25 @@ enum CardViewFileError: LocalizedError {
         } else {
           guard let source = String(data: file, encoding: .utf8) else { throw CardViewFileError.notText }
           let host = HTMLViewHost(sendToCard: send, request: request)
-          while let (message, complete) = outbox.take() { host.send(message, complete: complete) }
           html = host
+          flushPending()
           try await host.mount(source)
+          return
         }
-        while let (message, complete) = outbox.take() {
-          receive(message, complete: complete)
-        }
+        flushPending()
       } catch {
         guard let self, !Task.isCancelled else { return }
         self.error = error.localizedDescription
-        html?.close()
-        outbox.discard()
+        releaseRenderers()
       }
     }
   }
 
-  func receive(_ message: CardViewMessage, complete: @escaping () -> Void) {
+  private func flushPending() {
+    while let (message, complete) = outbox.take() { receive(message, complete: complete) }
+  }
+
+  func receive(_ message: Data, complete: @escaping () -> Void) {
     if closed || error != nil { complete() }
     else if let dawn { dawn.send(message, complete: complete) }
     else if let html { html.send(message, complete: complete) }
@@ -234,8 +235,6 @@ enum CardViewFileError: LocalizedError {
   /// The run ended: the renderer stops and the picture takes its place.
   func freeze(_ image: NSImage, run: String?) {
     stopRendering()
-    html = nil
-    dawn = nil
     error = nil
     picture = image
     pictureRun = run
@@ -245,8 +244,15 @@ enum CardViewFileError: LocalizedError {
     closed = true
     load?.cancel()
     load = nil
+    releaseRenderers()
+  }
+
+  private func releaseRenderers() {
     html?.close()
+    html = nil
     dawn?.close()
+    dawn = nil
+    recipients.removeAll()
     outbox.discard()
   }
 
@@ -462,7 +468,7 @@ private struct HTMLViewRepresentable: NSViewRepresentable {
 
   public func receive(_ session: UUID, bytes: Data, complete: @escaping () -> Void = {}) {
     guard let view = views[session] else { complete(); return }
-    view.receive(.data(bytes), complete: complete)
+    view.receive(bytes, complete: complete)
   }
 
   public func sendInput(_ input: CardViewInput, session: UUID) async throws {
