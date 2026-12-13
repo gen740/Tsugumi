@@ -397,6 +397,55 @@ class Layered {
     for (size_t i = 0; i < vars.size(); i++)
       n_[vars[i]].at = static_cast<double>(solved[i]) * unit;
     if (!snap_) settle_straight(index);
+    center_branches();
+  }
+
+  // With an even fan, every position between the two middle port offsets
+  // costs the same total bend. Prefer the midpoint, moving consecutive
+  // single-Card layers together so their internal wires stay straight.
+  auto center_branches() -> void {
+    struct Run {
+      std::vector<int> cards;
+      std::vector<double> shifts;
+      bool fixed = false;
+      size_t outgoing = 0;
+    };
+    std::vector<Run> runs;
+    std::vector<int> membership(layers_.size(), -1);
+    for (size_t i = 0; i < layers_.size(); ++i) {
+      const auto& layer = layers_[i];
+      if (layer.size() != 1 || n_[layer.front()].card < 0) continue;
+      if (i == 0 || membership[i - 1] < 0) runs.emplace_back();
+      membership[i] = static_cast<int>(runs.size() - 1);
+      runs.back().cards.push_back(layer.front());
+    }
+    for (const auto& p : pieces_) {
+      const int from = membership[n_[p.from].rank];
+      const int to = membership[n_[p.to].rank];
+      if (from == to) continue;
+      // Leave long lanes and feedback paths to the weighted solver.
+      if (p.weight != kWeightNear) {
+        if (from >= 0) runs[from].fixed = true;
+        if (to >= 0) runs[to].fixed = true;
+        continue;
+      }
+      const auto delta = (n_[p.to].at + p.to_at) - (n_[p.from].at + p.from_at);
+      if (from >= 0) {
+        runs[from].shifts.push_back(delta);
+        ++runs[from].outgoing;
+      }
+      if (to >= 0) runs[to].shifts.push_back(-delta);
+    }
+    for (auto& run : runs) {
+      auto& shifts = run.shifts;
+      if (run.fixed || shifts.empty() || shifts.size() % 2 != 0) continue;
+      if (shifts.size() == 2 && run.outgoing == 1) continue;
+      std::sort(shifts.begin(), shifts.end());
+      const auto mid = shifts.size() / 2;
+      const double shift = (shifts[mid - 1] + shifts[mid]) / 2;
+      for (const int id : run.cards)
+        n_[id].at += snap_ ? near_to(shift, grid_) : shift;
+    }
   }
 
   // Without the grid: wires that came out straight stay exactly straight (ports
