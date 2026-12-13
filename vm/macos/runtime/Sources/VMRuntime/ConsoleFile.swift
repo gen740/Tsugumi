@@ -29,7 +29,9 @@ final class ConsoleFile: @unchecked Sendable {
 
   private func drain() {
     do {
-      if let data = try file.readToEnd(), !data.isEmpty { receive(.success(data)) }
+      while !source.isCancelled, let data = try file.read(upToCount: 64 * 1024), !data.isEmpty {
+        receive(.success(data))
+      }
     } catch {
       receive(.failure(error))
       cancel()

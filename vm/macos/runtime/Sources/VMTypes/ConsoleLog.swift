@@ -5,6 +5,7 @@ import Foundation
 public final class ConsoleLog: @unchecked Sendable {
   private let lock = NSLock()
   private var lines: [String] = []
+  private var oldest = 0
   private var partial = Data()
   private var observers: [UUID: @Sendable (String) -> Void] = [:]
   private var file: FileHandle?
@@ -26,6 +27,7 @@ public final class ConsoleLog: @unchecked Sendable {
     file = try? FileHandle(forWritingTo: notes)
     _ = try? file?.seekToEnd()
     lines.removeAll()
+    oldest = 0
     partial = Data()
   }
 
@@ -43,13 +45,19 @@ public final class ConsoleLog: @unchecked Sendable {
     // holds as one Character (searching it for "\n" finds nothing).
     var complete: [String] = []
     lock.lock()
-    partial.append(data)
-    while let nl = partial.firstIndex(of: 10) {
-      var line = partial[partial.startIndex..<nl]
+    var rest = data[...]
+    while let nl = rest.firstIndex(of: 10) {
+      var line = rest[..<nl]
+      if !partial.isEmpty {
+        partial.append(line)
+        line = partial
+        partial = Data()
+      }
       if line.last == 13 { line = line.dropLast() }
       complete.append(String(decoding: line, as: UTF8.self))
-      partial.removeSubrange(partial.startIndex...nl)
+      rest = rest[(nl + 1)...]
     }
+    partial.append(rest)
     lock.unlock()
     for l in complete { append(line: l) }
     return complete
@@ -57,8 +65,12 @@ public final class ConsoleLog: @unchecked Sendable {
 
   private func append(line: String) {
     lock.lock()
-    lines.append(line)
-    if lines.count > limit { lines.removeFirst(lines.count - limit) }
+    if lines.count < limit {
+      lines.append(line)
+    } else {
+      lines[oldest] = line
+      oldest = (oldest + 1) % limit
+    }
     let obs = Array(observers.values)
     lock.unlock()
     for o in obs { o(line) }
@@ -67,7 +79,8 @@ public final class ConsoleLog: @unchecked Sendable {
   public var snapshot: [String] {
     lock.lock()
     defer { lock.unlock() }
-    return lines
+    if oldest == 0 { return lines }
+    return Array(lines[oldest...] + lines[..<oldest])
   }
 
   public func observe(_ handler: @escaping @Sendable (String) -> Void) -> UUID {

@@ -3,6 +3,17 @@ import XCTest
 @testable import TsugumiVMRuntime
 
 final class ConsoleFileTests: XCTestCase {
+  func testConsoleWrapsAndKeepsSplitUTF8AndCRLF() {
+    let log = ConsoleLog()
+    let data = Data("海".utf8)
+    XCTAssertEqual(log.feed(data.prefix(1)), [])
+    XCTAssertEqual(log.feed(data.dropFirst() + Data([13])), [])
+    XCTAssertEqual(log.feed(Data([10])), ["海"])
+    let rows = (0..<10003).map(String.init)
+    XCTAssertEqual(log.feed(Data((rows.joined(separator: "\n") + "\n").utf8)), rows)
+    XCTAssertEqual(log.snapshot, Array(rows.suffix(5000)))
+  }
+
   func testDeliversAnAppendWithExistingBytes() throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try Data("early ".utf8).write(to: url)
