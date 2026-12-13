@@ -1080,6 +1080,11 @@ TEST(AgentPresentation, AHelpersCompactedOperationsStayInItsSteps) {
   longer.push_back(message("assistant", "text"));
   EXPECT_TRUE(agent::Helpers::Displaced(after, longer).empty());
   EXPECT_TRUE(agent::Helpers::Displaced(after, after).empty());
+  auto extended = after;
+  extended.back().content.push_back(message("user", "text").content.front());
+  EXPECT_TRUE(agent::Helpers::Displaced(after, extended).empty());
+  extended.back().content.front().images.push_back({"image/png", "data"});
+  EXPECT_EQ(agent::Helpers::Displaced(after, extended).size(), 1u);
   const auto shortened =
       agent::Helpers::Displaced(before, {before.begin(), before.begin() + 4});
   ASSERT_EQ(shortened.size(), 3u);

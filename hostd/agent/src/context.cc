@@ -60,23 +60,25 @@ auto ClipMiddle(std::string_view text, size_t limit, std::string_view reference)
 auto RequestMessages(const std::vector<Message>& messages, size_t limit)
     -> std::vector<Message> {
   auto view = messages;
-  std::map<std::string, ContentBlock> calls;
+  std::map<std::string_view, const ContentBlock*> calls;
   for (auto& message : view) {
     for (auto& block : message.content) {
-      if (block.type == "tool_use") calls[block.id] = block;
+      if (block.type == "tool_use") calls[block.id] = &block;
       if (block.type != "tool_result") continue;
+      const auto call = calls.find(block.id);
+      const auto name = call == calls.end() ? std::string{} : ResultTool(*call->second);
+      if (name == "input_types") continue;
+      const bool file = !block.is_error &&
+                        (name == "project_shell" || name == "project_file_read" ||
+                         name == "attached_folder_read");
+      if (!file && block.text.size() <= limit) continue;
       const auto reference =
           "read the saved result with read " +
           json::Encode(json::Members{
               {"path", json::Quote("result:" + block.id)}}) +
           "; offset and limit select its lines";
-      const auto name = ResultTool(calls[block.id]);
-      if (!block.is_error &&
-          (name == "project_shell" || name == "project_file_read" ||
-           name == "attached_folder_read"))
-        block.text = FileResultForModel(block.text, limit, reference);
-      else if (name != "input_types")
-        block.text = ClipMiddle(block.text, limit, reference);
+      block.text = file ? FileResultForModel(block.text, limit, reference)
+                        : ClipMiddle(block.text, limit, reference);
     }
   }
   return view;
@@ -85,27 +87,16 @@ auto RequestMessages(const std::vector<Message>& messages, size_t limit)
 auto RemovedMessages(const std::vector<Message>& before,
                      const std::vector<Message>& after)
     -> std::vector<Message> {
-  struct Normalized {
-    json::Members fields;
-    std::vector<std::string> blocks;
-  };
-  const auto normalize = [](const auto& messages) {
-    std::vector<Normalized> result;
-    for (const auto& raw : json::Array(SerializeMessages(messages))) {
-      auto fields = json::Object(raw);
-      auto blocks = json::Array(fields.at("content"));
-      fields.erase("content");
-      result.push_back({std::move(fields), std::move(blocks)});
-    }
-    return result;
-  };
-  const auto old_values = normalize(before);
-  const auto new_values = normalize(after);
+  // Checkpoints are already decoded. Compare their blocks directly, without
+  // encoding (and parsing) the entire history, including embedded images.
   const auto retains = [&](size_t old, size_t candidate) {
-    const auto& a = old_values[old];
-    const auto& b = new_values[candidate];
-    return a.fields == b.fields && a.blocks.size() <= b.blocks.size() &&
-           std::equal(a.blocks.begin(), a.blocks.end(), b.blocks.begin());
+    const auto& a = before[old];
+    const auto& b = after[candidate];
+    return a.role == b.role && a.display == b.display && a.note == b.note &&
+           a.context_summary == b.context_summary &&
+           a.provider_api == b.provider_api &&
+           a.provider_content == b.provider_content &&
+           std::ranges::starts_with(b.content, a.content);
   };
   // Ordinary append checkpoints (including additional parallel tool blocks)
   // retain their prefix. Match the remainder from the end: identical assistant
@@ -114,9 +105,8 @@ auto RemovedMessages(const std::vector<Message>& before,
   while (prefix < before.size() && prefix < after.size() &&
          retains(prefix, prefix))
     ++prefix;
+  if (prefix == before.size()) return {};
   std::vector<bool> kept(before.size(), false);
-  std::fill(kept.begin(), kept.begin() + static_cast<std::ptrdiff_t>(prefix),
-            true);
   size_t end = after.size();
   for (size_t i = before.size(); i > prefix;) {
     --i;
@@ -128,7 +118,7 @@ auto RemovedMessages(const std::vector<Message>& before,
     }
   }
   std::vector<Message> removed;
-  for (size_t i = 0; i < before.size(); ++i)
+  for (size_t i = prefix; i < before.size(); ++i)
     if (!kept[i]) removed.push_back(before[i]);
   return removed;
 }
