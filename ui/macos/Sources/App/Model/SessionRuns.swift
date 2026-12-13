@@ -187,14 +187,17 @@ extension ProjectSession {
   private func recordTimeline(_ k: CardKey, _ inv: Tsugumi_RPC_InvocationSummaryT) {
     let n = inv.invocation ?? 0
     let stages = TimelineEntry.stages(inv.stages)
-    if let i = timeline.firstIndex(where: { $0.card == k && $0.invocation == n }) {
-      timeline[i].state = inv.state
-      timeline[i].startedAt = inv.startedAt ?? timeline[i].startedAt
-      timeline[i].endedAt = inv.endedAt ?? timeline[i].endedAt
-      if !stages.isEmpty { timeline[i].stages = stages }
+    if let i = timelinePositions[k]?[n] {
+      var entry = timeline[k]![i]
+      entry.state = inv.state
+      entry.startedAt = inv.startedAt ?? entry.startedAt
+      entry.endedAt = inv.endedAt ?? entry.endedAt
+      if !stages.isEmpty { entry.stages = stages }
+      timeline[k]![i] = entry
     } else {
-      timeline.append(TimelineEntry(card: k, invocation: n, state: inv.state, startedAt: inv.startedAt, endedAt: inv.endedAt,
-                                    stages: stages))
+      timelinePositions[k, default: [:]][n] = timeline[k]?.count ?? 0
+      timeline[k, default: []].append(TimelineEntry(
+        card: k, invocation: n, state: inv.state, startedAt: inv.startedAt, endedAt: inv.endedAt, stages: stages))
     }
   }
 

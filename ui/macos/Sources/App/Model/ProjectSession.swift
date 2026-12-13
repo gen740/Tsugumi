@@ -153,7 +153,8 @@ final class ProjectSession {
       if oldValue?.runId != currentRunId {
         runBatches = [:]
         cardStates = [:]
-        timeline = []
+        timeline = [:]
+        timelinePositions = [:]
         checkpoints = []
       }
       if oldValue?.runId != currentRunId || !runActive || runStatus?.state == .cancelling {
@@ -173,7 +174,10 @@ final class ProjectSession {
   var batchHistoryRevision = 0
   var runBatches: [CardKey: Tsugumi_RPC_RunBatchT] = [:]
   /// Invocations of the current (or last) run, for the timeline.
-  var timeline: [TimelineEntry] = []
+  // The visible panel samples these rows. A burst of worker events should
+  // not invalidate the view for every intermediate stage of every Card.
+  @ObservationIgnored var timeline: [CardKey: [TimelineEntry]] = [:]
+  @ObservationIgnored var timelinePositions: [CardKey: [UInt64: Int]] = [:]
   /// The checkpoints the current (or last) run reached, in the order reached.
   var checkpoints: [Checkpoint] = []
   /// Mac clock minus core clock (ms), estimated from event timestamps: the
