@@ -9,7 +9,7 @@
 #   ui/macos/build-app.sh --release  # the build the release workflow publishes
 #   TSUGUMI_CODESIGN_IDENTITY="Apple Development" ui/macos/build-app.sh
 #                                 # dev build signed with a certificate of yours
-#                                 # (see "Signing" below)
+#                                 # (see RELEASING.md)
 #
 # The two are different apps to macOS (AppChannel.swift): the dev build has
 # the bundle id app.tsugumi.Tsugumi.dev, keeps its VM and store in
@@ -154,30 +154,21 @@ cp "$repo/ui/macos/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns
 # Checkpoint preset sounds: linear PCM WAV, which UNNotificationSound plays
 # from the bundle as it is (ui/shared/sounds/README.md).
 cp "$repo"/ui/shared/sounds/*.wav "$app/Contents/Resources/"
-# Signing, with the virtualization entitlement the shared VM needs. Ad-hoc by
-# default (no Developer ID, no notarization). A dev build can take a certificate
-# of the machine's keychain in TSUGUMI_CODESIGN_IDENTITY (a name or a SHA-1,
-# as codesign takes it), giving the app a stable designated requirement across
-# rebuilds. The release build ignores it: the workflow's artifact is
-# ad-hoc whatever the environment holds.
-# Nested code first, each by itself (not --deep, which signs whatever it finds
-# the same way).
-identity=-
-if [ "$channel" = dev ] && [ -n "${TSUGUMI_CODESIGN_IDENTITY:-}" ]; then
-  identity="$TSUGUMI_CODESIGN_IDENTITY"
-fi
+# Sign nested code first. The host's final signature determines its launch agent.
+source "$repo/ui/macos/tools/signing.sh"
+configure_signing "$channel"
 for library in "$app/Contents/Frameworks/"*.dylib; do
   /usr/bin/strip -S "$library"
-  codesign --force --sign "$identity" "$library" >/dev/null
+  sign_code "$library" >/dev/null
 done
 for tool in "$app/Contents/Resources/"{formatters,git,cache}/*; do
-  codesign --force --sign "$identity" "$tool" >/dev/null
+  sign_code "$tool" >/dev/null
 done
 for binary in "$app/Contents/MacOS/"* "$app/Contents/Helpers/tsugumi"; do
   /usr/bin/strip -S "$binary"
 done
-codesign --force --sign "$identity" "$app/Contents/MacOS/tsugumi-hostd" >/dev/null
-# Bind launchd to this copy of the signed helper, including in ad hoc releases.
+sign_code "$app/Contents/MacOS/tsugumi-hostd" >/dev/null
+# Bind launchd to this copy of the signed helper.
 host_cdhash=$(codesign -d --verbose=4 "$app/Contents/MacOS/tsugumi-hostd" 2>&1 | sed -n 's/^CDHash=//p')
 # launchd can retain the old constraint for a previously registered label.
 host_agent="$bundle_id.hostd.$host_cdhash"
@@ -207,10 +198,10 @@ PLIST
 
 "$repo/ui/macos/tools/host-agent-plist.sh" "$bundle_id" "$support_folder" "$name" "$host_cdhash" \
   > "$app/Contents/Library/LaunchAgents/$host_agent.plist"
-codesign --force --sign "$identity" "$app/Contents/MacOS/tsugumi-agentd" >/dev/null
-codesign --force --sign "$identity" "$app/Contents/Helpers/tsugumi" >/dev/null
-codesign --force --sign "$identity" --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$app/Contents/MacOS/tsugumi-vmhost" >/dev/null
-codesign --force --sign "$identity" --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$app" >/dev/null
+sign_code "$app/Contents/MacOS/tsugumi-agentd" >/dev/null
+sign_code "$app/Contents/Helpers/tsugumi" >/dev/null
+sign_code --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$app/Contents/MacOS/tsugumi-vmhost" >/dev/null
+sign_code --entitlements "$repo/vm/macos/Resources/Tsugumi.entitlements" "$app" >/dev/null
 # The bundle was made anew: Finder and the Dock read its icon again.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 || true
 touch "$app"

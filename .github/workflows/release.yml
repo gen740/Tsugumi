@@ -1,5 +1,5 @@
 # Builds the app for a version and publishes it as a GitHub release:
-# Tsugumi.zip (the app, ad-hoc signed, `build-app.sh --release`) and
+# Tsugumi.zip (the app, Developer ID signed and notarized, `build-app.sh --release`) and
 # Tsugumi.zip.sha256, which installed release builds read to update themselves
 # (ui/macos/Sources/App/Model/Updater.swift), Tsugumi.dmg, for people installing it
 # from a browser, and the `tsugumi` command (macOS, Linux, Windows through WSL):
@@ -24,6 +24,7 @@ permissions:
 concurrency: release
 jobs:
   resolve:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     name: Resolve immutable release revision
     runs-on: ubuntu-24.04
     outputs:
@@ -54,13 +55,16 @@ jobs:
       - id: resolved
         name: The tag is the version in VERSION
         run: |
+          git merge-base --is-ancestor HEAD origin/main
           tag="${TAG:-$GITHUB_REF_NAME}"
           [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[1-9][0-9]*)?$ ]] || { echo "not a release tag: $tag" >&2; exit 1; }
           version="${BASH_REMATCH[1]}"
           test "$(cat VERSION)" = "$version"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "revision=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
 
   image:
     needs: resolve
@@ -74,7 +78,13 @@ jobs:
     name: Build and package the app (macOS)
     needs: [resolve, image]
     runs-on: macos-26
+    permissions:
+      contents: read
+    environment: macos-release
     env:
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+      APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
       PACKAGE_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -88,21 +98,26 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           cachix-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Prepare temporary Developer ID keychain
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export TSUGUMI_RELEASE_KEYCHAIN="$RUNNER_TEMP/tsugumi-release.keychain-db"
+          echo "TSUGUMI_RELEASE_KEYCHAIN=$TSUGUMI_RELEASE_KEYCHAIN" >> "$GITHUB_ENV"
+          bash ui/macos/tools/release-keychain.sh
       - name: Build the app
         run: ui/macos/build-app.sh --release
-      - name: Check and package the app
+      - name: Check the signed app
         run: |
           set -euo pipefail
           app=dist/Tsugumi.app
           codesign --verify --deep --strict "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :TsugumiChannel' "$app/Contents/Info.plist")" = release
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$PACKAGE_VERSION"
-          (cd dist && ditto -c -k --sequesterRsrc --keepParent Tsugumi.app Tsugumi.zip && shasum -a 256 Tsugumi.zip > Tsugumi.zip.sha256)
-          mkdir dist/dmg && ditto "$app" dist/dmg/Tsugumi.app && ln -s /Applications dist/dmg/Applications
-          codesign --verify --deep --strict dist/dmg/Tsugumi.app
-          hdiutil create -volname Tsugumi -srcfolder dist/dmg -ov -format UDZO dist/Tsugumi.dmg
-          rm -rf dist/dmg
-          ls -l dist/Tsugumi.zip dist/Tsugumi.dmg
+          codesign -d --entitlements - "$app" 2>/dev/null | grep -q com.apple.security.virtualization
+          codesign -dvv "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
       - name: Package the tsugumi command
         run: |
           set -euo pipefail
@@ -115,7 +130,15 @@ jobs:
           codesign -d --entitlements - dist/check/tsugumi/bin/tsugumi-vmhost 2>/dev/null | grep -q com.apple.security.virtualization
           tar -xzf dist/tsugumi-linux.tar.gz -C dist/check-linux
           nix eval --raw "path:$PWD/dist/check-linux/tsugumi#packages.x86_64-linux.cli.drvPath" >/dev/null
-          rm -rf dist/check dist/check-linux
+      - name: Notarize the app, disk image and macOS CLI
+        env:
+          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+        run: bash ui/macos/tools/notarize.sh
+      - name: Delete temporary signing keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/tsugumi-release.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
       - uses: actions/upload-artifact@v4
         with:
           name: release-app
@@ -164,7 +187,7 @@ jobs:
             cat > notes.md <<'NOTES'
           Tsugumi requires an Apple silicon Mac running macOS 26 or later. To update an existing installation, choose **Check for Updates…** and then **Restart to Update** after the download finishes.
 
-          For a fresh install, open **Tsugumi.dmg** and drag Tsugumi to Applications. If Gatekeeper blocks the ad hoc–signed app after a browser download, run `xattr -dr com.apple.quarantine /Applications/Tsugumi.app` once.
+          For a fresh install, open **Tsugumi.dmg** and drag Tsugumi to Applications. The Mac app and disk image are signed with Developer ID and notarized by Apple.
 
           To install the Mac app with curl, run the following command.
 

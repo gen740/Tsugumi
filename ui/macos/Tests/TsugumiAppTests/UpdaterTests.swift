@@ -77,3 +77,11 @@ private func release(tag: String, draft: Bool = false, prerelease: Bool = false,
 }
 
 private final class BundleToken {}
+
+@Test func updateSignatureRequiresTheInstalledCodeIdentity() throws {
+  let installed = URL(fileURLWithPath: "/usr/bin/true")
+  try UpdateCheck.checkSignature(installed, replacing: installed)
+  #expect(throws: UpdateCheck.Problem.self) {
+    try UpdateCheck.checkSignature(URL(fileURLWithPath: "/usr/bin/false"), replacing: installed)
+  }
+}
