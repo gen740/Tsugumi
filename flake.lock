@@ -66,11 +66,11 @@
     "tsugumi-demos": {
       "flake": false,
       "locked": {
-        "lastModified": 1797166888,
-        "narHash": "sha256-/wn4nw+yEdIkbq/RL86ZkK8/QsryXib12rK7oYztbp0=",
+        "lastModified": 1797239003,
+        "narHash": "sha256-i71+rEoF4cNGT7uHQyhZgZQtx7o0aMcaHh1g/JtC0sk=",
         "owner": "gen740",
         "repo": "tsugumi-demos",
-        "rev": "04594325755242ac0c015abe5a3881605bef05be",
+        "rev": "793ca2d2c9d6849a0f476d70d35e7185c11e19bb",
         "type": "github"
       },
       "original": {
