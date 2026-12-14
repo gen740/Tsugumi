@@ -47,7 +47,7 @@ export abstract class SessionCanvas extends SessionRuns {
     const cards = ids.map((id) => {
       const k = key([...scope, id]), g = this.geometry(k)
       const ports = (names: string[], output: boolean) => names.map((name) => ({ name, ...g.port(name, output) }))
-      return { id, ...this.placedPosition(k), ...g.size, reorderable: ['code', 'subgraph'].includes(this.kind(k)),
+      return { id, ...this.placedPosition(k), ...g.size, reorderable: ['code', 'subgraph', 'merge'].includes(this.kind(k)),
         // Unnamed visual anchors locate Draft wires without declaring Card ports.
         inputs: ports(this.kind(k) === 'draft' ? [''] : g.inputs, false), outputs: ports(this.kind(k) === 'draft' ? [''] : g.outputs, true) }
     })
@@ -291,7 +291,7 @@ export abstract class SessionCanvas extends SessionRuns {
   // Shown ports and their order (the layout's inputOrder / outputOrder) are
   // presentation: each UI works them out itself rather than asking hostd.
   private visualPorts(k: CardKey, ports: PortData[], output: boolean): PortData[] {
-    if (!['code', 'draft', 'subgraph'].includes(this.kind(k))) return ports
+    if (!['code', 'draft', 'subgraph', 'merge'].includes(this.kind(k))) return ports
     const saved = arr(get(this.layoutOf(path(k).slice(0, -1)), 'cards', this.layoutKey(k), output ? 'outputOrder' : 'inputOrder')) ?? []
     return orderedPorts(ports, saved.flatMap(v => typeof v === 'string' ? [v] : []))
   }

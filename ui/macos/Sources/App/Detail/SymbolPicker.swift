@@ -1,5 +1,10 @@
 import SwiftUI
 
+/// SF Symbols draws the merge arrow upward. The canvas flows down.
+func cardSymbolImage(_ name: String) -> some View {
+  Image(systemName: name).rotationEffect(.degrees(name == "arrow.triangle.merge" ? 180 : 0))
+}
+
 /// Icons a Card can use, with the words they are found by. Symbol names are
 /// internal and never shown or typed.
 enum CardSymbols {
@@ -53,7 +58,7 @@ struct SymbolPicker: View {
     HStack(spacing: 8) {
       Button { open = true } label: {
         HStack(spacing: 6) {
-          Image(systemName: current == "none" ? defaultIcon : current).frame(width: 18)
+          cardSymbolImage(current == "none" ? defaultIcon : current).frame(width: 18)
           Text("アイコンを選ぶ…")
         }
       }
@@ -67,7 +72,7 @@ struct SymbolPicker: View {
     let shown = CardSymbols.all.filter { search.isEmpty || $0.label.localizedCaseInsensitiveContains(search) }
     return VStack(alignment: .leading, spacing: 8) {
       Button { symbol = "none"; open = false } label: {
-        Label("種類の既定", systemImage: defaultIcon)
+        Label { Text("種類の既定") } icon: { cardSymbolImage(defaultIcon) }
       }
       .accessibilityAddTraits(current == "none" ? .isSelected : [])
       TextField("探す（例: 計算、表、画像）", text: $search).textFieldStyle(.roundedBorder)
@@ -75,7 +80,7 @@ struct SymbolPicker: View {
         LazyVGrid(columns: Array(repeating: GridItem(.fixed(34), spacing: 4), count: 9), spacing: 4) {
           ForEach(shown, id: \.symbol) { s in
             Button { symbol = s.symbol; open = false } label: {
-              Image(systemName: s.symbol).font(.system(size: 15))
+              cardSymbolImage(s.symbol).font(.system(size: 15))
                 .frame(width: 32, height: 30)
                 .background(RoundedRectangle(cornerRadius: 6).fill(s.symbol == current ? Color.accentColor.opacity(0.25) : .clear))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(s.symbol == current ? Color.accentColor : .clear))

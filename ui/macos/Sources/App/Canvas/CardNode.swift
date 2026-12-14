@@ -271,7 +271,7 @@ extension ProjectSession {
   // Shown ports and their order (layout.bin inputOrder / outputOrder) are
   // presentation: each UI works them out itself rather than asking hostd.
   private func visualPorts(_ k: CardKey, _ ports: [PortData], output: Bool) -> [PortData] {
-    guard [.code, .draft, .subgraph].contains(kind(k)) else { return ports }
+    guard [.code, .draft, .subgraph, .merge].contains(kind(k)) else { return ports }
     let saved = layout(of: Array(path(k).dropLast()))["cards"]?[layoutKey(k)]?[output ? "outputOrder" : "inputOrder"]?.array?.compactMap(\.string) ?? []
     return orderedPorts(ports, saved: saved)
   }

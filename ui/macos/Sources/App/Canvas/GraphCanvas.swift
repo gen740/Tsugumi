@@ -1290,7 +1290,7 @@ struct GraphCanvas: View {
       ForEach(findMatches.prefix(8), id: \.self) { k in
         Button { pick(k) } label: {
           HStack {
-            Image(systemName: definitionIcon(session.cardDefinition(k))).frame(width: 16)
+            cardSymbolImage(definitionIcon(session.cardDefinition(k))).frame(width: 16)
             Text(session.displayName(k))
             Spacer()
             Text(session.kind(k).label).font(.caption).foregroundStyle(.secondary)
@@ -1983,7 +1983,7 @@ struct HoverBubble: View {
   private var details: some View {
     VStack(alignment: .leading, spacing: 5) {
       HStack(spacing: 6) {
-        Image(systemName: content.symbol).foregroundStyle(.secondary)
+        cardSymbolImage(content.symbol).foregroundStyle(.secondary)
         Text(content.title).font(.callout.weight(.semibold)).lineLimit(1)
         if !content.subtitle.isEmpty { Text(content.subtitle).font(.caption).foregroundStyle(.secondary) }
       }
