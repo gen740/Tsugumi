@@ -2,6 +2,7 @@ import AppKit
 import CryptoKit
 import Foundation
 import Observation
+import Security
 import TsugumiLauncher
 
 /// What the newest GitHub release offers: its version, the app (Tsugumi.zip)
@@ -87,6 +88,20 @@ enum UpdateCheck {
       case .http(let code): return String(localized: "GitHub から HTTP \(code) が返りました")
       case .tool(let name, let status): return "\(name) (exit \(status))"
       }
+    }
+  }
+
+  /// Use the installed release's designated requirement so a renewed
+  /// Developer ID certificate from the same team can sign the next update.
+  static func checkSignature(_ candidate: URL, replacing installed: URL) throws {
+    var current, update: SecStaticCode?
+    var requirement: SecRequirement?
+    let flags = SecCSFlags(rawValue: kSecCSCheckNestedCode | kSecCSStrictValidate | kSecCSCheckAllArchitectures)
+    guard SecStaticCodeCreateWithPath(installed as CFURL, [], &current) == errSecSuccess, let current,
+          SecCodeCopyDesignatedRequirement(current, [], &requirement) == errSecSuccess, let requirement,
+          SecStaticCodeCreateWithPath(candidate as CFURL, [], &update) == errSecSuccess, let update,
+          SecStaticCodeCheckValidity(update, flags, requirement) == errSecSuccess else {
+      throw Problem.bundle("Developer ID")
     }
   }
 
@@ -301,9 +316,7 @@ final class Updater {
       try? fm.removeItem(at: zip)
       let new = dir.appendingPathComponent("Tsugumi.app")
       try UpdateCheck.checkBundle(new, version: offer.version, bundleID: bundleID)
-      try run("/usr/bin/codesign", "--verify", "--deep", "--strict", new.path)
-      // Downloads of the app itself are not quarantined; made sure anyway.
-      try? run("/usr/bin/xattr", "-dr", "com.apple.quarantine", new.path)
+      try UpdateCheck.checkSignature(new, replacing: app)
       return new
     } catch {
       try? fm.removeItem(at: dir)
