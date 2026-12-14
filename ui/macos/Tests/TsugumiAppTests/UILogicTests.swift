@@ -765,6 +765,15 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   #expect(CardGeometry(card("x")).face)
 }
 
+@Test func stageNumbersDescribeTheCardAndGroupSavingWithValidation() {
+  for (i, stage) in [Stage.prepare, .evaluate, .build, .execute, .validate, .save].enumerated() {
+    #expect(stage.progressLabel(code: true).hasPrefix("\(min(5, i + 1))/5 "))
+  }
+  #expect(Stage.execute.progressLabel(code: false, detail: "worker") == "1/2 worker")
+  #expect(Stage.save.progressLabel(code: false).hasPrefix("2/2 "))
+  #expect(Stage.waiting.progressLabel(code: true) == Stage.waiting.activeLabel)
+}
+
 @Test func aCardsStatusLineSaysItsStateInOneLine() {
   var d = CardNodeData(title: "x", kind: .code, summary: nil, inputs: [], outputs: [])
   #expect(d.statusLine().text == String(localized: "未実行"))

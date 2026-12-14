@@ -164,6 +164,7 @@ done
 for tool in "$app/Contents/Resources/"{formatters,git,cache}/*; do
   sign_code "$tool" >/dev/null
 done
+check_signed_cache "$app/Contents/Resources/cache/tsugumi-cached"
 for binary in "$app/Contents/MacOS/"* "$app/Contents/Helpers/tsugumi"; do
   /usr/bin/strip -S "$binary"
 done

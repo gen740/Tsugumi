@@ -70,6 +70,7 @@ done
 for tool in "$tree/Resources/"{git,cache}/*; do
   sign_code "$tool"
 done
+check_signed_cache "$tree/Resources/cache/tsugumi-cached"
 for binary in "$tree/bin/"*; do
   /usr/bin/strip -S "$binary"
 done

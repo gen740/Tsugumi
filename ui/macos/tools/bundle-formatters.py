@@ -12,6 +12,20 @@ out.mkdir(parents=True)
 copied = {}
 
 
+def resolve_dependency(source, dependency):
+    if dependency.startswith('/nix/store/'):
+        return Path(dependency)
+    if dependency.startswith('@rpath/'):
+        commands = subprocess.check_output(['/usr/bin/otool', '-l', str(source)], text=True)
+        for command in commands.split('cmd LC_RPATH')[1:]:
+            directory = command.split('path ', 1)[1].split(' (offset', 1)[0]
+            candidate = Path(directory.replace('@loader_path', str(source.parent))) / dependency[7:]
+            if candidate.is_absolute() and candidate.is_file():
+                return candidate
+        raise RuntimeError(f'Unresolved {dependency} in {source}')
+    return None
+
+
 def bundle(source, name):
     source = Path(source).resolve()
     if source in copied:
@@ -21,13 +35,15 @@ def bundle(source, name):
     shutil.copy2(source, target)
     target.chmod(0o755)
     dependencies = subprocess.check_output(['/usr/bin/otool', '-L', str(source)], text=True)
-    for line in dependencies.splitlines()[1:]:
+    # The first entry on a dylib is its own install name.
+    for line in dependencies.splitlines()[2 if source.suffix == '.dylib' else 1:]:
         dependency = line.strip().split(' (', 1)[0]
-        if not dependency.startswith('/nix/store/') or Path(dependency).resolve() == source:
+        path = resolve_dependency(source, dependency)
+        if path is None or path.resolve() == source:
             continue
         # Include the store hash to keep equally named libraries distinct.
-        libname = Path(dependency).parts[3].split('-', 1)[0] + '-' + Path(dependency).name
-        library = bundle(dependency, libname)
+        libname = path.resolve().parts[3].split('-', 1)[0] + '-' + path.name
+        library = bundle(path, libname)
         subprocess.run(['/usr/bin/install_name_tool', '-change', dependency,
                         '@loader_path/' + library.name, str(target)], check=True)
     if source.suffix == '.dylib':

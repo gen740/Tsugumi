@@ -41,6 +41,14 @@ enum Stage: Int, CaseIterable, Identifiable {
     }
   }
 
+  /// Saving completes validation. Builtins skip the three build steps.
+  func progressLabel(code: Bool, detail: String? = nil) -> String {
+    let text = detail ?? (self == .prepare ? String(localized: "実行環境を準備中") : activeLabel)
+    let steps: [Stage] = code ? [.prepare, .evaluate, .build, .execute, .validate] : [.execute, .validate]
+    guard let index = steps.firstIndex(of: self == .save ? .validate : self) else { return text }
+    return "\(index + 1)/\(steps.count) " + text
+  }
+
   /// The stage's own icon (kept in every state; the state is shown by color
   /// and a small badge). Only symbols that exist are named here.
   var symbol: String {

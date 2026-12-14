@@ -150,7 +150,9 @@ final class ProjectSession {
   var stopError: String?
   var runStatus: Tsugumi_RPC_RunStatusT? {
     didSet {
+      if runStatus?.state != .preparing && !preparingCards.isEmpty { preparingCards = [:] }
       if oldValue?.runId != currentRunId {
+        preparingCards = [:]
         runBatches = [:]
         cardStates = [:]
         timeline = [:]
@@ -165,6 +167,7 @@ final class ProjectSession {
       }
     }
   }
+  var preparingCards: [CardKey: Stage] = [:]
   var cardStates: [CardKey: CardRunState] = [:]
   var cacheUsage: Tsugumi_RPC_ProjectCacheUsageResultT?
   var lastFinished: Date?
