@@ -2,17 +2,18 @@
 # Run from the repository root after checking the release app and extracting
 # the distributed CLI into dist/check. Never publish the submission archives.
 set -euo pipefail
-: "${APPLE_NOTARY_KEY_ID:?Missing App Store Connect key ID}"
-: "${APPLE_NOTARY_ISSUER_ID:?Missing App Store Connect issuer ID}"
-: "${APPLE_NOTARY_KEY_P8:?Missing App Store Connect team API key}"
+: "${APPLE_ID:?Missing Apple Account email}"
+: "${APPLE_APP_SPECIFIC_PASSWORD:?Missing app-specific password}"
+: "${TSUGUMI_RELEASE_KEYCHAIN:?Missing temporary keychain path}"
 source "$(dirname "$0")/signing.sh"
 configure_signing release
 work=$(mktemp -d "$RUNNER_TEMP/tsugumi-notary.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-key="$work/AuthKey.p8"
-(umask 077; printf '%s\n' "$APPLE_NOTARY_KEY_P8" > "$key")
-unset APPLE_NOTARY_KEY_P8
-auth=(--key "$key" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID")
+# Validate once and use the job's disposable keychain for all submissions.
+xcrun notarytool store-credentials tsugumi-release --keychain "$TSUGUMI_RELEASE_KEYCHAIN" \
+  --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD"
+unset APPLE_ID APPLE_APP_SPECIFIC_PASSWORD
+auth=(--keychain-profile tsugumi-release --keychain "$TSUGUMI_RELEASE_KEYCHAIN")
 
 notarize() {
   local file=$1 result="$work/result.json" id status

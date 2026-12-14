@@ -57,6 +57,13 @@ def test_notary_gate_and_packaging_order(tmp_path, status):
         shasum() { echo checksum; }
         xcrun() {
           echo "$1 $2 $3" >&2
+          if [[ $2 == store-credentials ]]; then
+            [[ $6 == --apple-id && $7 == test@example.org && $8 == --team-id && $9 == "$APPLE_TEAM_ID" ]]
+            [[ ${10} == --password && ${11} == dummy ]]
+          elif [[ $1 == notarytool ]]; then
+            [[ $4 == --keychain-profile && $5 == tsugumi-release && $7 == "$TSUGUMI_RELEASE_KEYCHAIN" ]]
+            [[ -z ${APPLE_APP_SPECIFIC_PASSWORD+x} ]]
+          fi
           if [[ $2 == submit ]]; then echo '{"id":"test","status":"'"$STATUS"'"}'; fi
         }
         plutil() { python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$6" "$2"; }
@@ -65,9 +72,11 @@ def test_notary_gate_and_packaging_order(tmp_path, status):
     result = subprocess.run(
         ["bash", "-c", script, str(TOOLS / "notarize.sh")], cwd=tmp_path,
         env=dict(os.environ, RUNNER_TEMP=str(tmp_path), APPLE_TEAM_ID=TEAM, IDENTITIES=IDENTITY,
-                 APPLE_NOTARY_KEY_ID="id", APPLE_NOTARY_ISSUER_ID="issuer", APPLE_NOTARY_KEY_P8="dummy",
+                 APPLE_ID="test@example.org", APPLE_APP_SPECIFIC_PASSWORD="dummy",
+                 TSUGUMI_RELEASE_KEYCHAIN=str(tmp_path / "test.keychain-db"),
                  STATUS=status), text=True, capture_output=True,
     )
+    assert result.stderr.count("notarytool store-credentials") == 1
     assert not list(tmp_path.glob("tsugumi-notary.*"))
     checksum = tmp_path / "dist/Tsugumi.zip.sha256"
     if status == "Accepted":

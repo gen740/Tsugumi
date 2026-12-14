@@ -20,24 +20,24 @@ Run commands from the repository root. Replace `<version>` with the numeric `maj
 The release workflow uses the GitHub environment [macos-release](https://github.com/gen740/Tsugumi/settings/environments). Restrict deployments to the branch `main` and tags `v*.*.*`. Protect tag creation and use a trusted reviewer where appropriate. Only the macOS job needs access to this environment. Configure it before tagging a release, including a release candidate.
 
 1. Create a [Developer ID Application certificate](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) for direct distribution. Install it on the Mac that generated the request. Export the identity with its private key from Keychain Access as a password-protected .p12.
-2. Generate an [App Store Connect team API key](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api) with access to notarization. Download the .p8 and record its key ID and issuer ID.
+2. Use an Apple Account on the signing team with two-factor authentication. Generate an [app-specific password](https://support.apple.com/en-us/102654) for this workflow. Never use your normal account password. No App Store Connect API key or app listing is needed.
 3. Set these environment values. Keep the files outside the repository. Never put passwords or key contents in shell history or build logs.
 
 | Kind | Name | Value |
 | --- | --- | --- |
 | Variable | `APPLE_TEAM_ID` | Ten-character team ID on the certificate |
-| Variable | `APPLE_NOTARY_KEY_ID` | Team API key ID |
-| Variable | `APPLE_NOTARY_ISSUER_ID` | App Store Connect issuer UUID |
 | Secret | `APPLE_CERTIFICATE_P12_BASE64` | Base64 of the exported .p12 |
 | Secret | `APPLE_CERTIFICATE_PASSWORD` | Export password |
-| Secret | `APPLE_NOTARY_KEY_P8` | Entire .p8 file as plain PEM, including header and footer |
+| Secret | `APPLE_ID` | Developer Apple Account email |
+| Secret | `APPLE_APP_SPECIFIC_PASSWORD` | App-specific password for notarization |
 
-From a trusted Mac with GitHub CLI signed in to this repository, supply the files on standard input and the password at the hidden prompt. Set the three variables in the environment settings.
+From a trusted Mac with GitHub CLI signed in to this repository, supply the certificate on standard input and the remaining secrets at the hidden prompts. Set `APPLE_TEAM_ID` in the environment settings.
 
 ```bash
 base64 -i /path/to/DeveloperID.p12 | gh secret set APPLE_CERTIFICATE_P12_BASE64 --env macos-release
 gh secret set APPLE_CERTIFICATE_PASSWORD --env macos-release
-gh secret set APPLE_NOTARY_KEY_P8 --env macos-release < /path/to/AuthKey.p8
+gh secret set APPLE_ID --env macos-release
+gh secret set APPLE_APP_SPECIFIC_PASSWORD --env macos-release
 ```
 
 The macOS job uses a temporary keychain. It signs nested code first with the hardened runtime and secure timestamps. Only the app and VM helper get the virtualization entitlement. The host launch agent uses the signed helper's CDHash. Local `--release` builds use `APPLE_TEAM_ID` and the user's keychain. They do not submit software to Apple.

@@ -83,8 +83,6 @@ jobs:
     environment: macos-release
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-      APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
-      APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
       PACKAGE_VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
@@ -132,7 +130,8 @@ jobs:
           nix eval --raw "path:$PWD/dist/check-linux/tsugumi#packages.x86_64-linux.cli.drvPath" >/dev/null
       - name: Notarize the app, disk image and macOS CLI
         env:
-          APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: bash ui/macos/tools/notarize.sh
       - name: Delete temporary signing keychain
         if: always()
