@@ -230,13 +230,19 @@ extension ProjectSession {
     else if wires.hasUnrecordedSource { recording = .liveSources }
     else if def?["reuseWorker"]?.bool == true { recording = .residentWorker }
     else { recording = .savedSources }
+    let pending = preparingCards[k]
+    let progress: StageProgress? = pending != nil ? .preparing : (empty ? nil : stageProgress(k))
+    let detail = state?.transfer ?? state.flatMap(ExecutionActivityText.init)?.short ?? state?.executionState?.pendingLabel
+    let runningStage = state?.state == .running || state?.state == .preparing ? state?.stage : nil
+    let activity = pending?.progressLabel(code: true)
+      ?? runningStage?.progressLabel(code: kind == .code, detail: detail, shown: progress?.current?.stage) ?? detail
     return CardNodeData(
       title: title, kind: kind,
       symbol: kind.displaySymbol(def?["symbol"]?.string),
       summary: summary, inputs: marks(ports.inputs, output: false), outputs: marks(outputs ?? ports.outputs, output: true),
       result: state == nil && kind != .draft && waitsOnDraft(k, waiting: waiting) ? String(localized: "Draft のため実行しない") : nil,
-      activity: state?.transfer ?? state.flatMap(ExecutionActivityText.init)?.short ?? state?.executionState?.pendingLabel,
-      state: kind == .subgraph ? compositeState(k) : canvasCardState(k), executionList: executionList, stage: empty ? nil : stageProgress(k),
+      activity: activity,
+      state: pending != nil ? .preparing : (kind == .subgraph ? compositeState(k) : canvasCardState(k)), executionList: executionList, stage: progress,
       invocation: empty ? 0 : state?.invocation ?? 0, runContinues: runActive, runMark: (state != nil || batch != nil ? runMark(runStatus) : nil),
       failure: state.flatMap { $0.state == .failed || $0.state == .blocked ? ($0.failure ?? $0.state.label) : nil },
       notStarted: state.flatMap { $0.state == .failed ? $0.notStarted : nil },

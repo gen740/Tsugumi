@@ -32,3 +32,11 @@ sign_disk_image() {
 sign_code() {
   codesign "${signing_args[@]}" "$@"
 }
+
+# Exercise dyld after signing, before publishing a broken cache helper.
+check_signed_cache() {
+  local state
+  state=$(mktemp -d)
+  "$1" usage --state-dir "$state" --json >/dev/null
+  rmdir "$state"
+}

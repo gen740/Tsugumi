@@ -300,6 +300,9 @@ struct CanvasRunControl: View {
       : (shownActive && !session.runActive ? Tsugumi_Data_RunState.running.label : state.label)
     HStack(spacing: 8) {
       HStack(spacing: 6) {
+        if state == .preparing, let activity {
+          Text(activity).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
+        }
         RunStateIndicator(active: shownActive, waiting: session.runActive && session.runOnlyWaits, state: state)
         SwiftUI.TimelineView(.periodic(from: .now, by: session.runActive ? 0.03 : 1)) { _ in
           Text(elapsed).monospacedDigit().foregroundStyle(.secondary).fixedSize()
@@ -356,6 +359,25 @@ struct CanvasRunControl: View {
     }
     .font(.callout)
     .workbenchToolbarCapsule()
+    .task(id: state == .preparing ? session.currentRunId : nil) { [weak session] in
+      // Before Nix determines the batch size there may be no invocation
+      // to publish. Use live status without inventing a history record.
+      guard let run = session?.currentRunId, let rpc = session?.rpc else { return }
+      while session?.runStatus?.state == .preparing && session?.currentRunId == run {
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard let status = try? await rpc.runStatus(runId: run), !Task.isCancelled,
+              let session, session.currentRunId == run, session.runStatus?.state == .preparing else { return }
+        var live: [CardKey: Stage] = [:]
+        for case let item? in status.active {
+          let k = key(item.card.path)
+          if let stage = Stage(phase: item.stage), [.prepare, .evaluate, .build].contains(stage),
+             item.invocation > (session.cardStates[k]?.invocation ?? 0) {
+            live[k] = stage
+          }
+        }
+        if live != session.preparingCards { session.preparingCards = live }
+      }
+    }
     .onChange(of: session.runActive, initial: true) { _, active in
       if active {
         shownActive = true
@@ -372,9 +394,12 @@ struct CanvasRunControl: View {
 
   /// What the run is doing now: the stage of a running Card, or how many run.
   private var activity: String? {
+    if let (k, stage) = session.preparingCards.first {
+      return session.displayName(k) + " " + stage.progressLabel(code: true)
+    }
     let running = session.cardStates.filter { [.running, .preparing].contains($0.value.state) }
     if running.count == 1, let (k, s) = running.first {
-      return session.displayName(k) + " " + (s.stage?.activeLabel ?? s.state.label)
+      return session.displayName(k) + " " + (s.stage?.progressLabel(code: session.kind(k) == .code, shown: session.stageProgress(k)?.current?.stage) ?? s.state.label)
     }
     if running.count > 1 { return String(localized: "\(running.count) 枚が実行中") }
     if session.runStatus?.state == .preparing { return String(localized: "実行環境を準備中") }

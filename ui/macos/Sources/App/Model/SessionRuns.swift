@@ -77,6 +77,7 @@ extension ProjectSession {
       next.sentInRun = (prev?.sentInRun ?? []).union(next.sent)
       next.startedAt = inv.startedAt
       next.endedAt = inv.endedAt
+      if preparingCards[k] != nil { preparingCards[k] = nil }
       cardStates[k] = next
     }
   }

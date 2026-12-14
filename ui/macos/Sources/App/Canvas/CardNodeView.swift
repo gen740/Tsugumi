@@ -266,8 +266,8 @@ struct CardNodeView: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       if g.stages {
-        StageDots(progress: (data.stage.flatMap { data.invocation > 0 ? $0 : nil } ?? .notRun(code: true)).marked(data.state),
-                  zoom: zoom, onTap: onStageTap)
+        StageDots(progress: (data.stage ?? .notRun(code: true)).marked(data.state),
+                  zoom: zoom, onTap: data.invocation > 0 ? onStageTap : nil)
       } else if data.kind == .subgraph {
         Image(systemName: data.symbol ?? "link").font(font(10)).foregroundStyle(.secondary)
       }
