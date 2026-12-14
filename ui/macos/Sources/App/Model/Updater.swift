@@ -28,9 +28,33 @@ enum UpdateCheck {
     return parts.count == 3 && numbers.count == 3 ? numbers : nil
   }
 
+  /// Compare RC numbers numerically and put the stable build after its candidates.
+  private struct Version: Comparable {
+    let numbers: [Int]
+    let rc: Int?
+
+    init?(_ tag: String) {
+      let parts = tag.components(separatedBy: "-rc.")
+      guard let numbers = UpdateCheck.components(parts[0]) else { return nil }
+      self.numbers = numbers
+      if parts.count == 1 {
+        rc = nil
+      } else {
+        guard parts.count == 2, let n = Int(parts[1]), n > 0, String(n) == parts[1] else { return nil }
+        rc = n
+      }
+    }
+
+    static func < (lhs: Version, rhs: Version) -> Bool {
+      if lhs.numbers != rhs.numbers { return lhs.numbers.lexicographicallyPrecedes(rhs.numbers) }
+      guard let left = lhs.rc else { return false }
+      return rhs.rc.map { left < $0 } ?? true
+    }
+  }
+
   static func isNewer(_ candidate: String, than current: String) -> Bool {
-    guard let a = components(candidate), let b = components(current) else { return false }
-    return b.lexicographicallyPrecedes(a)
+    guard let a = Version(candidate), let b = Version(current) else { return false }
+    return b < a
   }
 
   private struct Release: Decodable {
@@ -44,15 +68,36 @@ enum UpdateCheck {
     let assets: [Asset]
   }
 
-  /// The update a `releases/latest` answer offers over `current`; nil when it
-  /// is not newer, is a draft or pre-release, or lacks the app or its checksum.
-  static func offer(_ json: Data, current: String) throws -> ReleaseOffer? {
-    let r = try JSONDecoder().decode(Release.self, from: json)
-    guard r.draft != true, r.prerelease != true, isNewer(r.tag_name, than: current),
-          let zip = r.assets.first(where: { $0.name == assetName }),
+  private static func offer(_ r: Release) -> ReleaseOffer? {
+    guard let zip = r.assets.first(where: { $0.name == assetName }),
           let sum = r.assets.first(where: { $0.name == checksumName }) else { return nil }
     let version = r.tag_name.hasPrefix("v") ? String(r.tag_name.dropFirst()) : r.tag_name
     return ReleaseOffer(version: version, zip: zip.browser_download_url, checksum: sum.browser_download_url)
+  }
+
+  static func offer(_ json: Data, current: String) throws -> ReleaseOffer? {
+    let r = try JSONDecoder().decode(Release.self, from: json)
+    guard r.draft != true, r.prerelease != true, components(r.tag_name) != nil,
+          isNewer(r.tag_name, than: current) else { return nil }
+    return offer(r)
+  }
+
+  /// A stable release supersedes all RCs of that version, even on an older Mac.
+  static func candidateOffer(_ json: Data, current: String) throws -> ReleaseOffer? {
+    guard var baseline = Version(current) else { return nil }
+    var best: ReleaseOffer?
+    for release in try JSONDecoder().decode([Release].self, from: json) {
+      guard release.draft != true, let version = Version(release.tag_name), version > baseline,
+            release.prerelease == (version.rc != nil) else { continue }
+      if version.rc == nil {
+        best = nil
+      } else {
+        guard let candidate = offer(release) else { continue }
+        best = candidate
+      }
+      baseline = version
+    }
+    return best
   }
 
   /// The SHA-256 a `shasum -a 256` line gives for `name`.
@@ -111,7 +156,11 @@ enum UpdateCheck {
     guard let info = NSDictionary(contentsOf: plist) as? [String: Any] else { throw Problem.bundle("Info.plist") }
     guard info["CFBundleIdentifier"] as? String == bundleID else { throw Problem.bundle("CFBundleIdentifier") }
     guard info["TsugumiChannel"] as? String == AppChannel.release.rawValue else { throw Problem.bundle("TsugumiChannel") }
-    guard info["CFBundleShortVersionString"] as? String == version else { throw Problem.bundle("CFBundleShortVersionString") }
+    guard let numeric = info["CFBundleShortVersionString"] as? String,
+          numeric == version.components(separatedBy: "-rc.")[0] else { throw Problem.bundle("CFBundleShortVersionString") }
+    guard (info["TsugumiReleaseVersion"] as? String ?? numeric) == version else {
+      throw Problem.bundle("TsugumiReleaseVersion")
+    }
   }
 }
 
@@ -128,6 +177,7 @@ final class Updater {
     case idle
     case checking
     case upToDate
+    case noCandidate
     case downloading(String)
     /// Downloaded and checked: ready for explicit installation.
     case ready(String)
@@ -150,7 +200,8 @@ final class Updater {
     app = bundle.bundleURL
     bundleID = bundle.bundleIdentifier ?? ""
     self.channel = channel
-    currentVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+    currentVersion = bundle.object(forInfoDictionaryKey: "TsugumiReleaseVersion") as? String
+      ?? bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
     build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
   }
 
@@ -172,6 +223,11 @@ final class Updater {
     return nil
   }
 
+  var ready: Bool {
+    if case .ready = state { return true }
+    return false
+  }
+
   var busy: Bool {
     switch state {
     case .checking, .downloading: return true
@@ -181,17 +237,17 @@ final class Updater {
 
   /// Reads the latest release and, when it is newer, downloads it. `manual`:
   /// asked from the menu, so the outcome is said in a dialog.
-  func check(manual: Bool = false) {
+  func check(manual: Bool = false, candidate: Bool = false) {
     guard transfer == nil else { return }
     transfer = Task {
       defer { transfer = nil }
-      await checkAndStage(manual: manual)
+      await checkAndStage(manual: manual, candidate: candidate)
     }
   }
 
   func cancelTransfer() { transfer?.cancel() }
 
-  private func checkAndStage(manual: Bool) async {
+  private func checkAndStage(manual: Bool, candidate: Bool) async {
     if let why = unavailable {
       if manual { Self.alert(String(localized: "このアプリは更新できません"), why) }
       return
@@ -203,7 +259,8 @@ final class Updater {
     guard !busy else { return }
     state = .checking
     do {
-      guard let offer = try await Self.latest(current: currentVersion) else {
+      guard let offer = try await Self.latest(current: currentVersion, candidate: candidate) else {
+        if candidate { state = .noCandidate; return }
         lastCheck = Date()
         state = .upToDate
         if manual { Self.alert(String(localized: "Tsugumi は最新です"), String(localized: "版 \(currentVersion) が最新の版です。")) }
@@ -282,8 +339,9 @@ final class Updater {
 
   // MARK: - Network
 
-  private nonisolated static func latest(current: String) async throws -> ReleaseOffer? {
-    let url = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
+  private nonisolated static func latest(current: String, candidate: Bool) async throws -> ReleaseOffer? {
+    let path = candidate ? "releases?per_page=100" : "releases/latest"
+    let url = URL(string: "https://api.github.com/repos/\(repository)/\(path)")!
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: file) }
     let code = try await download(url, to: file, headers: [
@@ -291,7 +349,8 @@ final class Updater {
     ])
     if code == 404 { return nil }  // no release yet
     guard code == 200 else { throw UpdateCheck.Problem.http(code) }
-    return try UpdateCheck.offer(Data(contentsOf: file), current: current)
+    let data = try Data(contentsOf: file)
+    return try candidate ? UpdateCheck.candidateOffer(data, current: current) : UpdateCheck.offer(data, current: current)
   }
 
   /// Downloads and checks the offered app in a folder on the app's volume

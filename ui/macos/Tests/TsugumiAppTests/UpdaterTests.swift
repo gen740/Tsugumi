@@ -21,6 +21,33 @@ private func release(tag: String, draft: Bool = false, prerelease: Bool = false,
                                                       "assets": list])
 }
 
+@Test func candidatesAreExplicitAndSupersededByTheirStableRelease() throws {
+  let assets = ["Tsugumi.zip", "Tsugumi.zip.sha256"]
+  let stable = release(tag: "v0.2.0", assets: assets)
+  let rc = release(tag: "v0.2.0-rc.10", prerelease: true, assets: assets)
+  func list(_ releases: [Data]) -> Data {
+    Data(("[" + releases.map { String(decoding: $0, as: UTF8.self) }.joined(separator: ",") + "]").utf8)
+  }
+  let candidates = [
+    rc, release(tag: "v0.2.0-rc.9", prerelease: true, assets: assets),
+    release(tag: "v0.2.0-rc.11", draft: true, prerelease: true, assets: assets),
+    release(tag: "v0.2.0-rc.12", prerelease: true, assets: ["Tsugumi.zip"]),
+    release(tag: "v0.2.0-rc.0", prerelease: true, assets: assets),
+    release(tag: "v0.3.0-beta.1", prerelease: true, assets: assets),
+    release(tag: "v0.1.0", assets: assets)
+  ]
+  for current in ["0.1.0", "0.2.0-rc.9"] {
+    #expect(try UpdateCheck.candidateOffer(list(candidates), current: current)?.version == "0.2.0-rc.10")
+  }
+  for current in ["0.2.0-rc.10", "0.2.0", "0.3.0"] {
+    #expect(try UpdateCheck.candidateOffer(list(candidates), current: current) == nil)
+  }
+  #expect(try UpdateCheck.candidateOffer(list(candidates + [stable]), current: "0.1.0") == nil)
+  #expect(try UpdateCheck.candidateOffer(list([stable] + candidates), current: "0.1.0") == nil)
+  #expect(try UpdateCheck.offer(rc, current: "0.1.0") == nil)
+  #expect(try UpdateCheck.offer(stable, current: "0.2.0-rc.10")?.version == "0.2.0")
+}
+
 @Test func aNewerReleaseWithTheAppAndItsChecksumIsOffered() throws {
   let both = ["Tsugumi.zip", "Tsugumi.zip.sha256"]
   let offer = try #require(try UpdateCheck.offer(release(tag: "v0.2.0", assets: both), current: "0.1.0"))
@@ -58,6 +85,13 @@ private func release(tag: String, draft: Bool = false, prerelease: Bool = false,
   try UpdateCheck.checkBundle(app, version: "0.2.0", bundleID: "app.tsugumi.Tsugumi")
   #expect(throws: UpdateCheck.Problem.self) { try UpdateCheck.checkBundle(app, version: "0.3.0", bundleID: "app.tsugumi.Tsugumi") }
   #expect(throws: UpdateCheck.Problem.self) { try UpdateCheck.checkBundle(app, version: "0.2.0", bundleID: "app.tsugumi.Tsugumi.dev") }
+  var candidate = good
+  candidate["TsugumiReleaseVersion"] = "0.2.0-rc.2"
+  try write(candidate)
+  try UpdateCheck.checkBundle(app, version: "0.2.0-rc.2", bundleID: "app.tsugumi.Tsugumi")
+  for version in ["0.2.0", "0.2.0-rc.3"] {
+    #expect(throws: UpdateCheck.Problem.self) { try UpdateCheck.checkBundle(app, version: version, bundleID: "app.tsugumi.Tsugumi") }
+  }
   var dev = good
   dev["TsugumiChannel"] = "dev"
   try write(dev)

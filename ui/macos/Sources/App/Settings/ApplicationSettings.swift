@@ -281,7 +281,7 @@ private struct UpdateSettings: View {
         HStack {
           status
           Spacer()
-          if case .ready = updater.state {
+          if updater.ready {
             Button("再起動して更新") { updater.installAndRelaunch() }
           } else {
             if updater.busy {
@@ -289,6 +289,12 @@ private struct UpdateSettings: View {
             } else {
               Button("今すぐ確認") { updater.check() }
             }
+          }
+        }
+        if !updater.ready {
+          LabeledContent("リリース候補版（RC）") {
+            Button("最新の RC をダウンロード") { updater.check(candidate: true) }
+              .disabled(updater.busy)
           }
         }
       }
@@ -302,6 +308,8 @@ private struct UpdateSettings: View {
       Text("未確認").foregroundStyle(.secondary)
     case .checking:
       HStack(spacing: 6) { ProgressView().controlSize(.small); Text("確認しています") }
+    case .noCandidate:
+      Text("新しいリリース候補版はありません").foregroundStyle(.secondary)
     case .upToDate:
       Text("最新の版です（\(updater.lastCheck.map { $0.formatted(date: .omitted, time: .shortened) } ?? "") に確認）").foregroundStyle(.secondary)
     case .downloading(let v):
