@@ -32,8 +32,8 @@ enum Stage: Int, CaseIterable, Identifiable {
     switch self {
     case .waiting: return String(localized: "入力待ち")
     case .prepare: return String(localized: "スキーマ生成中")
-    case .evaluate: return String(localized: "環境を確認中")
-    case .build: return String(localized: "build 中")
+    case .evaluate: return String(localized: "Nix を評価中")
+    case .build: return String(localized: "ビルド中")
     case .execute: return String(localized: "実行中")
     case .validate: return String(localized: "出力を検証中")
     case .save: return String(localized: "保存中")
@@ -41,11 +41,12 @@ enum Stage: Int, CaseIterable, Identifiable {
     }
   }
 
-  /// Saving completes validation. Builtins skip the three build steps.
-  func progressLabel(code: Bool, detail: String? = nil) -> String {
-    let text = detail ?? (self == .prepare ? String(localized: "実行環境を準備中") : activeLabel)
-    let steps: [Stage] = code ? [.prepare, .evaluate, .build, .execute, .validate] : [.execute, .validate]
-    guard let index = steps.firstIndex(of: self == .save ? .validate : self) else { return text }
+  /// The ordinal follows the visible dots, even when a worker builds during execute.
+  func progressLabel(code: Bool, detail: String? = nil, shown: Stage? = nil) -> String {
+    let steps = Stage.applicable(code: code)
+    let current = shown ?? self
+    let text = detail ?? (self == .prepare ? String(localized: "実行環境を準備中") : current == .build && self == .execute ? current.activeLabel : activeLabel)
+    guard let index = steps.firstIndex(where: { $0.parts.contains(current) }) else { return text }
     return "\(index + 1)/\(steps.count) " + text
   }
 
@@ -230,6 +231,11 @@ struct StageProgress: Equatable {
     for i in next.items.indices where next.items[i].status.unreached { next.items[i].status = mark }
     return next
   }
+
+  /// Live preparation may precede publication of the first invocation.
+  static let preparing = StageProgress(items: Stage.applicable(code: true).map {
+    Item(stage: $0, status: $0 == .build ? .running : .pending)
+  })
 
   /// A Card's stages before it ran in this run: all of them still to come.
   static func notRun(code: Bool) -> StageProgress {

@@ -766,8 +766,10 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
 }
 
 @Test func stageNumbersDescribeTheCardAndGroupSavingWithValidation() {
-  for (i, stage) in [Stage.prepare, .evaluate, .build, .execute, .validate, .save].enumerated() {
-    #expect(stage.progressLabel(code: true).hasPrefix("\(min(5, i + 1))/5 "))
+  #expect(StageProgress.preparing.items.map(\.status) == [.running, .pending, .pending])
+  #expect(Stage.execute.progressLabel(code: true, detail: "worker", shown: .build) == "1/3 worker")
+  for (stage, number) in zip([Stage.prepare, .evaluate, .build, .execute, .validate, .save], [1, 1, 1, 2, 3, 3]) {
+    #expect(stage.progressLabel(code: true).hasPrefix("\(number)/3 "))
   }
   #expect(Stage.execute.progressLabel(code: false, detail: "worker") == "1/2 worker")
   #expect(Stage.save.progressLabel(code: false).hasPrefix("2/2 "))

@@ -399,7 +399,7 @@ struct CanvasRunControl: View {
     }
     let running = session.cardStates.filter { [.running, .preparing].contains($0.value.state) }
     if running.count == 1, let (k, s) = running.first {
-      return session.displayName(k) + " " + (s.stage?.progressLabel(code: session.kind(k) == .code) ?? s.state.label)
+      return session.displayName(k) + " " + (s.stage?.progressLabel(code: session.kind(k) == .code, shown: session.stageProgress(k)?.current?.stage) ?? s.state.label)
     }
     if running.count > 1 { return String(localized: "\(running.count) 枚が実行中") }
     if session.runStatus?.state == .preparing { return String(localized: "実行環境を準備中") }
