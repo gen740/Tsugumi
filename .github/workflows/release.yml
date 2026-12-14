@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to release (major.minor.patch); VERSION on main is set to it
+        description: Stable version to tag, or an existing unpublished candidate to retry (e.g. 0.10.18-rc.1)
         required: true
 permissions:
   contents: write
@@ -37,13 +37,26 @@ jobs:
           # the build number is the number of commits
           fetch-depth: 0
           ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
-      - name: Tag the version (run by hand)
+      - name: Tag a stable version or retry an existing candidate
         if: github.event_name == 'workflow_dispatch'
         env:
           VERSION_INPUT: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           v="$VERSION_INPUT"
+          if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]]; then
+            # Retry the original revision with the current workflow. Never
+            # move a tag or overwrite an existing release.
+            test "$(cat VERSION)" = "${v%-rc.*}"
+            if gh release view "v$v" >/dev/null 2>&1; then
+              echo "v$v has already been published" >&2
+              exit 1
+            fi
+            git checkout --detach "refs/tags/v$v"
+            echo "TAG=v$v" >> "$GITHUB_ENV"
+            exit 0
+          fi
           [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a version: $v" >&2; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -105,6 +118,25 @@ jobs:
           export TSUGUMI_RELEASE_KEYCHAIN="$RUNNER_TEMP/tsugumi-release.keychain-db"
           echo "TSUGUMI_RELEASE_KEYCHAIN=$TSUGUMI_RELEASE_KEYCHAIN" >> "$GITHUB_ENV"
           bash ui/macos/tools/release-keychain.sh
+      - name: Verify Developer ID signing before the build
+        run: |
+          set -euo pipefail
+          # codesign also consults the user search list during identity lookup.
+          # Keep the runner's existing keychains available for chain building.
+          keychains=("$TSUGUMI_RELEASE_KEYCHAIN")
+          while IFS= read -r path; do
+            if [[ -n "$path" && "$path" != "$TSUGUMI_RELEASE_KEYCHAIN" ]]; then keychains+=("$path"); fi
+          done < <(
+            security list-keychains -d user | sed -E 's/^[[:space:]]*"//;s/"[[:space:]]*$//'
+          )
+          security list-keychains -d user -s "${keychains[@]}"
+          source ui/macos/tools/signing.sh
+          configure_signing release
+          probe="$RUNNER_TEMP/signing-probe"
+          echo 'int main(void) { return 0; }' | clang -x c - -o "$probe"
+          sign_code "$probe"
+          codesign --verify --strict "$probe"
+          codesign -dvv "$probe" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
       - name: Build the app
         run: ui/macos/build-app.sh --release
       - name: Check the signed app
