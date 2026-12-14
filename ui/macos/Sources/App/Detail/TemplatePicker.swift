@@ -8,7 +8,7 @@ struct NewCardItems: View {
 
   var body: some View {
     ForEach(DefinitionTemplate.allCases) { kind in
-      Button { add(kind) } label: { Label(kind.label, systemImage: kind.symbol) }
+      Button { add(kind) } label: { Label { Text(kind.label) } icon: { cardSymbolImage(kind.symbol) } }
     }
     Divider()
     Button("テンプレートから…", action: pickTemplate)

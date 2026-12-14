@@ -69,7 +69,7 @@ extension ProjectSession {
       // Unnamed visual anchors locate Draft wires without declaring Card ports.
       c.inputs = ports(kind(k) == .draft ? [""] : g.inputs, output: false)
       c.outputs = ports(kind(k) == .draft ? [""] : g.outputs, output: true)
-      c.reorderable = [.code, .subgraph].contains(kind(k))
+      c.reorderable = [.code, .subgraph, .merge].contains(kind(k))
       return c
     }
     scene.wires = connections(in: scope).compactMap { c in

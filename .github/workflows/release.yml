@@ -97,6 +97,7 @@ jobs:
     env:
       APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
       PACKAGE_VERSION: ${{ needs.resolve.outputs.version }}
+      TSUGUMI_RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -146,6 +147,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :TsugumiChannel' "$app/Contents/Info.plist")" = release
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$PACKAGE_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :TsugumiReleaseVersion' "$app/Contents/Info.plist")" = "${TSUGUMI_RELEASE_TAG#v}"
           codesign -d --entitlements - "$app" 2>/dev/null | grep -q com.apple.security.virtualization
           codesign -dvv "$app" 2>&1 | grep -Fx "TeamIdentifier=$APPLE_TEAM_ID"
       - name: Package the tsugumi command
@@ -210,7 +212,7 @@ jobs:
           if [[ "$TAG" == *-rc.* ]]; then
             release_flags=(--prerelease --latest=false)
             cat > notes.md <<'NOTES'
-          This is a pre-release for testing. Download the assets from this release to install it manually. The app requires Apple silicon and macOS 26 or later.
+          This is a pre-release for testing. Choose **Settings → General → Download Latest RC** in supported releases or download the disk image below. The app requires Apple silicon and macOS 26 or later.
 
           For the command-line installer, set `TSUGUMI_VERSION` to the tag without its initial `v`. The default installer selects the latest stable release.
           NOTES

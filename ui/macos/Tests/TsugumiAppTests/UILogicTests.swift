@@ -1370,6 +1370,19 @@ private final class CountingRuler: LineNumberRuler {
   #expect(ChatSplit.chatWidth(wanted, in: room) == 0)
 }
 
+@MainActor @Test func mergePortOrderOnlyChangesTheCanvas() throws {
+  let dir = try SyncTests.project()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let inputs = ["init", "half", "triple"].map { JSONValue.object([("name", .string($0))]) }
+  let card = fixtureCardJSON(.merge, [("inputs", .array(inputs))])
+  let session = try offlineSession(dir, cards: [("loop", card)],
+    layout: #"{"cards":{"loop":{"x":0,"y":0,"inputOrder":["half","init","triple"]}}}"#)
+  let loop = try #require(session.layoutScene([]).cards.compactMap { $0 }.first)
+  #expect(loop.reorderable)
+  #expect(loop.inputs.compactMap { $0?.name } == ["half", "init", "triple"])
+  #expect(session.ports("loop").inputs == ["init", "half", "triple"])
+}
+
 @MainActor @Test func draftImplementationListsWiresWithoutInventingPorts() throws {
   let dir = try SyncTests.project()
   defer { try? FileManager.default.removeItem(at: dir) }

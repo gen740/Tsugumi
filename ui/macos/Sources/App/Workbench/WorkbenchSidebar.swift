@@ -137,7 +137,7 @@ struct WorkbenchSidebar: View {
 
   private func row(symbol: String, title: String, drag: String, help: String, add: @escaping () -> Void) -> some View {
     HStack(spacing: 6) {
-      Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 16)
+      cardSymbolImage(symbol).foregroundStyle(.secondary).frame(width: 16)
       Text(title).lineLimit(1)
       Spacer()
     }
@@ -347,7 +347,7 @@ struct VisibleCardRow: View {
     let errors = session.resolution[cardKey]?.diagnostics.filter(\.error).count ?? 0
     let kind = session.kind(cardKey)
     HStack(spacing: 6) {
-      Image(systemName: definitionIcon(session.cardDefinition(cardKey)))
+      cardSymbolImage(definitionIcon(session.cardDefinition(cardKey)))
         .foregroundStyle(.secondary).frame(width: 14)
       Text(session.displayName(cardKey)).lineLimit(1)
       Spacer()

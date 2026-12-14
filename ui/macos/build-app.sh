@@ -37,6 +37,14 @@ fi
 dist="$repo/dist"
 # The version (VERSION, see RELEASING.md) and a build number that only grows.
 version="$(cat "$repo/VERSION")"
+release_version="$version"
+if [[ "$channel" = release && -n "${TSUGUMI_RELEASE_TAG:-}" ]]; then
+  release_version="${TSUGUMI_RELEASE_TAG#v}"
+  if [[ ! "$release_version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[1-9][0-9]*)?$ || "${BASH_REMATCH[1]}" != "$version" ]]; then
+    echo "Release tag does not match VERSION: $TSUGUMI_RELEASE_TAG" >&2
+    exit 1
+  fi
+fi
 build="$(git -C "$repo" rev-list --count HEAD 2>/dev/null || echo 1)"
 app="$dist/Tsugumi.app"
 vm="$dist/tsugumi-vm"
@@ -187,6 +195,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>TsugumiReleaseVersion</key><string>$release_version</string>
   <key>CFBundleVersion</key><string>$build</string>
   <key>CFBundleDevelopmentRegion</key><string>ja</string>
   <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
