@@ -415,6 +415,22 @@ def test_catalog_finishes_after_stdin_closes(plugin):
     assert mcp.p.wait(timeout=10) == 0
 
 
+def test_mcp_tool_annotations(plugin):
+    mcp, _ = plugin
+    tools = mcp.request("tools/list")["result"]["tools"]
+    hints = {t["name"]: t["annotations"] for t in tools}
+    read = dict(readOnlyHint=True, openWorldHint=False)
+    write = dict(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
+    assert hints == {
+        **dict.fromkeys(("read", "project_inspect", "run_status", "tsugumi_projects", "tsugumi_workers",
+                         "agent_conversation_list", "agent_conversation_get", "agent_decision_list"), read),
+        **dict.fromkeys(("run", "project_shell", "tools", "tsugumi_worker_put"), write),
+        "edit": write | dict(openWorldHint=False),
+        "tsugumi_open": write | dict(destructiveHint=False),
+        "tsugumi_close": write | dict(openWorldHint=False, idempotentHint=True),
+    }
+
+
 def test_local_worker_management(plugin):
     from harness import peer_tls
 

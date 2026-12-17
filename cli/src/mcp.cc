@@ -26,9 +26,30 @@ namespace C = tsugumi::client;
 
 constexpr const char* kVersions[] = {"2025-06-18", "2025-11-25", "2025-03-26", "2024-11-05"};
 
+// Only listed operations carry MCP hints. The two write-specific hints
+// have no meaning for a read-only tool.
+constexpr auto kReadOnly = R"({"readOnlyHint":true,"openWorldHint":false})";
+constexpr auto kExternalWrite =
+    R"({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true})";
+constexpr std::string_view kAgentReads[] = {
+    "agent_decision_list", "agent_conversation_list", "agent_conversation_get"};
+
+auto CatalogAnnotations(std::string_view name) -> const char* {
+  if (name == "read" || name == "project_inspect" || name == "run_status" ||
+      std::ranges::contains(kAgentReads, name))
+    return kReadOnly;
+  if (name == "edit")
+    return R"({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false})";
+  // Runs can have side effects and project_shell can delete files. The
+  // combined tools entry includes checkout, history deletion and Nix updates.
+  // Treat new operations conservatively until classified.
+  return kExternalWrite;
+}
+
 auto OpenTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_open")},
+      {"annotations", R"({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true})"},
       {"description",
        json::Quote("Open a Tsugumi project folder (starts host if needed). First call returns working rules.")},
       {"inputSchema",
@@ -52,6 +73,7 @@ auto OpenTool() -> std::string {
 auto CloseTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_close")},
+      {"annotations", R"({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false})"},
       {"description",
        json::Quote("Close the active Tsugumi project.")},
       {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
@@ -60,6 +82,7 @@ auto CloseTool() -> std::string {
 auto ProjectsTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_projects")},
+      {"annotations", kReadOnly},
       {"description",
        json::Quote("List open and recent Tsugumi projects.")},
       {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
@@ -243,19 +266,17 @@ class Server final : public McpSession {
     // A client resends this list every turn. Omit delegate (outside agents have
     // their own subagents) and list only the Agent operations that read the
     // person's side (decisions and conversations); the others stay callable.
-    constexpr std::string_view kListed[] = {"agent_decision_list", "agent_conversation_list",
-                                            "agent_conversation_get"};
     std::vector<std::string> tools = {OpenTool(), CloseTool(), ProjectsTool()};
     if (worker_host_) {
       tools.push_back(json::Encode(json::Members{
           {"name", json::Quote("tsugumi_workers")},
-          {"annotations", R"({"readOnlyHint":true,"openWorldHint":false})"},
+          {"annotations", kReadOnly},
           {"description", json::Quote("List host-wide remote registrations and the host public key for "
                                       "worker authorized_keys. Cached status, no live probe.")},
           {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}}));
       tools.push_back(json::Encode(json::Members{
           {"name", json::Quote("tsugumi_worker_put")},
-          {"annotations", R"({"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true})"},
+          {"annotations", kExternalWrite},
           {"description", json::Quote("Verify then add or replace a remote worker by ID for all projects. "
                                       "Confirm the endpoint and public key with the user first. Saves even if outdated.")},
           {"inputSchema", R"({"type":"object","properties":{)"
@@ -268,8 +289,9 @@ class Server final : public McpSession {
     for (const auto& tool : tools_.Catalog())
       if (tool.name != "delegate" &&
           (!tool.name.starts_with("agent_") ||
-           std::ranges::contains(kListed, tool.name)))
+           std::ranges::contains(kAgentReads, tool.name)))
         tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
+                                                 {"annotations", CatalogAnnotations(tool.name)},
                                                  {"description", json::Quote(tool.description)},
                                                  {"inputSchema", tool.input_schema}}));
     return json::Encode(tools);

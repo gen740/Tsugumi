@@ -25,6 +25,12 @@ Codex asks before each call of an MCP tool unless you allow the server's tools. 
 default_tools_approval_mode = "approve"
 ```
 
+## Reviewing MCP writes
+
+To review writes while allowing reads, set `default_tools_approval_mode = "writes"` in the server section above. Tsugumi marks `read`, `project_inspect`, `run_status`, project and worker listings, and the listed conversation and decision queries as read-only. Opening a project can create it, and closing one can stop its environment. Both count as writes.
+
+MCP annotations apply to the whole tool. The `tools` entry can delete history, so even a history lookup through it can prompt. Runs and shell commands can change files or interact with external services. Annotations inform the client's approval policy. Tsugumi still checks Card permissions.
+
 ## Registering a remote worker
 
 Local `tsugumi mcp` exposes two tools without opening a project. **Worker settings affect all projects on this host.** The MCP client controls approval. With the automatic approval setting above, a call can replace an existing worker without another prompt. Keep approval enabled for `tsugumi_worker_put` if you want to review each change.
