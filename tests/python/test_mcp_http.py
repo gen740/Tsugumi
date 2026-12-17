@@ -150,6 +150,11 @@ def test_remote_authorization_and_dispatch(edge):
     catalog = rpc("tools/list", {}, session)[1]["result"]["tools"]
     assert {"tsugumi_open","tsugumi_close","project_inspect","agent_decision_list"} <= {t["name"] for t in catalog}
     assert "agent_decision_resolve" not in {t["name"] for t in catalog}
+    hints = {t["name"]: t["annotations"] for t in catalog}
+    assert hints["read"]["readOnlyHint"] and hints["run"]["destructiveHint"]
+    for name in ("tsugumi_workers", "tsugumi_worker_put"):
+        assert name not in {t["name"] for t in catalog}
+        assert rpc("tools/call", {"name":name,"arguments":{}}, session)[1]["result"]["isError"]
     assert rpc("tools/call", {"name":"tsugumi_close","arguments":{}}, session)[1]["result"]["content"]
     denied = rpc("tools/call", {"name":"agent_decision_resolve","arguments":{"request_id":"any","allow":True}}, session)
     assert denied[1]["result"]["isError"]

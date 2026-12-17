@@ -394,6 +394,19 @@ auto EnsureHost(const Launch& launch) -> Ready {
   return ready;
 }
 
+auto ConnectUserHost(const Ready& ready) -> std::unique_ptr<client::Connection> {
+  client::Options options;
+  options.protocol = client::Protocol::Host;
+  options.endpoint = "unix:" + ready.host_socket;
+  auto connection = std::make_unique<client::Connection>(options);
+  if (auto error = connection->Start().get())
+    throw std::runtime_error(error.message);
+  Tsugumi::Service::HelloRequestT hello;
+  hello.token = ready.user_token;
+  HostCall<Tsugumi::Service::HelloResult>(*connection, std::move(hello));
+  return connection;
+}
+
 auto ConnectAgent(const Ready& ready, bool user) -> std::unique_ptr<client::Connection> {
   client::Options options;
   options.protocol = client::Protocol::Agent;
