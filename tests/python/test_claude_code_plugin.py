@@ -415,6 +415,42 @@ def test_catalog_finishes_after_stdin_closes(plugin):
     assert mcp.p.wait(timeout=10) == 0
 
 
+def test_local_worker_management(plugin):
+    from harness import peer_tls
+
+    mcp, root = plugin
+    names = {t["name"] for t in mcp.request("tools/list")["result"]["tools"]}
+    assert {"tsugumi_workers", "tsugumi_worker_put"} <= names
+
+    def workers():
+        text, error = mcp.call("tsugumi_workers", {})
+        assert not error, text
+        return json.loads(text)
+
+    initial = workers()
+    assert initial["host_public_key"].startswith("ed25519:")
+    assert initial["workers"] == []
+    peer = peer_tls.OldWorker(root / "peer")
+    try:
+        args = dict(id="compute", name="Compute", endpoint=f"tls://127.0.0.1:{peer.port}",
+                    worker_public_key=peer.public_key)
+        for invalid in (dict(id="local"), dict(endpoint="unix:/tmp/test"), dict(verify=False)):
+            assert mcp.call("tsugumi_worker_put", args | invalid)[1]
+        assert workers() == initial
+        text, error = mcp.call("tsugumi_worker_put", args)
+        assert not error, text
+        saved, = json.loads(text)["workers"]
+        assert args.items() <= saved.items()
+        assert saved["outdated"] and saved["server_id"] == "f" * 64
+        assert mcp.call("tsugumi_worker_put", args | dict(name="Renamed"))[1] is False
+        updated = workers()
+        assert updated["workers"] == [saved | dict(name="Renamed")]
+        assert mcp.call("tsugumi_worker_put", args | dict(worker_public_key=initial["host_public_key"]))[1]
+        assert workers() == updated
+    finally:
+        peer.close()
+
+
 def test_tools_instructions_and_demo_catalog(plugin):
     mcp, root = plugin
     init = mcp.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})["result"]

@@ -107,22 +107,14 @@ auto AgentTools::Show(const std::string& path, bool create, bool browser) -> Sho
 
 auto AgentTools::Projects() -> std::vector<Project> {
   namespace H = Tsugumi::Host;
-  const auto ready = EnsureHost(launch_);
-  C::Options options;
-  options.protocol = C::Protocol::Host;
-  options.endpoint = "unix:" + ready.host_socket;
-  C::Connection host(options);
-  if (auto error = host.Start().get()) throw std::runtime_error(error.message);
-  Tsugumi::Service::HelloRequestT hello;
-  hello.token = ready.user_token;
-  HostCall<Tsugumi::Service::HelloResult>(host, std::move(hello));
+  auto host = ConnectUserHost(EnsureHost(launch_));
   std::vector<Project> projects;
-  const auto environments = HostCall<H::EnvironmentList>(host, H::EnvironmentListRequestT{});
+  const auto environments = HostCall<H::EnvironmentList>(*host, H::EnvironmentListRequestT{});
   if (const auto* list = environments.view->environments())
     for (const auto* entry : *list)
       if (entry->state()->phase() != H::EnvironmentPhase::Stopped)
         projects.push_back({entry->name()->str(), entry->state()->project()->str(), true});
-  const auto recent = HostCall<H::RecentList>(host, H::HostRecentListRequestT{});
+  const auto recent = HostCall<H::RecentList>(*host, H::HostRecentListRequestT{});
   if (const auto* list = recent.view->projects())
     for (const auto* entry : *list)
       if (std::ranges::none_of(projects, [&](const auto& p) { return p.path == entry->path()->str(); }))

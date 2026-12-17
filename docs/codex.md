@@ -25,6 +25,16 @@ Codex asks before each call of an MCP tool unless you allow the server's tools. 
 default_tools_approval_mode = "approve"
 ```
 
+## Registering a remote worker
+
+Local `tsugumi mcp` exposes two tools without opening a project. **Worker settings affect all projects on this host.** The MCP client controls approval. With the automatic approval setting above, a call can replace an existing worker without another prompt. Keep approval enabled for `tsugumi_worker_put` if you want to review each change.
+
+1. Ask Codex to call `tsugumi_workers`. It returns the host public key and cached remote registrations. This does not check connectivity.
+2. Authorize that host public key on the worker. Obtain the worker's `ed25519:` SPKI public key through a trusted channel.
+3. Ask Codex to call `tsugumi_worker_put` with the service `id`, display `name`, `endpoint` (such as `tls://compute.example:8765`) and `worker_public_key`. Reuse the existing ID to update its address. The host verifies the pinned TLS connection and probes the worker before saving. A failed probe leaves the previous registration intact. A worker marked `outdated` needs a compatible build and another verification before it can run jobs.
+
+These tools do not start remote daemons, modify the worker's authorized keys or change a project's execution selection. They are unavailable over MCP HTTP.
+
 ## Opening a project
 
 Ask Codex to work on a Tsugumi project folder (a folder with `tsugumi.json`). It calls the `tsugumi_open` tool with the folder before working; `create: true` makes a new project in a folder that does not exist yet. The first `tsugumi_open` returns the rules for the other tools.

@@ -40,6 +40,8 @@ auto LaunchFromEnvironment(const std::filesystem::path& executable,
  *  the running one. */
 auto EnsureHost(const Launch& launch) -> Ready;
 
+auto ConnectUserHost(const Ready& ready) -> std::unique_ptr<client::Connection>;
+
 /** The Agent socket after a successful Hello: as the user (the command's own
  *  requests) or as the external principal (the Claude Code plugin). */
 auto ConnectAgent(const Ready& ready, bool user) -> std::unique_ptr<client::Connection>;

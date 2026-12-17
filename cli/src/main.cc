@@ -68,17 +68,7 @@ auto Usage() -> void {
 
 auto UserHost(const f::path& executable, const char* command)
     -> std::unique_ptr<tsugumi::client::Connection> {
-  const auto ready = EnsureHost(LaunchFromEnvironment(executable, command));
-  tsugumi::client::Options options;
-  options.protocol = tsugumi::client::Protocol::Host;
-  options.endpoint = "unix:" + ready.host_socket;
-  auto connection = std::make_unique<tsugumi::client::Connection>(options);
-  if (auto error = connection->Start().get())
-    throw std::runtime_error(error.message);
-  Tsugumi::Service::HelloRequestT hello;
-  hello.token = ready.user_token;
-  HostCall<Tsugumi::Service::HelloResult>(*connection, std::move(hello));
-  return connection;
+  return ConnectUserHost(EnsureHost(LaunchFromEnvironment(executable, command)));
 }
 
 auto SavedState(const f::path& executable, const std::vector<std::string>& args)

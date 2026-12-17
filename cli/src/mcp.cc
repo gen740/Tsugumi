@@ -1,6 +1,7 @@
 // The Claude Code plugin's MCP server: newline-delimited JSON-RPC on stdio.
 // It forwards calls to hostd's Agent socket as the external principal. The
 // tool catalog, execution, conversations and the person's decisions are hostd's.
+// Project listing and local stdio worker management use fixed Host requests.
 #include "mcp.hh"
 
 #include <algorithm>
@@ -64,6 +65,46 @@ auto ProjectsTool() -> std::string {
       {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}});
 }
 
+auto Workers(const Launch& launch, bool put, const json::Members& args) -> Content {
+  namespace H = Tsugumi::Host;
+  H::ExecutionServicePutRequestT request;
+  if (put) {
+    request.id = json::Text(args, "id");
+    request.name = json::Text(args, "name");
+    request.endpoint = json::Text(args, "endpoint");
+    request.worker_public_key = json::Text(args, "worker_public_key");
+    request.verify = true;
+    if (args.size() != 4 || request.id.empty() || request.id == "local" || request.name.empty() ||
+        !request.endpoint.starts_with("tls://") || !request.worker_public_key.starts_with("ed25519:"))
+      return {"Expected remote id, name, tls:// endpoint and ed25519: worker_public_key only", true, {}};
+  } else if (!args.empty()) {
+    return {"tsugumi_workers takes no arguments", true, {}};
+  }
+  auto host = ConnectUserHost(EnsureHost(launch));
+  const auto reply = put ? HostCall<H::ExecutionServices>(*host, std::move(request))
+                         : HostCall<H::ExecutionServices>(*host, H::ExecutionServicesRequestT{});
+  std::vector<std::string> workers;
+  if (const auto* services = reply.view->services()) {
+    for (const auto* service : *services) {
+      if (service->id()->str() == "local") continue;
+      const auto* caps = service->capabilities();
+      workers.push_back(json::Encode(json::Members{
+          {"id", json::Quote(service->id()->str())}, {"name", json::Quote(service->name()->str())},
+          {"endpoint", json::Quote(service->endpoint()->str())},
+          {"worker_public_key", json::Quote(service->worker_public_key()->str())},
+          {"server_id", json::Quote(caps->server_id()->str())},
+          {"native_system", json::Quote(caps->native_system()->str())},
+          {"worker_contract", std::to_string(caps->worker_contract())},
+          {"outdated", service->outdated() ? "true" : "false"},
+          {"record_error", json::Quote(flatbuffers::GetString(service->record_error()))}}));
+    }
+  }
+  return {json::Encode(json::Members{
+              {"host_public_key", json::Quote(reply.view->host_public_key()->str())},
+              {"worker_contract", std::to_string(reply.view->worker_contract())},
+              {"workers", json::Encode(workers)}}), false, {}};
+}
+
 auto ResultJson(const Content& c) -> std::string {
   std::vector<std::string> content = {
       json::Encode(json::Members{{"type", json::Quote("text")}, {"text", json::Quote(c.text)}})};
@@ -88,7 +129,9 @@ auto FailureContent(const std::string& kind, const std::string& diagnostic) -> C
 
 class Server final : public McpSession {
  public:
-  explicit Server(Launch launch) : tools_(std::move(launch)) {}
+  explicit Server(Launch launch, bool manage_workers = false)
+      : worker_host_(manage_workers ? std::optional(launch) : std::nullopt),
+        tools_(std::move(launch)) {}
 
   auto Submit(json::Members message, McpReply send) -> void override {
     std::lock_guard guard(submit_);
@@ -203,6 +246,25 @@ class Server final : public McpSession {
     constexpr std::string_view kListed[] = {"agent_decision_list", "agent_conversation_list",
                                             "agent_conversation_get"};
     std::vector<std::string> tools = {OpenTool(), CloseTool(), ProjectsTool()};
+    if (worker_host_) {
+      tools.push_back(json::Encode(json::Members{
+          {"name", json::Quote("tsugumi_workers")},
+          {"annotations", R"({"readOnlyHint":true,"openWorldHint":false})"},
+          {"description", json::Quote("List host-wide remote registrations and the host public key for "
+                                      "worker authorized_keys. Cached status, no live probe.")},
+          {"inputSchema", R"({"type":"object","properties":{},"additionalProperties":false})"}}));
+      tools.push_back(json::Encode(json::Members{
+          {"name", json::Quote("tsugumi_worker_put")},
+          {"annotations", R"({"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true})"},
+          {"description", json::Quote("Verify then add or replace a remote worker by ID for all projects. "
+                                      "Confirm the endpoint and public key with the user first. Saves even if outdated.")},
+          {"inputSchema", R"({"type":"object","properties":{)"
+                          R"("id":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,31}$"},)"
+                          R"("name":{"type":"string","minLength":1,"maxLength":80},)"
+                          R"("endpoint":{"type":"string","description":"tls://host:port"},)"
+                          R"("worker_public_key":{"type":"string","description":"Verified ed25519: SPKI public key"})"
+                          R"(},"required":["id","name","endpoint","worker_public_key"],"additionalProperties":false})"}}));
+    }
     for (const auto& tool : tools_.Catalog())
       if (tool.name != "delegate" &&
           (!tool.name.starts_with("agent_") ||
@@ -270,6 +332,10 @@ class Server final : public McpSession {
   }
 
   auto Call(std::stop_token stop, const std::string& name, const std::string& args) -> Content {
+    if (name == "tsugumi_workers" || name == "tsugumi_worker_put") {
+      if (!worker_host_) return {"Worker management requires local stdio MCP", true, {}};
+      return Workers(*worker_host_, name == "tsugumi_worker_put", json::Object(args));
+    }
     if (name == "tsugumi_open") return Open(args);
     if (name == "tsugumi_close") return Close();
     if (name == "tsugumi_projects") return Projects();
@@ -279,6 +345,7 @@ class Server final : public McpSession {
     });
   }
 
+  const std::optional<Launch> worker_host_;
   AgentTools tools_;
   std::mutex mutex_;
   std::mutex submit_;
@@ -299,7 +366,7 @@ auto RunMcp(const std::filesystem::path& executable) -> int {
     std::lock_guard guard(output);
     std::cout << bytes << '\n' << std::flush;
   };
-  auto server = NewMcpSession(LaunchFromEnvironment(executable, "tsugumi mcp"));
+  auto server = std::make_unique<Server>(LaunchFromEnvironment(executable, "tsugumi mcp"), true);
   std::string line;
   while (std::getline(std::cin, line)) {
     if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
