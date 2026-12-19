@@ -17,8 +17,15 @@ add_custom_command(OUTPUT "${layout}"
   COMMAND flatbuffers::flatc --cpp --no-warnings -o "${CMAKE_CURRENT_BINARY_DIR}" "${schema}"
   DEPENDS "${schema}" VERBATIM)
 
-add_library(desktop OBJECT requests.cc artifacts.cc art.cc library.cc session.cc session.hh workflow.cc workflow.hh "${layout}")
-target_include_directories(desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+set(wire_geometry "${CMAKE_CURRENT_SOURCE_DIR}/../../util/src/wire_geometry.cc")
+if(MSVC)
+  set_source_files_properties("${wire_geometry}" PROPERTIES COMPILE_OPTIONS "/fp:strict")
+else()
+  set_source_files_properties("${wire_geometry}" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
+add_library(desktop OBJECT "${wire_geometry}" requests.cc artifacts.cc art.cc library.cc session.cc session.hh workflow.cc workflow.hh "${layout}")
+target_include_directories(desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" ../../util/include)
 target_link_libraries(desktop PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Svg flatbuffers::flatbuffers LibArchive::LibArchive)
 qt_add_resources(desktop screens PREFIX "/" FILES Main.qml Home.qml Sidebar.qml Strip.qml Workflow.qml Chat.qml Panels.qml
     ProjectActions.qml CardNode.qml CanvasBar.qml Ports.qml ActionButton.qml KindIcon.qml AppMenu.qml ResizeHandles.qml Wiring.qml SettingsSheet.qml HostSettings.qml CardFiles.qml CardLog.qml Artifacts.qml grid.svg)

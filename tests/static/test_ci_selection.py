@@ -64,7 +64,10 @@ def test_changed_paths_produce_only_selected_matrix_entries():
     for path in ("ui/qt/Workflow.qml", "ui/qt/CMakeLists.txt"):
         assert selection.select([path])["qt"]
         assert checks([path]) == {"x86_64-linux": {"qt"}}
-    for path in ("docs/assets/tsugumi-icon.svg", "ui/shared/i18n/en.json", "protocol/layout_document.fbs"):
+    for path in (
+        "docs/assets/tsugumi-icon.svg", "ui/shared/i18n/en.json", "protocol/layout_document.fbs",
+        "util/src/wire_geometry.cc", "util/include/tsugumi/util/wire_geometry.hh",
+    ):
         assert "qt" in checks([path])["x86_64-linux"]
 
     boundary = selection.select(["ui/web/scripts/check-boundaries.mjs"])

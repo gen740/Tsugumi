@@ -142,6 +142,11 @@ Dialog {
         else lines.push(row)
         notes.text = "---\n" + lines.join("\n") + "\n---\n" + text.slice(parts?.[0].length ?? 0)
     }
+    function setNotice(field,value) {
+        const notice = Object.assign({title:"", body:"", sound:"dekita"},sheet.value("notification"))
+        notice[field] = value
+        update("notification",notice)
+    }
     function setLimit(key,value) {
         const sandbox = Object.assign({},sheet.value("sandbox"))
         const limits = Object.assign({cpu:0,memoryMiB:0},sandbox.limits)
@@ -270,20 +275,39 @@ Dialog {
         radius: 6; color: sheet.host.panel
         RowLayout {
             id: line; anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 10
+            readonly property string settingName: row.label
             Label { text: row.label; Layout.fillWidth: true; elide: Text.ElideRight; textFormat: Text.PlainText }
+        }
+    }
+    component Toggle: Switch {
+        id: toggle
+        Accessible.name: parent.settingName
+        implicitWidth: 40; implicitHeight: 29; padding: 0
+        opacity: enabled ? 1 : .5
+        indicator: Rectangle {
+            width: 36; height: 18; radius: 9
+            anchors.centerIn: parent
+            color: toggle.checked ? sheet.host.accent : sheet.host.dark ? "#58585a" : "#b5b5ba"
+            border.color: toggle.visualFocus ? sheet.host.accent : "transparent"
+            Rectangle {
+                x: 2 + toggle.visualPosition*18; y: 2; width: 14; height: 14; radius: 7
+                color: toggle.down ? "#ededed" : "#ffffff"
+            }
         }
     }
     component Numeric: Setting {
         id: n
         required property string field
         property real min: 0
+        property real max: Number.MAX_SAFE_INTEGER
         Field {
             objectName: "field:" + n.field
             Layout.preferredWidth: 150; horizontalAlignment: Text.AlignRight
             text: String(sheet.values[n.field] ?? 0)
             validator: RegularExpressionValidator { regularExpression: /[0-9]{1,16}/ }
-            color: acceptableInput && Number(text) >= n.min ? sheet.host.ink : "#d4684f"
-            onTextEdited: sheet.update(n.field, acceptableInput && Number.isSafeInteger(Number(text)) && Number(text) >= n.min ? Number(text) : NaN)
+            readonly property bool valid: acceptableInput && Number.isSafeInteger(Number(text)) && Number(text) >= n.min && Number(text) <= n.max
+            color: valid ? sheet.host.ink : "#d4684f"
+            onTextEdited: sheet.update(n.field,valid ? Number(text) : NaN)
         }
     }
     component RecordChoice: Setting {
@@ -296,10 +320,26 @@ Dialog {
             currentIndex: Math.max(0,codes.indexOf(sheet.value(rec.field)))
             onActivated: sheet.update(rec.field,codes[currentIndex])
         }
-        Switch {
+        Toggle {
+            objectName: "record:" + rec.field
             visible: !sheet.card
-            checked: sheet.value(rec.field) ?? false
+            checked: sheet.value(rec.field) ?? (rec.field === "recordViews" || rec.field === "pushOutputs")
             onToggled: sheet.update(rec.field,checked)
+        }
+    }
+    component Paths: Setting {
+        id: pathsRow
+        required property string field
+        ScrollView {
+            Layout.preferredWidth: scroll.width*.55; Layout.preferredHeight: 82
+            TextArea {
+                objectName: "paths:" + pathsRow.field
+                font.family: sheet.session.fixedFont; font.pixelSize: sheet.host.editorSize
+                textFormat: TextEdit.PlainText; selectByMouse: true; color: sheet.host.ink
+                text: Array.isArray(sheet.values[pathsRow.field]) ? sheet.values[pathsRow.field].join("\n") : ""
+                onTextChanged: if (activeFocus) sheet.update(pathsRow.field,text.split(/\r?\n/).filter(p => p.length))
+                background: Rectangle { color: sheet.host.field; radius: 6; border.color: sheet.host.stroke }
+            }
         }
     }
     component Editor: ScrollView {
@@ -411,11 +451,11 @@ Dialog {
                         }
                         Setting {
                             label: sheet.l("サイドバーを表示")
-                            Switch { checked: sheet.host.showSidebar; onToggled: sheet.host.showSidebar = checked }
+                            Toggle { checked: sheet.host.showSidebar; onToggled: sheet.host.showSidebar = checked }
                         }
                         Setting {
                             label: sheet.l("チャットを開く")
-                            Switch { checked: sheet.host.showChat; onToggled: sheet.host.showChat = checked }
+                            Toggle { checked: sheet.host.showChat; onToggled: sheet.host.showChat = checked }
                         }
                     }
                     Group {
@@ -431,7 +471,7 @@ Dialog {
                         }
                         Setting {
                             label: sheet.l("グリッド")
-                            Switch { objectName: "gridSetting"; checked: sheet.prefs.grid ?? true; onToggled: sheet.session.prefer("grid",checked) }
+                            Toggle { objectName: "gridSetting"; checked: sheet.prefs.grid ?? true; onToggled: sheet.session.prefer("grid",checked) }
                         }
                         Setting {
                             label: sheet.l("グリッド間隔")
@@ -444,7 +484,7 @@ Dialog {
                             label: sheet.l("文字の大きさ")
                             SpinBox { from: 10; to: 28; value: sheet.host.editorSize; onValueModified: sheet.session.prefer("editorSize",value) }
                         }
-                        Setting { label: sheet.l("行を折り返す"); Switch { checked: sheet.prefs.wrap ?? false; onToggled: sheet.session.prefer("wrap",checked) } }
+                        Setting { label: sheet.l("行を折り返す"); Toggle { checked: sheet.prefs.wrap ?? false; onToggled: sheet.session.prefer("wrap",checked) } }
                         Caption { Layout.margins: 12; text: "table Outputs { value:int; }"; font.family: sheet.session.fixedFont; font.pixelSize: sheet.host.editorSize }
                     }
                     Group {
@@ -485,13 +525,16 @@ Dialog {
                     Group {
                         visible: sheet.section === "project"; enabled: sheet.writable
                         Setting {
-                            label: sheet.l("名前")
+                            label: sheet.l("プロジェクト名")
                             Field { objectName: "projectName"; Layout.preferredWidth: scroll.width*.58; text: sheet.values.name ?? ""; onTextEdited: sheet.update("name",text) }
                         }
-                        Numeric { field: "maxConcurrency"; label: sheet.l("最大同時ジョブ数") }
+                        Paths { field: "trackedPaths"; label: sheet.l("Tsugumi の版に含める追加パス") }
+                        Paths { field: "agentExclude"; label: sheet.l("Agent から除外するパス") }
+                        Numeric { field: "maxConcurrency"; label: sheet.l("並列実行数"); min: 1; max: 64 }
                         Numeric { field: "runWorkerLimit"; label: sheet.l("実行ごとのワーカー呼び出し上限") }
-                        Numeric { field: "nixJobs"; label: "Nix · max-jobs" }
-                        Numeric { field: "nixCores"; label: "Nix · cores" }
+                        Numeric { field: "nixJobs"; label: sheet.l("Nix のジョブ数") }
+                        Numeric { field: "nixCores"; label: sheet.l("Nix のコア数") }
+                        RecordChoice { field: "pushOutputs"; label: sheet.l("ビルド出力をキャッシュに送信") }
                         Caption { Layout.margins: 8; text: sheet.session.directory }
                         ActionButton { text: sheet.l("フォルダを開く"); onClicked: sheet.session.openFolder(sheet.session.directory) }
                     }
@@ -513,6 +556,39 @@ Dialog {
                         Group {
                             enabled: sheet.writable
                             Numeric { field: "maxRuns"; visible: ["merge","collect","checkpoint","code"].includes(sheet.card?.kind); min: 1; label: sheet.l("最大発火回数") }
+                            Label { visible: sheet.card?.kind === "checkpoint"; text: sheet.l("通知"); font.bold: true; Layout.margins: 9 }
+                            Setting {
+                                visible: sheet.card?.kind === "checkpoint"; label: sheet.l("タイトル")
+                                Field {
+                                    objectName: "checkpointTitle"; Layout.preferredWidth: scroll.width*.67
+                                    text: sheet.values.notification?.title ?? ""; placeholderText: sheet.card?.title ?? ""
+                                    onTextEdited: sheet.setNotice("title", text)
+                                }
+                            }
+                            Setting {
+                                visible: sheet.card?.kind === "checkpoint"; label: sheet.l("本文")
+                                ScrollView {
+                                    Layout.preferredWidth: scroll.width*.67; Layout.preferredHeight: 64
+                                    TextArea {
+                                        objectName: "checkpointBody"; font.family: sheet.session.fixedFont
+                                        text: sheet.values.notification?.body ?? ""; placeholderText: sheet.l("例: loss ${input.loss}")
+                                        wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; selectByMouse: true
+                                        onTextChanged: if (activeFocus) sheet.setNotice("body", text)
+                                        background: Rectangle { color: sheet.host.field; radius: 6; border.color: sheet.host.stroke }
+                                    }
+                                }
+                            }
+                            Setting {
+                                visible: sheet.card?.kind === "checkpoint"; label: sheet.l("音")
+                                ComboBox {
+                                    objectName: "checkpointSound"; Layout.preferredWidth: scroll.width*.5
+                                    readonly property var codes: ["","dekita","kirari","pokon","fuwari","tonton"]
+                                    readonly property string sound: sheet.value("notification")?.sound ?? "dekita"
+                                    model: [sheet.l("なし"),sheet.l("できた"),sheet.l("きらり"),sheet.l("ぽこん"),sheet.l("ふわり"),sheet.l("とんとん")]
+                                    currentIndex: codes.indexOf(sound); displayText: currentIndex < 0 ? sound : currentText
+                                    onActivated: sheet.setNotice("sound",codes[currentIndex])
+                                }
+                            }
                             Numeric { field: "timeoutSeconds"; visible: sheet.code; label: sheet.l("実行の期限（秒）") }
                             Numeric { field: "buildTimeoutSeconds"; visible: sheet.code; label: sheet.l("ビルドの期限（秒）") }
                             Setting {
@@ -533,7 +609,7 @@ Dialog {
                             }
                             Setting {
                                 visible: sheet.code; label: sheet.l("worker の状態を残す")
-                                Switch { objectName: "reuseWorker"; checked: sheet.value("reuseWorker") ?? false; onToggled: sheet.update("reuseWorker",checked) }
+                                Toggle { objectName: "reuseWorker"; checked: sheet.value("reuseWorker") ?? false; onToggled: sheet.update("reuseWorker",checked) }
                             }
                         }
                         ActionButton { text: "README.md"; onClicked: sheet.select("notes") }
@@ -544,7 +620,8 @@ Dialog {
                             enabled: sheet.writable
                             RecordChoice { field: "recordLogs"; label: sheet.l("標準出力と標準エラーを記録"); visible: !sheet.card || sheet.code }
                             RecordChoice { field: "recordIO"; label: sheet.l("入出力の値を記録"); visible: !sheet.card || ["merge","collect","code","checkpoint"].includes(sheet.card.kind) }
-                            Numeric { field: "logLimitBytes"; visible: !sheet.card; label: sheet.l("呼び出しごとのログ上限（バイト）") }
+                            RecordChoice { field: "recordViews"; visible: !sheet.card; label: sheet.l("実行終了時のビューの画像を記録") }
+                            Numeric { field: "logLimitBytes"; visible: !sheet.card; label: sheet.l("呼び出しごとのログ上限（バイト）"); max: 1073741824 }
                             Numeric { field: "outputLimitBytes"; visible: !sheet.card; label: sheet.l("出力の保存上限（バイト）") }
                             Numeric { field: "outputLimitEntries"; visible: !sheet.card; label: sheet.l("出力の保存件数上限") }
                         }

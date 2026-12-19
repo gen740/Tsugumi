@@ -161,7 +161,11 @@ Rectangle {
                 id: link
                 readonly property bool lit: wiring.selected?.path === modelData.path || (!!view.selected && (view.selected.key === modelData.from || view.selected.key === modelData.to))
                 ShapePath {
-                    strokeWidth: (link.lit ? 2 : 1.45)
+                    strokeWidth: Math.max(1/view.zoom, (link.lit ? 3 : 1.6) * Math.min(1,1.4/view.zoom),
+                                          link.modelData.dotted ? 2.2/view.zoom : 0)
+                    capStyle: ShapePath.RoundCap
+                    strokeStyle: link.modelData.dotted ? ShapePath.DashLine : ShapePath.SolidLine
+                    dashPattern: [0.01, (link.lit ? 7 : 14/3) / (strokeWidth*view.zoom)]
                     strokeColor: link.lit ? view.host.accent : view.host.dark ? "#858585" : "#969697"
                     fillColor: "transparent"
                     PathSvg { path: link.modelData.path }

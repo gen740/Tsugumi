@@ -140,7 +140,7 @@ def path_consumers(path):
     if path == DEMOS_PIN:
         # Guide and version tests, demo runs, the MCP plugin, and the Web player.
         return {"docs", "web-contracts", "adapters", "demos", "agent-rpc", "rpc", "qt"}
-    if path == "ui/shared/i18n/en.json":
+    if path in {"ui/shared/i18n/en.json", "util/src/wire_geometry.cc", "util/include/tsugumi/util/wire_geometry.hh"}:
         return CORE | PACK | WEB | {"demos", "qt"}
     if path.startswith("ui/shared/dawn/"):
         # The dawn view generator: its own check, the Mac host and the Web shim.

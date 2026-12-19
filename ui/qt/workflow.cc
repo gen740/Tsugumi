@@ -4,15 +4,19 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLineF>
 #include <QRectF>
 #include <QRegularExpression>
 #include <QTextDocument>
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <map>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include "layout_document_generated.h"
+#include "tsugumi/util/wire_geometry.hh"
 
 namespace tsugumi::qt {
 namespace {
@@ -175,55 +179,149 @@ auto Svg(const QPainterPath& path) -> QString {
   return svg;
 }
 
-// Cache the route in workflow coordinates. Only a long forward connection
-// needs an obstacle check. Short links are single cubic curves.
-auto Route(QPointF a, QPointF b, const QHash<QString, Card>& cards,
-           QRectF& bounds, double& left, double& right) -> QPainterPath {
-  QPainterPath path(a);
-  const auto forward = b.y() > a.y();
-  bool blocked = false, clear_source = true, clear_target = true;
-  if (b.y() - a.y() > 64) {
-    const auto span = QRectF(a, b).normalized().adjusted(-8, 0, 8, 0);
-    for (const auto& card : cards) {
-      if (!card.box.intersects(span)) continue;
-      blocked = true;
-      const auto crosses = [&](double x) {
-        return x > card.box.left() - 8 && x < card.box.right() + 8;
-      };
-      clear_source &= !crosses(a.x());
-      clear_target &= !crosses(b.x());
+auto PointOf(QPointF p) -> layout::Point {
+  if (!std::isfinite(p.x()) || !std::isfinite(p.y())) Invalid("layout.bin");
+  return {p.x(), p.y()};
+}
+
+auto PainterPath(const layout::WirePath& wire) -> QPainterPath {
+  const auto point = [](layout::Point p) { return QPointF(p.x, p.y); };
+  QPainterPath path(point(wire.ends.a));
+  if (wire.controls) {
+    path.cubicTo(point(wire.controls->a), point(wire.controls->b),
+                 point(wire.ends.b));
+  } else {
+    for (const auto& [entry, corner, exit] : wire.bends) {
+      path.lineTo(point(entry));
+      if (point(entry) != point(exit)) path.quadTo(point(corner), point(exit));
+    }
+    path.lineTo(point(wire.ends.b));
+  }
+  return path;
+}
+
+// SwiftUI's branchTrunk splits a junction with four or more destinations
+// along a rail. Its shared lines have no connection of their own to select.
+auto BranchTrunk(layout::Point root, std::vector<size_t> members,
+                 const std::vector<layout::Rect>& obstacles,
+                 std::vector<layout::WireEnds>& ends)
+    -> std::vector<layout::WireEnds> {
+  if (members.size() < 4) return {};
+  std::vector<layout::WireEnds> trunk;
+  constexpr double gap = 20;
+  auto target = [&](size_t i) { return ends[i].b; };
+  auto row = [&](size_t i) {
+    auto p = target(i);
+    return std::tuple{p.y, -std::abs(p.x - root.x), p.x};
+  };
+  std::stable_sort(members.begin(), members.end(),
+                   [&](size_t a, size_t b) { return row(a) < row(b); });
+  const double top = target(members.front()).y;
+  if (top > root.y && target(members.back()).y - top <= gap) {
+    for (int sign : {-1, 1}) {
+      auto distance = [&](size_t i) { return (target(i).x - root.x) * sign; };
+      std::vector<size_t> side;
+      for (auto i : members)
+        if (distance(i) > 0) side.push_back(i);
+      std::stable_sort(side.begin(), side.end(), [&](size_t a, size_t b) {
+        return distance(a) < distance(b);
+      });
+      double stop = std::numeric_limits<double>::infinity();
+      for (const auto& r : obstacles) {
+        if (root.y <= r.y - gap / 2 || root.y >= r.y + r.height + gap / 2)
+          continue;
+        if (sign > 0 && r.x + r.width >= root.x)
+          stop = std::min(stop, r.x - root.x - gap);
+        if (sign < 0 && r.x <= root.x)
+          stop = std::min(stop, root.x - r.x - r.width - gap);
+      }
+      auto prev = root;
+      for (auto i : side) {
+        if (i != side.back() && distance(i) <= stop &&
+            std::abs(target(i).x - prev.x) >= gap) {
+          layout::Point next{target(i).x, root.y};
+          trunk.push_back({prev, next});
+          prev = next;
+        }
+        ends[i].a = prev;
+      }
+    }
+  } else {
+    double limit = std::numeric_limits<double>::infinity();
+    for (const auto& r : obstacles)
+      if (root.x > r.x - gap / 2 && root.x < r.x + r.width + gap / 2 &&
+          r.y + r.height >= root.y)
+        limit = std::min(limit, r.y - gap);
+    for (size_t j = members.size() - 2; j > 0; --j) {
+      auto i = members[j];
+      double y = std::min(target(i).y - 2 * gap, limit);
+      ends[i].a.y = std::max(root.y, y);
+      limit = y - 2 * gap;
+    }
+    auto prev = root;
+    for (auto i : members) {
+      if (ends[i].a.y >= prev.y + gap) {
+        trunk.push_back({prev, ends[i].a});
+        prev = ends[i].a;
+      }
+      ends[i].a = prev;
     }
   }
-  if (forward && !blocked) {
-    const auto mid = (a.y() + b.y()) / 2;
-    path.cubicTo({a.x(), mid}, {b.x(), mid}, b);
-    return path;
-  }
-  double lane;
-  if (forward && clear_source)
-    lane = a.x();
-  else if (forward && clear_target)
-    lane = b.x();
-  else
-    lane = a.x() < b.x() ? (left -= 24) : (right += 24);
+  return trunk;
+}
 
-  const double exit = a.y() + 18, entry = b.y() - 18;
-  QList<QPointF> points{a};
-  if (lane != a.x()) points << QPointF(a.x(), exit) << QPointF(lane, exit);
-  if (lane != b.x()) points << QPointF(lane, entry) << QPointF(b.x(), entry);
-  points << b;
-  for (qsizetype i = 1; i + 1 < points.size(); ++i) {
-    const auto p = points[i];
-    bounds |= QRectF(p, QSizeF(1, 1));
-    const QLineF before(p, points[i - 1]), after(p, points[i + 1]);
-    const auto radius =
-        std::min({10., before.length() / 2, after.length() / 2});
-    if (!radius) continue;
-    path.lineTo(before.pointAt(radius / before.length()));
-    path.quadTo(p, after.pointAt(radius / after.length()));
+auto Links(const QHash<QString, Card>& cards, const QList<Wire>& wires,
+           const std::vector<layout::Rect>& obstacles, QRectF& bounds,
+           QVariantList& forks, QList<QPainterPath>& routes) -> QVariantList {
+  std::map<std::pair<QString, QString>, std::vector<size_t>> branches;
+  std::vector<layout::WireEnds> ends;
+  ends.reserve(wires.size());
+  for (const auto& w : wires) {
+    const auto& source = *cards.constFind(w.from);
+    const auto a = source.Port(true, w.output);
+    const auto b = cards.constFind(w.to)->Port(false, w.input);
+    const auto junction = source.junctions.constFind(w.output);
+    if (junction != source.junctions.cend() && w.to != "@out") {
+      branches[{w.from, w.output}].push_back(ends.size());
+      ends.push_back({PointOf(*junction), PointOf(b)});
+    } else
+      ends.push_back({PointOf(a), PointOf(b)});
   }
-  path.lineTo(b);
-  return path;
+  auto shared = [&](layout::WireEnds rail) {
+    ends.push_back(rail);
+    forks.append(QVariantMap{{"left", rail.b.x}, {"top", rail.b.y}});
+  };
+  for (const auto& [key, members] : branches) {
+    const auto root = ends[members.front()].a;
+    const auto port = cards.constFind(key.first)->Port(true, key.second);
+    shared({PointOf(port), root});
+    for (auto segment : BranchTrunk(root, members, obstacles, ends))
+      shared(segment);
+  }
+  QVariantList links;
+  const auto paths = layout::wire_paths(obstacles, ends);
+  routes.reserve(paths.size());
+  links.reserve(paths.size());
+  for (const auto& wire : paths) {
+    auto path = PainterPath(wire);
+    bounds |= path.boundingRect().adjusted(-.5, -.5, .5, .5);
+    QVariantMap link{{"path", Svg(path)}, {"middle", path.pointAtPercent(.5)}};
+    const auto i = links.size();
+    bool editable = false;
+    if (i < wires.size()) {
+      const auto& w = wires[i];
+      editable = w.from != "@in" && w.to != "@out";
+      link.insert({{"from", w.from},
+                   {"to", w.to},
+                   {"output", w.output},
+                   {"input", w.input},
+                   {"dotted", cards.constFind(w.from)->kind == "draft" ||
+                                  cards.constFind(w.to)->kind == "draft"}});
+    }
+    links.append(link);
+    routes.append(editable ? path : QPainterPath{});
+  }
+  return links;
 }
 
 auto Frame(QRectF r) -> QVariantMap {
@@ -426,16 +524,15 @@ auto ReadWorkflow(const QDir& folder, QList<QPainterPath>& routes)
     bounds |= c.box;
   }
 
-  QVariantList nodes, bars, notes, links, forks, ports;
-  double left = area.left(), right = area.right();
-  const auto route = [&](QPointF a, QPointF b) {
-    auto path = Route(a, b, cards, bounds, left, right);
-    routes.append(path);
-    return Svg(path);
+  QVariantList nodes, bars, notes, forks, ports;
+  std::vector<layout::Rect> obstacles;
+  auto obstacle = [&](QRectF rect) {
+    obstacles.push_back({rect.x(), rect.y(), rect.width(), rect.height()});
   };
   for (const auto& id : order) {
     const auto& c = cards[id];
     auto node = Frame(c.box);
+    obstacle(c.box);
     node.insert({{"key", id},
                  {"title", c.title},
                  {"kind", c.kind},
@@ -458,37 +555,13 @@ auto ReadWorkflow(const QDir& folder, QList<QPainterPath>& routes)
             {"label", c.title + (name.isEmpty() ? "" : "  ·  " + name)}});
       }
     }
-    for (auto j = c.junctions.cbegin(); j != c.junctions.cend(); ++j) {
-      if (!c.outputs.contains(j.key())) continue;
-      bounds |= QRectF(j.value(), QSizeF(1, 1));
-      forks.append(QVariantMap{{"left", j->x()}, {"top", j->y()}});
-      links.append(
-          QVariantMap{{"from", id},
-                      {"to", ""},
-                      {"path", route(c.Port(true, j.key()), j.value())}});
-      routes.last() = {};
-    }
   }
   for (const auto& c : std::as_const(cards)) {
     if (!c.id.startsWith('@')) continue;
     auto bar = Frame(c.box);
+    obstacle(c.box);
     bar.insert({{"key", c.id}, {"inputs", c.inputs}, {"outputs", c.outputs}});
     bars.append(bar);
-  }
-  for (const auto& w : wires) {
-    const auto& source = cards[w.from];
-    const auto a =
-        source.junctions.value(w.output, source.Port(true, w.output));
-    const auto b = cards[w.to].Port(false, w.input);
-    const auto svg = route(a, b);
-    const auto middle = routes.last().pointAtPercent(.5);
-    links.append(QVariantMap{{"from", w.from},
-                             {"to", w.to},
-                             {"output", w.output},
-                             {"input", w.input},
-                             {"middle", middle},
-                             {"path", svg}});
-    if (w.from == "@in" || w.to == "@out") routes.last() = {};
   }
   if (layout && layout->notes()) {
     for (const auto* n : *layout->notes()) {
@@ -496,6 +569,7 @@ auto ReadWorkflow(const QDir& folder, QList<QPainterPath>& routes)
       const QRectF box(n->x().value_or(0), n->y().value_or(0),
                        n->width().value_or(240), n->height().value_or(120));
       auto note = Frame(box);
+      obstacle(box);
       const auto id = String(n->id());
       if (id.contains('/') || id.contains('\\')) Invalid("layout.bin");
       // Display local Markdown as plain text. The scene does not fetch
@@ -513,6 +587,7 @@ auto ReadWorkflow(const QDir& folder, QList<QPainterPath>& routes)
       bounds |= box;
     }
   }
+  auto links = Links(cards, wires, obstacles, bounds, forks, routes);
   QVariantList groups;
   if (layout && layout->groups()) {
     for (const auto* group : *layout->groups()) {

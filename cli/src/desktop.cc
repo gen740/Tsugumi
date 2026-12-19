@@ -67,6 +67,9 @@ auto Wire(const json::Members& data) -> std::unique_ptr<H::StructuredValueT> {
       field->kind = H::ValueKind::String;
       field->key = key;
       field->text = json::String(data.at(end->key + "_" + key));
+      // Draft endpoints in the document omit the port. Selection matches
+      // the stored endpoints exactly, including which fields are present.
+      if (field->key == "port" && field->text.empty()) continue;
       end->children.push_back(std::move(field));
     }
     wire->children.push_back(std::move(end));

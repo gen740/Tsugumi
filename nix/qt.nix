@@ -18,6 +18,8 @@ stdenv.mkDerivation {
     root = ../.;
     fileset = lib.fileset.unions [
       ../ui/qt
+      ../util/src/wire_geometry.cc
+      ../util/include/tsugumi/util/wire_geometry.hh
       ../ui/shared/i18n/en.json
       ../protocol/layout_document.fbs
       ../docs/assets/tsugumi-icon.svg
@@ -37,6 +39,7 @@ stdenv.mkDerivation {
     qt6.qtbase
     qt6.qtdeclarative
     qt6.qtsvg
+    qt6.qtimageformats
     flatbuffers
     libarchive
   ];

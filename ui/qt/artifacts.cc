@@ -5,7 +5,9 @@
 #include <QImageReader>
 #include <QJSEngine>
 #include <QJsonDocument>
+#include <QMutex>
 #include <QPainter>
+#include <QQuickImageProvider>
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
 #include <QSaveFile>
@@ -20,19 +22,91 @@ namespace tsugumi::qt {
 namespace {
 // Only raster formats go through the image loader. Never load a project
 // member as a URL or interpret it as active content.
-auto ImageType(QByteArrayView bytes) -> QString {
+auto ImageType(QByteArrayView bytes) -> QByteArray {
   if (bytes.startsWith("\x89PNG\r\n\x1a\n")) return "png";
   if (bytes.startsWith("\xff\xd8\xff")) return "jpeg";
   if (bytes.startsWith("GIF87a") || bytes.startsWith("GIF89a")) return "gif";
+  if (bytes.startsWith(QByteArrayView("II*\0", 4)) ||
+      bytes.startsWith(QByteArrayView("MM\0*", 4)))
+    return "tiff";
+  if (bytes.size() >= 12 && bytes.startsWith("RIFF") &&
+      bytes.sliced(8, 4) == "WEBP")
+    return "webp";
+  if (bytes.size() >= 12 && bytes.sliced(4, 8) == "ftypheic") return "heic";
   return {};
 }
 
-auto Preview(const QByteArray& bytes, qint64 offset, qint64 limit, qint64 size)
-    -> QVariantMap {
-  auto type = ImageType(bytes);
-  if (!offset && limit == size && !type.isEmpty())
-    return {{"image", "data:image/" + type + ";base64," +
-                          QString::fromLatin1(bytes.toBase64())}};
+// Both inline report images and individual previews use this allowlist.
+auto DecodeImage(const QByteArray& data, QSize requested = {},
+                 QSize* original = nullptr) -> QImage {
+  const auto format = ImageType(data);
+  if (format.isEmpty()) return {};
+  QBuffer buffer;
+  buffer.setData(data);
+  buffer.open(QIODevice::ReadOnly);
+  QImageReader reader(&buffer, format);
+  reader.setAutoDetectImageFormat(false);
+  reader.setAutoTransform(true);
+  const auto size = reader.size();
+  if (size.isEmpty()) return {};
+  if (original) *original = size;
+  if (requested.isEmpty()) {
+    if (qint64(size.width()) * size.height() > 16000000) return {};
+  } else if (size.width() > requested.width() ||
+             size.height() > requested.height()) {
+    reader.setScaledSize(
+        size.scaled(requested, Qt::KeepAspectRatio).expandedTo({1, 1}));
+  }
+  return reader.read();
+}
+
+// QML gets a short URL. The loader thread takes a shared QByteArray under
+// the lock and decodes it after releasing the lock. Switching files drops
+// the previous member without affecting an in-flight image read.
+class MemberImages final : public QQuickImageProvider {
+ public:
+  MemberImages() : QQuickImageProvider(Image) {}
+  auto set(const QByteArray& data) -> QString {
+    QMutexLocker lock(&mutex_);
+    data_ = data;
+    id_ = QString::number(++serial_);
+    return "image://artifact/" + id_;
+  }
+  QImage requestImage(const QString& id, QSize* size,
+                      const QSize& requested) override {
+    QByteArray data;
+    {
+      QMutexLocker lock(&mutex_);
+      if (id == id_) data = data_;
+    }
+    if (data.isEmpty()) {
+      QImage blank(1, 1, QImage::Format_ARGB32_Premultiplied);
+      blank.fill(Qt::transparent);
+      return blank;
+    }
+    return DecodeImage(data, requested, size);
+  }
+
+ private:
+  QMutex mutex_;
+  QByteArray data_;
+  quint64 serial_ = 0;
+  QString id_;
+};
+
+auto Images(QQmlEngine& engine) -> MemberImages& {
+  auto* provider = static_cast<MemberImages*>(engine.imageProvider("artifact"));
+  if (!provider) {
+    provider = new MemberImages;
+    engine.addImageProvider("artifact", provider);
+  }
+  return *provider;
+}
+
+auto Preview(QQmlEngine& engine, const QByteArray& bytes, qint64 offset,
+             qint64 limit, qint64 size) -> QVariantMap {
+  if (!offset && limit == size && !ImageType(bytes).isEmpty())
+    return {{"image", Images(engine).set(bytes)}};
   // A code point belongs to the page containing its first byte. Read up
   // to three extra bytes to finish it, then skip those on the next page.
   const auto continuation = [&](qsizetype at) {
@@ -62,20 +136,8 @@ class ReportDocument final : public QTextDocument {
       const auto comma = uri.indexOf(',');
       if (comma > 0 && uri.left(comma).endsWith(";base64")) {
         const auto data = QByteArray::fromBase64(uri.sliced(comma + 1));
-        const auto format = ImageType(data).toLatin1();
-        if (!format.isEmpty()) {
-          QBuffer buffer;
-          buffer.setData(data);
-          buffer.open(QIODevice::ReadOnly);
-          QImageReader reader(&buffer, format);
-          reader.setAutoDetectImageFormat(false);
-          const auto size = reader.size();
-          if (size.isValid() &&
-              qint64(size.width()) * size.height() <= 16000000) {
-            auto image = reader.read();
-            if (!image.isNull()) return image;
-          }
-        }
+        auto image = DecodeImage(data);
+        if (!image.isNull()) return image;
       }
     }
     QImage blank(1, 1, QImage::Format_ARGB32_Premultiplied);
@@ -269,13 +331,16 @@ QString Session::finishArchive(bool publish) {
 
 void Session::cancelMember() {
   if (auto* active = std::exchange(member_, nullptr)) active->kill();
+  if (auto* engine = qobject_cast<QQmlEngine*>(qjsEngine(this));
+      engine && engine->imageProvider("artifact"))
+    Images(*engine).set({});
 }
 
 void Session::member(QVariantMap data, const QUrl& destination,
                      QJSValue callback) {
-  auto* engine = qjsEngine(this);
+  auto* engine = qobject_cast<QQmlEngine*>(qjsEngine(this));
   if (!engine || !callback.isCallable()) return;
-  cancelMember();
+  if (member_) cancelMember();
   auto* task = new QProcess(this);
   member_ = task;
   const auto size = data.value("size_bytes").toLongLong();
@@ -342,7 +407,7 @@ void Session::member(QVariantMap data, const QUrl& destination,
       if (bytes.size() != count)
         error = label("読み込み中に成果物が変更されました。");
       else
-        preview = Preview(bytes, offset, limit, size);
+        preview = Preview(*engine, bytes, offset, limit, size);
     }
     callback.call({error, engine->toScriptValue(preview)});
   };

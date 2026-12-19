@@ -28,7 +28,7 @@ Dialog {
     readonly property bool html: !!current && /\.html?$/i.test(current.file.path) && size <= 32*1024*1024
     property bool sourceMode: false
     readonly property bool rendered: html && preview.text !== undefined && !sourceMode
-    readonly property int limit: html || (current && size <= 32*1024*1024 && /\.(png|jpeg|jpg|gif)$/i.test(current.file.path)) ? 32*1024*1024 : 64*1024
+    readonly property int limit: html || (current && size <= 32*1024*1024 && /\.(png|jpeg|jpg|gif|tiff?|webp|heic)$/i.test(current.file.path)) ? 32*1024*1024 : 64*1024
     readonly property bool blocked: !!current?.artifact.broken && !approved
     readonly property string query: search.text.trim().toLowerCase()
     readonly property var filtered: query ? files.filter(f => (f.file.path + " " + f.heading).toLowerCase().includes(query)) : files
@@ -332,9 +332,14 @@ Dialog {
                         }
                     }
                     Image {
+                        id: raster; objectName: "artifactImage"
                         anchors.fill: parent; anchors.margins: 8; visible: !!browser.preview.image
                         source: browser.preview.image ?? ""; fillMode: Image.PreserveAspectFit
                         asynchronous: true; cache: false; sourceSize: Qt.size(1600,1600)
+                    }
+                    Label {
+                        anchors.centerIn: parent; visible: raster.visible && raster.status === Image.Error
+                        text: browser.l("プレビューできません"); color: browser.host.muted
                     }
                     Column {
                         anchors.centerIn: parent; width: parent.width-30; spacing: 14

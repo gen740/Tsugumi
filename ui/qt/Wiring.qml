@@ -11,6 +11,7 @@ Item {
     readonly property var outputs: ports.filter(p => p.output)
     readonly property var inputs: ports.filter(p => !p.output)
     readonly property var titles: new Map((view.graph.cards ?? []).map(c => [c.key,c.title]))
+    readonly property var drafts: (view.graph.cards ?? []).filter(c => c.kind === "draft")
     property var origin: null
     property var target: null
     property point cursor
@@ -24,13 +25,27 @@ Item {
     onEnabledChanged: if (!enabled) reset()
     function at(p) { return Qt.point(view.dx + p.x * view.zoom, view.dy + p.y * view.zoom) }
     function nearest(point) {
-        let best = 18, match = null
-        for (const p of origin.output ? inputs : outputs) {
+        const margin = 18 + 6 * view.zoom
+        let best = margin, match = null
+        const candidates = origin.output ? inputs : outputs
+        for (const p of candidates) {
+            if (p.card === origin.card || !p.port) continue
             const loc = at(p)
             const d = Math.hypot(loc.x - point.x,loc.y - point.y)
             if (d < best) { best = d; match = p }
         }
-        return match
+        if (match) return match
+        // A Draft accepts a wire anywhere on its body, behind named ports.
+        for (let i = drafts.length - 1; i >= 0; --i) {
+            const card = drafts[i]
+            if (card.key === origin.card) continue
+            const x = point.x - view.dx - card.left * view.zoom
+            const y = point.y - view.dy - card.top * view.zoom
+            if (x >= -margin && x <= card.w * view.zoom + margin &&
+                y >= -margin && y <= card.h * view.zoom + margin)
+                return candidates.find(p => p.card === card.key && !p.port) ?? null
+        }
+        return null
     }
     function endpoints(w) {
         return {from_card:w.from,from_port:w.output,to_card:w.to,to_port:w.input}
@@ -39,11 +54,13 @@ Item {
         if (w) host.actions.edit("disconnect", endpoints(w))
     }
     function connectPorts(a,b) {
-        if (!a || !b || a.output === b.output) return
+        if (!a || !b || a.card === b.card || a.output === b.output) return
         const from = a.output ? a : b, to = a.output ? b : a
         const next = {from:from.card,output:from.port,to:to.card,input:to.port}
-        const prev = wires.find(w => w.to === next.to && w.input === next.input)
-        if (prev && prev.from === next.from && prev.output === next.output) return
+        const incoming = w => w.to === next.to && w.input === next.input
+        if (wires.some(w => incoming(w) && w.from === next.from && w.output === next.output)) return
+        // A Draft has no named input to replace. Keep its other wires.
+        const prev = next.input && wires.find(incoming)
         if (prev) {
             pending = next
             existing = prev
@@ -56,8 +73,10 @@ Item {
             o.card === p?.card && (!p?.output || o.port === p.port))
         const dst = inputs.findIndex(i => wire ? i.card === wire.to && i.port === wire.input :
             i.card === p?.card && (p?.output || i.port === p.port))
-        source.currentIndex = src < 0 ? (outputs.length ? 0 : -1) : src
-        destination.currentIndex = dst < 0 ? (inputs.length ? 0 : -1) : dst
+        const first = src >= 0 ? src : outputs.findIndex(o => o.card !== inputs[dst]?.card)
+        source.currentIndex = first
+        destination.currentIndex = dst >= 0 && inputs[dst].card !== outputs[first]?.card
+            ? dst : inputs.findIndex(i => i.card !== outputs[first]?.card)
         editor.open()
     }
     function label(w) {
@@ -104,8 +123,9 @@ Item {
                 const from = wiring.origin
                 const to = from ? wiring.nearest(p) : null
                 wiring.reset()
-                if (from && to) wiring.connectPorts(from,to)
-                else if (e.button === Qt.RightButton || (from && Math.hypot(e.x-width/2,e.y-height/2) < 5)) {
+                const click = Math.hypot(e.x-width/2,e.y-height/2) < 5
+                if (from && !click && to) wiring.connectPorts(from,to)
+                else if (e.button === Qt.RightButton || (from && click)) {
                     const link = wiring.wires.find(w => modelData.output ?
                         w.from === modelData.card && w.output === modelData.port :
                         w.to === modelData.card && w.input === modelData.port)
@@ -187,7 +207,8 @@ Item {
                 ActionButton { text: wiring.l("キャンセル"); onClicked: editor.close() }
                 ActionButton {
                     primary: true; text: wiring.l("接続")
-                    enabled: source.currentIndex >= 0 && destination.currentIndex >= 0
+                    enabled: source.currentIndex >= 0 && destination.currentIndex >= 0 &&
+                             wiring.outputs[source.currentIndex]?.card !== wiring.inputs[destination.currentIndex]?.card
                     onClicked: {
                         wiring.connectPorts(wiring.outputs[source.currentIndex],wiring.inputs[destination.currentIndex])
                         editor.close()

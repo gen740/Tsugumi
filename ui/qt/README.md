@@ -26,10 +26,10 @@ Opening a folder reads its definitions and layout locally. It does not start a h
 
 - Open Settings with Ctrl+, (Command+, on macOS). Language takes effect at the next start. Appearance, grid, text, send key and shortcut changes take effect in this window. Select a command's key to record a replacement. Esc cancels recording.
 - The API, Binary Caches and Execution Service panes use the desktop Host, even with no project open. Save an OpenAI or Anthropic key, manage pull caches, register a worker with its public key, verify it or measure its capacity. Changes in these panes apply to the host. The client receives only the configured status for stored credentials.
-- The project section controls concurrency, Nix parallelism, log and output limits, and build cache usage. The JSON editor addresses the root project.
-- Select a Card and press S. Edit its name, summary, definition, README, comments and text sources together. The source list stages file creation, renaming and removal. Switching files keeps unsaved edits. The editor reads at one revision and saves through a single guarded Host operation. A conflict keeps the unsaved buffer open. A single source document is limited to 1 MiB. Generated input schemas are read-only.
-- Drag between an input and an output in either direction. Click a port to use the connection list. Replacing an occupied input requires confirmation. Select a wire and click its midpoint button or use Delete (Backspace on macOS). A Card's context menu also disconnects all its inputs or outputs. Boundary bars describe the enclosing Card and are separate from editable wires.
-- Press A to browse artifacts, optionally scoped to the selected Card. Choose a run, search for a file and preview text, static HTML, raster images or a binary prefix. HTML uses the Qt rich text subset and a source toggle. The preview accepts embedded raster data and blocks external resources. Broken files require a separate Open action. Save a Copy downloads one file. Download All saves all available runs of the selected Card to a ZIP under `run ID/artifact ID/`. It skips broken artifacts and reports the count. Both exports stream to a temporary file on the destination volume. Closing the browser cancels the transfer.
+- The project section controls additional versioned paths, Agent exclusions, concurrency, Nix parallelism, log and output limits, end-of-run view recording and cache uploads. The JSON editor addresses the root project.
+- Select a Card and press S. Edit its name, summary, definition, README, comments and text sources together. Checkpoint settings include the title, message and sound preset. The source list stages file creation, renaming and removal. Switching files keeps unsaved edits. The editor reads at one revision and saves through a single guarded Host operation. A conflict keeps the unsaved buffer open. A single source document is limited to 1 MiB. Generated input schemas are read-only.
+- Drag between an input and an output in either direction. Click a port to use the connection list. Replacing an occupied input requires confirmation. Select a wire and click its midpoint button or use Delete (Backspace on macOS). A Card's context menu also disconnects all its inputs or outputs. Drop on a Draft anywhere to add a dotted wire. Destination ports on a Draft are unnamed and can take multiple wires. The canvas routes around Cards and notes using the host's port-order geometry. Only the individual branches of a junction can be disconnected. Boundary bars describe the enclosing Card and are separate from editable wires.
+- Press A to browse artifacts, optionally scoped to the selected Card. Choose a run, search for a file and preview text, static HTML, raster images or a binary prefix. The image loader accepts PNG, JPEG, GIF, TIFF and WebP, and HEIC when supported by the platform. HTML uses the Qt rich text subset and a source toggle. The preview accepts embedded raster data and blocks external resources. Broken files require a separate Open action. Save a Copy downloads one file. Download All saves all available runs of the selected Card to a ZIP under `run ID/artifact ID/`. It skips broken artifacts and reports the count. Both exports stream to a temporary file on the destination volume. Closing the browser cancels the transfer.
 
 ## Host operations
 
@@ -39,7 +39,7 @@ The start Card and Workflow menu inspect the project if needed, then run against
 
 Sending a message uses the host Agent and its configured provider. The terminal submits one command at a time to the project's shell. A successful command can save changes to project files. Host access policy applies to all operations.
 
-CI builds the Windows UI with MSYS2 UCRT64 and runs the offscreen interaction checks against the pinned demos and a CLI fixture. A native Windows host distribution is still pending. The other desktop clients have additional surfaces for browser sign-in, permission decisions, group editing, Draft generation and full WebKit HTML layout. Native materials, icons, fonts, Markdown and wire routing can render differently.
+CI builds the Windows UI with MSYS2 UCRT64 and runs the offscreen interaction checks against the pinned demos and a CLI fixture. A native Windows host distribution is still pending. The other desktop clients have additional surfaces for browser sign-in, permission decisions, group editing, Draft generation and full WebKit HTML layout. Native materials, icons, fonts and Markdown can render differently. Card measurements can also affect wire routes.
 
 ## Build and check
 
@@ -51,7 +51,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   --snapshot /tmp/workflow.png /path/to/project
 ```
 
-Snapshots skip recent folders. For a standalone build, install CMake 3.22 or later, a C++20 compiler, Qt Quick, Quick Controls, Quick Dialogs, SVG, libarchive and FlatBuffers with `flatc`. macOS also needs an Objective-C++ compiler and the macOS SDK.
+Snapshots skip recent folders. For a standalone build, install CMake 3.22 or later, a C++20 compiler, Qt Quick, Quick Controls, Quick Dialogs, SVG, Qt Image Formats, libarchive and FlatBuffers with `flatc`. macOS also needs an Objective-C++ compiler and the macOS SDK.
 
 ```sh
 cmake -S ui/qt -B build/qt

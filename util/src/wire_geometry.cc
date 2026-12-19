@@ -1,15 +1,22 @@
-// The router used to score port orders. Keep its arithmetic and tie breaking
-// aligned with the presentation routers; wire-routes.json checks the paths.
+// Shared by port ordering and Qt. Keep the costs and tie breaking aligned
+// with SwiftUI and the web client (tests/fixtures/wire-routes.json).
+#include "tsugumi/util/wire_geometry.hh"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numeric>
 #include <queue>
 #include <tuple>
-
-#include "host/layout.hh"
+#include <utility>
 
 namespace tsugumi::layout {
+auto sorted_unique(std::vector<double> list) -> std::vector<double> {
+  std::sort(list.begin(), list.end());
+  list.erase(std::unique(list.begin(), list.end()), list.end());
+  return list;
+}
+
 namespace {
 constexpr double kClearance = 20;
 constexpr double kLane = 12;
@@ -76,23 +83,24 @@ struct Near {
 class Router {
  public:
   explicit Router(const std::vector<Rect>& obstacles) : obstacles_(obstacles) {}
-  auto route(const std::vector<WireEnds>& wires)
-      -> std::vector<std::vector<Point>> {
-    std::vector<std::vector<Point>> out(wires.size());
+  auto route(const std::vector<WireEnds>& wires) -> std::vector<WirePath> {
+    std::vector<WirePath> out(wires.size());
+    std::vector<size_t> order;
     for (size_t i = 0; i < wires.size(); ++i) {
       auto [a, b] = wires[i];
-      if ((b.y - a.y >= 0 && !crosses_card(a, b)) || under_cards(a, b))
-        out[i] = curve(a, b);
-      if (!out[i].empty()) {
+      out[i].ends = wires[i];
+      if ((b.y >= a.y && !crosses_card(a, b)) || under_cards(a, b)) {
+        const auto [c1, c2] = controls(a, b);
+        out[i].controls = WireEnds{c1, c2};
         std::vector<Point> sampled;
-        for (size_t k = 0; k < out[i].size(); k += 4)
-          sampled.push_back(out[i][k]);
+        sampled.reserve(9);
+        for (int k = 0; k <= 8; ++k)
+          sampled.push_back(bezier(a, c1, c2, b, k / 8.0));
         remember(std::move(sampled), true);
+      } else {
+        order.push_back(i);
       }
     }
-    std::vector<size_t> order;
-    for (size_t i = 0; i < wires.size(); ++i)
-      if (out[i].empty()) order.push_back(i);
     auto key = [&](size_t i) {
       auto [a, b] = wires[i];
       return std::tuple{std::abs(b.x - a.x) + std::abs(b.y - a.y), a.x, a.y,
@@ -104,11 +112,12 @@ class Router {
       auto [a, b] = wires[i];
       auto ps = search(a, b);
       if (ps.empty()) {
-        out[i] = curve(a, b);
+        const auto [c1, c2] = controls(a, b);
+        out[i].controls = WireEnds{c1, c2};
         continue;
       }
-      remember(ps, false);
-      out[i] = smooth(ps);
+      out[i].bends = smooth(ps);
+      remember(std::move(ps), false);
     }
     return out;
   }
@@ -116,8 +125,9 @@ class Router {
  private:
   // A quadratic stays in the rectangle between the trimmed endpoints.
   // Shorten both tangents just enough that the bend stays clear of each box.
-  auto smooth(const std::vector<Point>& corners) const -> std::vector<Point> {
-    std::vector<Point> out{corners.front()};
+  auto smooth(const std::vector<Point>& corners) const
+      -> std::vector<WireBend> {
+    std::vector<WireBend> out;
     for (size_t i = 1; i + 1 < corners.size(); ++i) {
       const auto a = corners[i - 1], c = corners[i], b = corners[i + 1];
       const double dx = a.x - c.x + (b.x - c.x);
@@ -135,16 +145,8 @@ class Router {
       }
       const Point p{c.x + (a.x - c.x) * scale, c.y + (a.y - c.y) * scale};
       const Point q{c.x + (b.x - c.x) * scale, c.y + (b.y - c.y) * scale};
-      if (!equal(out.back(), p)) out.push_back(p);
-      if (scale > 0) {
-        for (int j = 1; j <= 8; ++j) {
-          const double t = j / 8.0, u = 1 - t;
-          out.push_back({u * u * p.x + 2 * u * t * c.x + t * t * q.x,
-                         u * u * p.y + 2 * u * t * c.y + t * t * q.y});
-        }
-      }
+      out.push_back({p, c, q});
     }
-    out.push_back(corners.back());
     return out;
   }
   auto controls(Point a, Point b) const -> std::pair<Point, Point> {
@@ -153,13 +155,6 @@ class Router {
         b.y > a.y ? half
                   : std::max(half, std::min(30.0, std::abs(b.x - a.x) / 2));
     return {{a.x, a.y + d}, {b.x, b.y - d}};
-  }
-  auto curve(Point a, Point b) const -> std::vector<Point> {
-    auto [c1, c2] = controls(a, b);
-    std::vector<Point> out;
-    for (int i = 0; i <= 32; ++i)
-      out.push_back(bezier(a, c1, c2, b, static_cast<double>(i) / 32));
-    return out;
   }
   auto crosses_card(Point a, Point b) const -> bool {
     auto [c1, c2] = controls(a, b);
@@ -183,6 +178,7 @@ class Router {
           !inside(o, a) && !inside(o, b))
         near.push_back(o);
     }
+    if (near.empty()) return false;
     Point p = a;
     for (int i = 1; i <= 32; ++i) {
       const auto q = bezier(a, c1, c2, b, static_cast<double>(i) / 32);
@@ -460,11 +456,42 @@ class Router {
 };
 }  // namespace
 
+auto wire_paths(const std::vector<Rect>& obstacles,
+                const std::vector<WireEnds>& wires) -> std::vector<WirePath> {
+  return Router(obstacles).route(wires);
+}
+
 auto route_wires(const std::vector<Rect>& obstacles,
                  const std::vector<WireEnds>& wires)
     -> std::vector<std::vector<Point>> {
-  return Router(obstacles).route(wires);
+  std::vector<std::vector<Point>> routes;
+  routes.reserve(wires.size());
+  for (const auto& path : wire_paths(obstacles, wires)) {
+    const auto [a, b] = path.ends;
+    auto& out = routes.emplace_back();
+    if (path.controls) {
+      auto [c1, c2] = *path.controls;
+      out.reserve(33);
+      for (int i = 0; i <= 32; ++i)
+        out.push_back(bezier(a, c1, c2, b, i / 32.0));
+      continue;
+    }
+    out.reserve(2 + path.bends.size() * 9);
+    out.push_back(a);
+    for (auto [p, c, q] : path.bends) {
+      if (!equal(out.back(), p)) out.push_back(p);
+      if (equal(p, c) && equal(q, c)) continue;
+      for (int j = 1; j <= 8; ++j) {
+        const double t = j / 8.0, u = 1 - t;
+        out.push_back({u * u * p.x + 2 * u * t * c.x + t * t * q.x,
+                       u * u * p.y + 2 * u * t * c.y + t * t * q.y});
+      }
+    }
+    out.push_back(b);
+  }
+  return routes;
 }
+
 auto crossing_pairs(const std::vector<std::vector<Point>>& paths,
                     const std::vector<WireEnds>& ends) -> int {
   std::vector<Rect> boxes;

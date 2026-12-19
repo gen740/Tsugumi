@@ -47,12 +47,29 @@ bool CheckDemos(Session& session, const QString& demos) {
     }
   }
   qInfo() << "Read" << count << "demo projects";
-  return count > 0 &&
-         session.open(
-             QUrl::fromLocalFile(QDir(demos).filePath("ja/collatz"))) &&
-         session.graph()["cards"].toList().size() == 7 &&
-         session.graph()["forks"].toList().size() == 1 &&
-         session.enter("collatz_r") &&
+  if (count == 0 ||
+      !session.open(QUrl::fromLocalFile(QDir(demos).filePath("ja/collatz"))))
+    return false;
+  // The four-way junction has one stem and two side branches. Their
+  // segments are for display only, never targets for a disconnect.
+  const auto scene = session.graph();
+  const auto wires = scene["wires"].toList();
+  if (scene["cards"].toList().size() != 7 ||
+      scene["forks"].toList().size() != 3 || wires.size() != 12) {
+    qCritical() << "Unexpected Collatz junctions" << scene["forks"]
+                << wires.size();
+    return false;
+  }
+  for (qsizetype i = 0; i < wires.size(); ++i) {
+    const auto link = wires[i].toMap();
+    const auto mid = link["middle"].toPointF();
+    if (i < 9 ? session.hitWire(mid, 1) != i : session.hitWire(mid, 1) >= 0) {
+      qCritical() << "Unexpected wire hit" << i << mid
+                  << session.hitWire(mid, 1);
+      return false;
+    }
+  }
+  return session.enter("collatz_r") &&
          session.graph()["bars"].toList().size() == 2 && session.back() &&
          session.scope().isEmpty();
 }
@@ -119,6 +136,17 @@ int Reply(const QStringList& args) {
       return 0;
     }
     if (command.last() == "member") {
+      if (body["artifact_id"] == "raster") {
+        const auto name = body["member"].toString();
+        if (name != "sample.tiff" && name != "sample.webp") return 2;
+        QFile input(QDir(args.last()).filePath(name));
+        if (!input.open(QIODevice::ReadOnly)) return 2;
+        const auto bytes = input.read(body["limit"].toInt());
+        return fwrite(bytes.constData(), 1, bytes.size(), stdout) ==
+                       size_t(bytes.size())
+                   ? 0
+                   : 2;
+      }
       if (body["member"] == "report.html") {
         fputs(
             R"(<h1>Quarterly report</h1><p>Amounts by region</p><table cellspacing='2' cellpadding='10'><tr><th>Region</th><th>Sales</th></tr><tr><td>North</td><td>1234</td></tr><tr><td>South</td><td>576</td></tr></table><img src='unavailable.png'>)",
@@ -177,7 +205,7 @@ int Reply(const QStringList& args) {
   return 0;
 }
 
-bool Trigger(const QDir& demos, const QDir& dir) {
+bool Trigger(const QDir& demos, const QDir& dir, bool checkpoint = false) {
   const auto source = demos.filePath("en/collatz/");
   QFile original(source + "tsugumi.json");
   if (!original.open(QIODevice::ReadOnly)) return false;
@@ -187,6 +215,22 @@ bool Trigger(const QDir& demos, const QDir& dir) {
   json["canvas"] =
       QJsonObject{{"cards", QJsonArray{QJsonObject{{"id", "start"}}}},
                   {"connections", QJsonArray{}}};
+  if (checkpoint) {
+    json["canvas"] =
+        QJsonDocument::fromJson(
+            R"({"cards":[{"id":"start"},{"id":"notice"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"notice","port":"in"}}]})")
+            .object();
+    QFile def(dir.filePath("definitions/notice/_card.json"));
+    QFile info(dir.filePath("definitions/notice/README.md"));
+    if (!dir.mkpath("definitions/notice") || !def.open(QIODevice::WriteOnly) ||
+        !info.open(QIODevice::WriteOnly) ||
+        info.write("---\ntitle: Notice\ndescription: Test checkpoint\n---\n") <=
+            0 ||
+        def.write(
+            R"({"type":"checkpoint","symbol":"none","maxRuns":1,"recordIO":"project","notification":{"title":"","body":"Keep","sound":"dekita"}})") <=
+            0)
+      return false;
+  }
   QFile file(dir.filePath("tsugumi.json"));
   return dir.mkpath("definitions/start") && file.open(QIODevice::WriteOnly) &&
          file.write(QJsonDocument(json).toJson()) > 0 &&
@@ -483,7 +527,16 @@ int main(int argc, char** argv) {
       return 1;
     }
     snap("project");
-    if (!click("settings:history")) return 1;
+    const auto checked = [&](const QString& field) {
+      auto* toggle = find("record:" + field);
+      return toggle && toggle->property("checked").toBool();
+    };
+    if (!checked("pushOutputs") || !click("settings:history") ||
+        !checked("recordViews") || !click("record:recordViews") ||
+        checked("recordViews")) {
+      qCritical() << "Incorrect default recording or cache setting";
+      return 1;
+    }
     snap("history");
     if (!click("settings:project") || !click("projectName")) return 1;
     auto* name = find("projectName");
@@ -505,6 +558,15 @@ int main(int argc, char** argv) {
                   << sheet->property("error");
       return 1;
     }
+    QFile updated(QDir(session.directory()).filePath("tsugumi.json"));
+    if (!updated.open(QIODevice::ReadOnly)) return 1;
+    const auto savedProject =
+        QJsonDocument::fromJson(updated.readAll()).object();
+    if (savedProject["recordViews"].toBool(true) ||
+        !savedProject["pushOutputs"].toBool(true) ||
+        !savedProject["agentExclude"].toArray().contains(".git"))
+      return 1;
+    updated.close();
     // The host must reject the old form even if its fields are valid.
     QProcess conflict;
     conflict.start(qEnvironmentVariable("TSUGUMI_QT_TEST_CLI"),
@@ -574,8 +636,57 @@ int main(int argc, char** argv) {
         !find("artifactText")
              ->property("text")
              .toString()
-             .contains("<h1>Quarterly") ||
-        !click("closeArtifacts"))
+             .contains("<h1>Quarterly"))
+      return 1;
+    QUrl previous;
+    auto* raster = find("artifactImage");
+    if (!raster) return 1;
+    for (const auto& format : {"tiff", "webp"}) {
+      const auto name = QString("sample.") + format;
+      const auto path = QDir(session.directory()).filePath(name);
+      QImage image(680, 360, QImage::Format_RGB32);
+      image.fill(previous.isEmpty() ? Qt::green : Qt::blue);
+      if (!image.save(path, format)) {
+        qCritical() << "Missing Qt image encoder" << format;
+        return 1;
+      }
+      const QVariantMap file{{"path", name},
+                             {"size_bytes", QFileInfo(path).size()},
+                             {"hash", "fixture"}};
+      const QVariantMap entry{
+          {"file", file}, {"artifact", QVariantMap{{"artifact_id", "raster"}}}};
+      if (!QMetaObject::invokeMethod(browser, "selectFile",
+                                     Q_ARG(QVariant, entry)) ||
+          !QTest::qWaitFor(
+              [&] {
+                const auto url = raster->property("source").toUrl();
+                return url.scheme() == "image" && url.host() == "artifact" &&
+                       url != previous &&
+                       raster->property("status").toInt() == 1 &&
+                       raster->property("paintedWidth").toDouble() > 0;
+              },
+              6000)) {
+        qCritical() << "Could not load" << format << browser->property("error")
+                    << raster->property("source");
+        return 1;
+      }
+      // Confirm the second request painted its own image, even when both
+      // source files have the same dimensions.
+      QTest::qWait(80);
+      const auto frame = win->grabWindow();
+      const auto center = raster->mapToScene(raster->boundingRect().center());
+      const auto pixel =
+          frame.pixelColor((center * frame.devicePixelRatio()).toPoint());
+      if (previous.isEmpty() ? pixel.green() < 230 || pixel.blue() > 25
+                             : pixel.blue() < 230 || pixel.green() > 25) {
+        qCritical() << "Stale image preview" << format << pixel;
+        return 1;
+      }
+      previous = raster->property("source").toUrl();
+    }
+    if (!click("closeArtifacts") || !QTest::qWaitFor([&] {
+          return raster->property("source").toUrl().isEmpty();
+        }))
       return 1;
   }
   if (real) {
@@ -772,6 +883,65 @@ int main(int argc, char** argv) {
         session.graph()["cards"].toList().size() != count + 1) {
       qCritical() << "Draft failed" << commands->property("content")
                   << session.error();
+      return 1;
+    }
+    QString draft;
+    for (const auto& value : session.graph()["cards"].toList()) {
+      const auto node = value.toMap();
+      if (node["kind"] == "draft") draft = node["key"].toString();
+    }
+    if (draft.isEmpty()) return 1;
+    QTest::qWait(90);
+    const auto dropOnDraft = [&](const QString& name, qsizetype count) {
+      const auto src = point(name);
+      const auto body = point("card:" + draft);
+      if (src.isNull() || body.isNull()) return false;
+      QTest::mousePress(win, Qt::LeftButton, {}, src);
+      QTest::mouseMove(win, body, 30);
+      QTest::mouseRelease(win, Qt::LeftButton, {}, body);
+      return QTest::qWaitFor(settled, 15000) && wires() == count;
+    };
+    if (!dropOnDraft("port:generate:out:csv", beforeCut + 1) ||
+        !dropOnDraft("port:start:out:out", beforeCut + 2) ||
+        !dropOnDraft("port:start:out:out", beforeCut + 2)) {
+      qCritical() << "Dropping on a Draft must add distinct wires" << draft
+                  << wires() << commands->property("content");
+      return 1;
+    }
+    snap("draft-wires");
+    if (!click("port:" + draft + ":in:") || !shown("disconnectWire") ||
+        !click("disconnectWire") || !QTest::qWaitFor(settled, 15000) ||
+        wires() != beforeCut + 1) {
+      qCritical() << "Could not remove one unnamed Draft connection" << wires()
+                  << commands->property("content");
+      return 1;
+    }
+    QTemporaryDir alerts;
+    if (!alerts.isValid() || !Trigger(demos, alerts.path(), true) ||
+        !session.open(QUrl::fromLocalFile(alerts.path())) ||
+        !click("side:notice"))
+      return 1;
+    QTest::keyClick(win, Qt::Key_S);
+    if (!QTest::qWaitFor(
+            [&] { return !sheet->property("revision").toString().isEmpty(); },
+            12000) ||
+        !click("checkpointTitle")) {
+      qCritical() << "Could not open checkpoint settings"
+                  << sheet->property("error");
+      return 1;
+    }
+    QTest::keyClick(win, Qt::Key_Q);
+    snap("checkpoint");
+    QFile def(QDir(alerts.path()).filePath("definitions/notice/_card.json"));
+    if (!click("saveSettings") || !QTest::qWaitFor(settled, 15000) ||
+        !def.open(QIODevice::ReadOnly))
+      return 1;
+    const auto notice =
+        QJsonDocument::fromJson(def.readAll())["notification"].toObject();
+    if (notice["title"].toString().toLower() != "q" ||
+        notice["body"] != "Keep" || notice["sound"] != "dekita") {
+      qCritical() << "Checkpoint notification lost a field" << notice
+                  << commands->property("content");
       return 1;
     }
   }
