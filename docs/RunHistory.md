@@ -39,6 +39,21 @@ When a Card runs a batch, its history keeps each invocation separately, includin
 
 The **Info** tab shows the execution service recorded for a Code Card, and the remote job's state while it runs. The Card's settings at the run's version give its system and resource limits. [Run a Card on a remote worker](RemoteExecution.md)
 
+## Trace an invocation on the Mac canvas
+
+After a run finishes, choose **Trace invocations** at the upper right of the canvas.
+Select a Card or search the panel by Card, implementation label or invocation number.
+Orange marks the selected invocation’s Card, blue its direct input sources and
+green its direct consumers. A containing Card in Card carries the highlight too.
+For a loop or several invocations on one Card, use the numbers in the panel to
+distinguish them. Choose a source or consumer to follow that edge, or open the
+selected invocation’s log.
+
+The panel reads the current run’s recorded input sources in groups of 128
+invocations. Choose **Load more** for the next group. Until all records are
+checked, a consumer may still be missing. The canvas shows the current
+definition, so a Card removed since the run may only appear in the panel.
+
 ## Checkpoints in a run
 
 A run records each checkpoint it reached: the time, the expanded title and body, and the sound ([Checkpoints](Usage.md#checkpoints)). The bottom timeline marks each one with a flag at the time it was reached, labelled with its title; click the flag to select the checkpoint and open that invocation's log. The checkpoint's run history shows the same record above its other information. A checkpoint that an upstream failure kept from running records nothing. The records belong to the run and are deleted with it.

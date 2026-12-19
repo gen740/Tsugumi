@@ -12,7 +12,30 @@ struct CanvasWorkspace: View {
   @State private var bottomControlsHeight: CGFloat = 0
   @State private var topControlsHeight: CGFloat = 0
 
+  @State private var tracedRun: String?
+  @State private var highlights: [CardKey: InvocationTrace.Role] = [:]
+
+  private func closeTrace() {
+    tracedRun = nil
+    highlights = [:]
+  }
+
   var body: some View {
+    HStack(spacing: 0) {
+      canvas
+      if let run = tracedRun, run == session.currentRunId, !session.runActive {
+        InvocationTracePanel(session: session, run: run, selectedCard: tab.selection.count == 1 ? tab.selection.first : nil,
+                             highlights: $highlights, log: { id in
+          workspace.showLog(for: id.card, invocation: id.number, runId: run)
+        }, close: closeTrace)
+        .id(run)
+      }
+    }
+    .onChange(of: session.currentRunId) { _, _ in closeTrace() }
+    .onChange(of: session.runActive) { _, active in if active { closeTrace() } }
+  }
+
+  private var canvas: some View {
     // The canvas runs up to the window's top edge, under the title bar and the
     // top strip's capsules; the controls here stay in the area below them. The
     // strip's empty space moves the window (WindowDragArea over it), so the
@@ -20,6 +43,7 @@ struct CanvasWorkspace: View {
     ZStack {
       GraphCanvas(workspace: workspace, session: session, tab: tab, showsCardViews: showsCardViews,
                   topControlsHeight: topControlsHeight, bottomControlsHeight: bottomControlsHeight)
+        .environment(\.invocationHighlights, highlights)
         .ignoresSafeArea(.container, edges: .top)
       Color.clear
         .overlay(alignment: .topTrailing) {
@@ -31,6 +55,15 @@ struct CanvasWorkspace: View {
               noticeBanner(.error(error))
             }
             HStack(spacing: 8) {
+              if let run = session.currentRunId, !session.runActive {
+                Button {
+                  if tracedRun == nil { tracedRun = run } else { closeTrace() }
+                } label: {
+                  Label("呼び出しを追跡", systemImage: "point.3.connected.trianglepath.dotted")
+                    .labelStyle(.iconOnly)
+                }
+                .help("呼び出しを追跡")
+              }
               CanvasDraftControls(workspace: workspace, session: session, tab: tab).fixedSize()
               CanvasCommentControls(workspace: workspace, session: session, tab: tab).fixedSize()
             }

@@ -9,6 +9,7 @@ import TsugumiViewPresentation
 /// Inside a Card in Card, the outer Card's inputs and outputs are drawn as
 /// bars above and below the inner graph.
 struct GraphCanvas: View {
+  @Environment(\.invocationHighlights) private var invocationHighlights
   @Environment(\.openWindow) private var openWindow
   @Environment(AppPreferences.self) private var prefs
   @Environment(\.colorScheme) private var colorScheme
@@ -1054,6 +1055,14 @@ struct GraphCanvas: View {
                                 onHistory: { openWindow(id: "card", value: CardRef(path: session.identity.url.path, card: k, category: .executions)) })
             .id(session.currentRunId)
             .offset(x: -4, y: -8)
+        }
+      }
+      .overlay {
+        if let role = invocationHighlights[k] {
+          RoundedRectangle(cornerRadius: 10 * zoom)
+            .stroke(role.color, lineWidth: role == .focus ? 4 : 2)
+            .padding(-3)
+            .allowsHitTesting(false)
         }
       }
       .contentShape(CardNodeView.hitShape(data, zoom: zoom, newPorts: session.isEditable))
