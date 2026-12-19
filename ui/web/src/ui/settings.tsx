@@ -13,7 +13,7 @@ import { api, onServerEvent } from '../api'
 import { app } from '../model/app'
 import { guide } from '../model/guide'
 import { Skill } from '../model/chat'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import {
   bindingLabel, CANVAS_ONLY, EDITOR_THEME_LABELS, EditorTheme, eventBinding, Motion, MOTION_LABELS, prefs,
   SEND_KEY_LABELS, SendKey, SHORTCUT_ACTIONS, SHORTCUT_TITLES, ShortcutAction, Theme, THEME_LABELS,

@@ -1,19 +1,19 @@
 // Bottom panel: the whole run log, the run's Cards on a time axis, or a
 // terminal in the project's folder. A Card's log is shown by stage.
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { LOG_READ_BYTES, readLogFile } from '../model/logWindow'
-import { STAGE_INFO, Stage, unreachedStage } from '../model/canvasKit'
+import { Stage, unreachedStage } from '../model/canvasKit'
 import { pipelineSection, PipelineStep, StagePipeline, stagePipeline } from '../model/stagePipeline'
-import { useObserve } from '../model/observable'
-import { CardKey, key, path } from '../model/documentValues'
+import { useObserve } from './useObserve'
+import { key, path } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
-import { cardState, executionActivityText, runState, StageRecord, stageRecords, TimelineEntry } from '../model/cardRunState'
+import { cardState, executionActivityText, runState, StageRecord, stageRecords } from '../model/cardRunState'
 import { formatDuration, formatMillis, formatShortDuration } from '../model/format'
-import { type Checkpoint, checkpointOf } from '../model/checkpoints'
+import { mountTimeline, type TimelineOptions } from './dom/timeline'
 import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
-import { D, R, RPCClient, RPCFailure, s, segs, rpcErrorText } from '../wire/rpc'
+import { D, R, RPCFailure, s, rpcErrorText } from '../wire/rpc'
 import { buildDiagnosticText, failureText } from '../model/workerSelection'
-import { Button, download, Empty, Select, Spinner } from './controls'
+import { Button, download, Empty, Select } from './controls'
 import { LogSource, LogText, useLogStream } from './logWindowView'
 import { Icon } from './icons'
 import { StageDot } from './cardNode'
@@ -91,7 +91,7 @@ function RunPanel({ workspace, session, tab }: { workspace: Workspace; session: 
     }
   }, [session.currentRunId])
   const p = workspace.bottomPanel
-  const cards = [...session.resolution.keys()].sort()
+  const cards = p === 'log' ? [...session.resolution.keys()].sort() : []
   return (
     <>
       <div className="panel-bar">
@@ -448,242 +448,15 @@ export function StageLogView({ session, runId, card, invocation, focus }: {
   )
 }
 
-// ---- Timeline ----------------------------------------------------------------------------
-
-const LABEL_WIDTH = 170
-const ROW_HEIGHT = 18
-const STAGE_COLORS: Partial<Record<Stage, string>> = {
-  [Stage.prepare]: 'var(--indigo)', [Stage.evaluate]: 'var(--cyan)', [Stage.build]: 'var(--blue)',
-  [Stage.execute]: 'var(--green)', [Stage.validate]: 'var(--mint)', [Stage.save]: 'var(--teal)',
-}
-
-/** Invocations of one run on a shared time axis, one row per Card, each bar
- *  split into its stages. Drag over a time range to zoom into it, scroll
- *  sideways to move along time, "All" to see the whole run again. Hover a bar
- *  for its Card, invocation, stage and times; click it to show the Card. */
-export async function* timelinePages(rpc: Pick<RPCClient, 'latestInvocations' | 'invocations'>, run: string) {
-  const latest = await rpc.latestInvocations(run)
-  for (const summary of latest.records) {
-    const card = segs(summary.card)
-    let cursor: string | null = null
-    do {
-      const page: R.InvocationPageT = await rpc.invocations(run, card, cursor)
-      yield page.records.map(r => ({
-        card: key(card), invocation: r.invocation ?? 0n, state: r.state,
-        startedAt: r.startedAt !== null ? Number(r.startedAt) : undefined,
-        endedAt: r.endedAt !== null ? Number(r.endedAt) : undefined, stages: stageRecords(r.stages),
-      }))
-      cursor = s(page.nextCursor) || null
-    } while (cursor)
-  }
-}
-
-function RunTimelineView({ session, runId, run, onSelect }: { session: ProjectSession; runId?: string; run?: R.RunStatusT; onSelect: (k: CardKey, invocation?: bigint) => void }) {
-  const [entries, setEntries] = useState<TimelineEntry[]>([])
-  const [reached, setReached] = useState<Checkpoint[]>([])
-  const [loading, setLoading] = useState(false)
-  /** Shown time range in ms from the start of the run (undefined: the whole run). */
-  const [range, setRange] = useState<[number, number]>()
-  const [drag, setDrag] = useState<[number, number]>()
-  const [hover, setHover] = useState<{ x: number; y: number }>()
-  const [width, setWidth] = useState(400)
-  const [, tick] = useState(0)
-  const chartRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!session.runActive) return
-    const t = setInterval(() => tick((x) => x + 1), 500)
-    return () => clearInterval(t)
-  }, [session.runActive])
-  useEffect(() => {
-    const el = chartRef.current
-    if (!el) return
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth || 400))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  const live = runId !== undefined && runId === session.currentRunId && session.runActive
-  const rpc = session.rpc
-  const [readError, setReadError] = useState<string>()
-  useEffect(() => {
-    setRange(undefined)
-    setEntries([])
-    setReadError(undefined)
-    setLoading(false)
-    if (!runId || !rpc || live) return
-    let alive = true
-    setLoading(true)
-    void (async () => {
-      try {
-        for await (const page of timelinePages(rpc, runId)) {
-          if (!alive) return
-          setEntries(entries => entries.concat(page))
-        }
-      } catch (error) {
-        if (alive) setReadError(rpcErrorText(error))
-      } finally {
-        if (alive) setLoading(false)
-      }
-    })()
-    return () => { alive = false }
-  }, [runId, rpc, live])
+function RunTimelineView(props: TimelineOptions) {
+  const root = useRef<HTMLDivElement>(null)
+  const latest = useRef(props)
+  const { session, runId } = props
   const current = runId !== undefined && runId === session.currentRunId
-  useEffect(() => {
-    setReached([])
-    if (!runId || !rpc || current) return
-    let alive = true
-    void Promise.resolve().then(() => rpc.checkpoints(runId))
-      .then((points) => { if (alive) setReached(points.map((p) => checkpointOf(runId, p))) }).catch(() => {})
-    return () => { alive = false }
-  }, [runId, rpc, current])
-
-  const list = live ? session.timeline : entries
-  const flags = current ? session.checkpoints : reached
-  if (readError) return <div role="alert">{readError}</div>
-  if (!list.length) {
-    return loading ? <div className="center-fill"><Spinner /></div>
-      : <Empty title={L('実行状況はありません')} icon="chart.bar.xaxis" description={L('実行を選ぶか、実行してください。')} />
-  }
-  const rows = [...new Set(list.map((e) => e.card))].sort()
-  const rowIndex = new Map(rows.map((k, i) => [k, i]))
-  // The axis starts when the run was accepted and ends when it ended (or
-  // now, on the core's clock), like the elapsed time of the run control.
-  const status = current ? session.runStatus : run
-  const now = session.coreNow()
-  const starts = list.map((e) => e.startedAt).filter((x): x is number => x !== undefined)
-  const start = status?.acceptedAt !== null && status?.acceptedAt !== undefined ? Number(status.acceptedAt) : starts.length ? Math.min(...starts) : 0
-  const lastEnd = Math.max(start, ...list.map((e) => e.endedAt ?? (live ? now : e.startedAt ?? start)))
-  const statusEnd = status?.endedAt !== null && status?.endedAt !== undefined ? Number(status.endedAt) : live ? now : lastEnd
-  const end = Math.max(start + 1, statusEnd, lastEnd)
-  const total = end - start
-  const shown = range ?? [0, total]
-  const span = Math.max(1, shown[1] - shown[0])
-  const x = (t: number) => ((t - start - shown[0]) / span) * width
-
-  const hit = (p: { x: number; y: number }): TimelineEntry | undefined => {
-    const row = Math.floor(p.y / ROW_HEIGHT)
-    return [...list].reverse().find((e) => {
-      if (rowIndex.get(e.card) !== row || e.startedAt === undefined) return false
-      const x0 = x(e.startedAt), x1 = Math.max(x0 + 2, x(e.endedAt ?? e.startedAt))
-      return p.x >= x0 - 2 && p.x <= x1 + 2
-    })
-  }
-  const hovered = hover && !drag ? hit(hover) : undefined
-  const describe = (e: TimelineEntry) => {
-    const lines = [L('{0} · 実行 #{1} · {2}', session.displayName(e.card), e.invocation, cardState(e.state).label)]
-    if (e.startedAt !== undefined && e.endedAt !== undefined) lines.push(L('全体 ') + formatDuration((e.endedAt - e.startedAt) / 1000))
-    for (const st of e.stages) if (st.start !== undefined && st.end !== undefined) lines.push(`${STAGE_INFO[st.stage].label}: ` + formatDuration((st.end - st.start) / 1000))
-    return lines.join('\n')
-  }
-  const local = (e: React.MouseEvent) => {
-    const r = chartRef.current!.getBoundingClientRect()
-    return { x: e.clientX - r.left, y: e.clientY - r.top }
-  }
-  const down = (e: React.MouseEvent) => {
-    if (e.button !== 0) return
-    const p0 = local(e)
-    let moved = false
-    const move = (m: MouseEvent) => {
-      const r = chartRef.current?.getBoundingClientRect()
-      if (!r) return
-      const px = m.clientX - r.left
-      if (Math.abs(px - p0.x) >= 4) moved = true
-      if (moved) setDrag([p0.x, px])
-    }
-    const up = (m: MouseEvent) => {
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', up)
-      setDrag(undefined)
-      const r = chartRef.current?.getBoundingClientRect()
-      if (!r) return
-      const px = m.clientX - r.left
-      if (!moved) {
-        const h = hit(p0)
-        if (h) onSelect(h.card)
-        return
-      }
-      const a = Math.min(p0.x, px), b = Math.max(p0.x, px)
-      if (b - a > 6) {
-        const lo = shown[0] + (a / width) * span, hi = shown[0] + (b / width) * span
-        setRange([Math.max(0, lo), Math.max(lo + 1, hi)])
-      }
-    }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', up)
-  }
-  // Sideways scroll moves along time (only when zoomed in).
-  const wheel = (e: React.WheelEvent) => {
-    if (!range) return
-    const dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0
-    if (!dx) return
-    const shift = (dx / Math.max(width, 1)) * span
-    const lo = Math.min(Math.max(0, range[0] + shift), Math.max(0, total - span))
-    setRange([lo, lo + span])
-  }
-
-  return (
-    <div className="timeline">
-      <div className="timeline-head">
-        <span className="caption2 secondary mono-digits" style={{ width: LABEL_WIDTH, textAlign: 'right' }}>{formatDuration(shown[0] / 1000)}</span>
-        <span className="spacer" />
-        <span className="caption2 tertiary">{L('ドラッグで範囲を拡大・横スクロールで移動')}</span>
-        <Button small disabled={!range} help={L('Run 全体（受付から終了まで {0}）を表示', formatDuration(total / 1000))} onClick={() => setRange(undefined)}>{L('全体')}</Button>
-        <span className="caption2 secondary mono-digits">{formatDuration(shown[1] / 1000) + (live && !range ? L('（実行中）') : '')}</span>
-      </div>
-      <div className="timeline-scroll">
-        <div className="row">
-          <div className="timeline-labels" style={{ width: LABEL_WIDTH }}>
-            {rows.map((k) => {
-              const n = list.filter((e) => e.card === k).length
-              return (
-                <div key={k} className="timeline-label caption" style={{ height: ROW_HEIGHT }} title={k} onClick={() => onSelect(k)}>
-                  <span className="ellipsis flex1">{session.displayName(k)}</span>
-                  {n > 1 && <span className="secondary mono-digits">×{n}</span>}
-                </div>
-              )
-            })}
-          </div>
-          <div ref={chartRef} className="timeline-chart" style={{ height: rows.length * ROW_HEIGHT }}
-            onMouseMove={(e) => setHover(local(e))} onMouseLeave={() => setHover(undefined)} onMouseDown={down} onWheel={wheel}>
-            <svg width={width} height={rows.length * ROW_HEIGHT}>
-              {rows.map((_, i) => i % 2 === 1 && <rect key={i} x={0} y={i * ROW_HEIGHT} width={width} height={ROW_HEIGHT} className="timeline-stripe" />)}
-              {list.map((e) => {
-                const row = rowIndex.get(e.card)
-                if (row === undefined || e.startedAt === undefined) return null
-                const f = e.endedAt ?? (live ? now : e.startedAt)
-                const x0 = x(e.startedAt), x1 = Math.max(x0 + 2, x(f))
-                if (x1 < 0 || x0 > width) return null
-                const y = row * ROW_HEIGHT + 3, h = ROW_HEIGHT - 6
-                return (
-                  <g key={`${e.card}#${e.invocation}`}>
-                    <rect x={x0} y={y} width={x1 - x0} height={h} rx={2} style={{ fill: `var(--${cardState(e.state).color})`, opacity: 0.35 }} />
-                    {e.stages.map((st, i) => {
-                      if (st.start === undefined) return null
-                      const b = st.end ?? (live ? now : st.start)
-                      const sx0 = x(st.start), sx1 = Math.max(sx0 + 1, x(b))
-                      return <rect key={i} x={sx0} y={y} width={sx1 - sx0} height={h} style={{ fill: STAGE_COLORS[st.stage] ?? 'var(--gray)', opacity: 0.85 }} />
-                    })}
-                  </g>
-                )
-              })}
-              {drag && <rect x={Math.min(drag[0], drag[1])} y={0} width={Math.abs(drag[1] - drag[0])} height={rows.length * ROW_HEIGHT} className="timeline-drag" />}
-            </svg>
-            {flags.map((f) => {
-              const fx = x(f.reachedAt)
-              if (fx < 0 || fx > width) return null
-              return (
-                <button type="button" key={`${f.card}#${f.invocation}`} className="timeline-flag" style={{ left: fx, height: rows.length * ROW_HEIGHT }}
-                  title={[f.title, f.body, formatMillis(f.reachedAt)].filter(Boolean).join('\n')} aria-label={L('チェックポイント {0}', f.title)}
-                  onMouseDown={(e) => e.stopPropagation()} onClick={() => onSelect(f.card, f.invocation)}>
-                  <Icon name="flag" size={10} /><span>{f.title}</span>
-                </button>
-              )
-            })}
-            {hovered && hover && (
-              <div className="timeline-tip caption" style={{ left: Math.min(hover.x + 12, Math.max(0, width - 260)), top: hover.y + 12 }}>{describe(hovered)}</div>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  )
+  useLayoutEffect(() => { latest.current = props })
+  useLayoutEffect(() => mountTimeline(root.current!, {
+    session, runId, get run() { return latest.current.run },
+    onSelect: (card, invocation) => latest.current.onSelect(card, invocation),
+  }), [session, runId, session.rpc, current, current && session.runActive, props.run?.acceptedAt, props.run?.endedAt])
+  return <div className="timeline" ref={root} />
 }

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { L } from '../i18n'
 import { ChatGPTSignInModel } from '../model/chatgpt'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { Button, Row, Section, Select, Sheet, TextField } from './controls'
 import { Icon } from './icons'
 

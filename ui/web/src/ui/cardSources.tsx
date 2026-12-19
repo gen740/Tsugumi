@@ -3,7 +3,7 @@
 import { ReactNode, useEffect, useState } from 'react'
 import * as H from '../../shared/gen/tsugumi/host'
 import { hostCall } from '../wire/host'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { prefs } from '../model/prefs'
 import { path } from '../model/documentValues'
 import type { CardEditorModel } from '../model/cardEditor'

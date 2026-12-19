@@ -13,7 +13,7 @@ page.window ??= globalThis
 page.matchMedia ??= () => ({ matches: false, addEventListener() {} })
 page.EventSource ??= class { addEventListener() {} close() {} }
 const { ProjectSession } = await import('../src/model/session')
-const { InlineParamEdit, RevisionEdit } = await import('../src/ui/revisionEdit')
+const { InlineParamEdit, RevisionEdit } = await import('../src/model/revisionEdit')
 
 function deferred<T>() {
   let resolve!: (value: T) => void

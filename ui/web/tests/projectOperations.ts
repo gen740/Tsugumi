@@ -236,7 +236,7 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
 // The remaining editor/form/selection paths share the operation transport.
 {
   const { CardEditorModel } = await import('../src/model/cardEditor')
-  const { RevisionEdit } = await import('../src/ui/revisionEdit')
+  const { RevisionEdit } = await import('../src/model/revisionEdit')
   const s = new ProjectSession('/test', 'cutover', 'test') as any
   s.projectId = 'p'; s.client = {}; s.connected = true
   s.refreshDerivedLayout = () => {}

@@ -10,6 +10,12 @@ import { formatShortDuration } from './format'
 
 const ENDED = [D.CardState.succeeded, D.CardState.failed, D.CardState.cancelled, D.CardState.skipped, D.CardState.blocked]
 
+// A phase can recur. Read the last matching record without copying the
+// invocation's stage array for every circle, log step and hover.
+function latestStage(records: StageRecord[], stage: Stage) {
+  for (let i = records.length - 1; i >= 0; i--) if (records[i].stage === stage) return records[i]
+}
+
 /** The latest invocation's stages from the stages the core recorded. Stages
  *  it did not reach are "pending" while it runs and "not run" once it ended.
  *  On a worker, workerStages decides the build and execution circles. */
@@ -19,7 +25,7 @@ export function stageProgressOf(st: CardRunState, code: boolean): StageProgress 
     const parts: StageStatus[] = []
     let seconds: number | undefined
     for (const sp of stageParts(shown)) {
-      const r = [...st.stages].reverse().find((x) => x.stage === sp)
+      const r = latestStage(st.stages, sp)
       if (!r) {
         parts.push(ended ? 'notRun' : 'pending')
         continue
@@ -36,7 +42,10 @@ export function stageProgressOf(st: CardRunState, code: boolean): StageProgress 
     }
     return { stage: shown, status: mergeStageStatus(parts, ended), seconds }
   })
-  const failedPart = [...st.stages].reverse().find((x) => x.outcome === D.StageOutcome.failed || x.outcome === D.StageOutcome.cancelled)?.stage
+  let failedPart: Stage | undefined
+  for (const record of st.stages) {
+    if (record.outcome === D.StageOutcome.failed || record.outcome === D.StageOutcome.cancelled) failedPart = record.stage
+  }
   return onWorker({ items, failedPart }, workerStages(st.stages, st.executionService, ended ? undefined : st, st.executionLastActivity, st.cached ? true : undefined))
 }
 
@@ -88,7 +97,7 @@ export function formatAgo(seconds: number): string {
 export function stagePipeline(stages: Stage[], records: StageRecord[], service: string | undefined,
   live: CardRunState | undefined, now: number, lastActivity?: D.ExecutionActivity, cpuMs?: number, buildCached?: boolean,
   cardState?: D.CardState): StagePipeline {
-  const record = (st: Stage) => [...records].reverse().find((r) => r.stage === st)
+  const record = (st: Stage) => latestStage(records, st)
   const seconds = (r: StageRecord | undefined) => {
     if (r?.start === undefined) return undefined
     if (r.end !== undefined) return (r.end - r.start) / 1000
@@ -201,7 +210,7 @@ function workerStages(records: StageRecord[], service: string | undefined, live:
   lastActivity?: D.ExecutionActivity, buildCached?: boolean): WorkerStages {
   const remote = !!service && service !== 'local'
   const activity = executionActivityText(live)
-  const execute = [...records].reverse().find((r) => r.stage === Stage.execute)
+  const execute = latestStage(records, Stage.execute)
   const w: WorkerStages = { onWorker: false, buildWaiting: false, executeWaiting: false, remote, endedInBuild: false }
   if (!remote || !execute || records.some((r) => r.stage === Stage.build)) {
     // The build was the core's own (or kept): only the execution can wait.

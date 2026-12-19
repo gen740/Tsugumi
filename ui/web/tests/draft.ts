@@ -94,6 +94,21 @@ const ports = (s: Session, k: string) => {
 }
 
 {
+  // A blur can start a write while text is still arriving. Save the second
+  // edit against the new README and share the in-flight task across callers.
+  const s = session()
+  const a = await s.addCard('draft', [], { x: 0, y: 0 })
+  await s.save()
+  await s.startDraftEdit(a)
+  s.setDraftEdit({ content: 'first' })
+  const saving = s.finishDraftEdit()
+  s.setDraftEdit({ content: 'second' })
+  await Promise.all([saving, s.finishDraftEdit()])
+  assert.equal(s.inlineDraft, undefined)
+  assert.equal(str(get(s.cardMeta(a), 'content')), 'second')
+}
+
+{
   // Draft wires use the middle of each side.
   const s = session()
   const a = await s.addCard('draft', [], { x: 0, y: 0 }), b = await s.addCard('draft', [], { x: 300, y: 0 })

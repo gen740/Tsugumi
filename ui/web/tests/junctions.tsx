@@ -5,7 +5,6 @@ import { cardIds } from './cardIds'
 // or adds and removes it from the Card's menu (also on an output with two inputs,
 // where Arrange keeps it), and the connections never change.
 import assert from 'node:assert/strict'
-import { renderToStaticMarkup } from 'react-dom/server.browser'
 import type { Workspace } from '../src/model/workspace'
 import { arr, get, parse, serialize } from '../shared/json'
 
@@ -19,7 +18,7 @@ const { ProjectSession } = await import('../src/model/session')
 const { junctionPlace } = await import('../src/model/junctions')
 const { WorkflowTab } = await import('../src/model/workspace')
 const { prefs } = await import('../src/model/prefs')
-const { cardMenu, GraphCanvas } = await import('../src/ui/canvas')
+const { cardMenu } = await import('../src/ui/dom/canvas')
 const { layoutView } = await import('../src/model/documents')
 const { layoutFixture } = await import('./documentFixture')
 const originalGrid = prefs.showGrid
@@ -77,13 +76,6 @@ assert.deepEqual(s.junctionOutputs(pair), ['out'], 'two inputs can branch at one
   const bounds = scene.bounds()!
   const c = cv.camera
   assert.ok(bounds.x * c.zoom + c.x >= 0 && (bounds.x + bounds.width) * c.zoom + c.x <= cv.size.width, 'the arranged graph is in view')
-  // The canvas draws it as a dot that is no Card.
-  const { error } = console
-  console.error = () => {}
-  const html = renderToStaticMarkup(<GraphCanvas workspace={{} as Workspace} session={s} tab={tab} />)
-  console.error = error
-  assert.ok(html.includes(`data-junction="${source}.out"`))
-  assert.ok(!html.includes(`data-junction="${pair}.out"`))
 }
 
 {

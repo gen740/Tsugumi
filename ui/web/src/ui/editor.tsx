@@ -4,7 +4,7 @@
 // browser's own. Undo belongs to one document: switching documents never
 // carries it (or the selection) over.
 import { CSSProperties, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { prefs } from '../model/prefs'
 import { L } from '../i18n'
 

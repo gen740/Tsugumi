@@ -1,7 +1,7 @@
 // The Comments category (`notes`) of the Card settings window: what the
 // user and the Agent write about the Card.
 import { useState } from 'react'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { CardKey } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
 import { CardComment, commentDone } from '../model/cardComments'
@@ -9,7 +9,8 @@ import { arr, get, isObj, obj, str } from '../../shared/json'
 import { Button, Disclosure, TextField } from './controls'
 import { Icon } from './icons'
 import { L } from '../i18n'
-import { InlineParamEdit, RevisionEditNotice } from './revisionEdit'
+import { InlineParamEdit } from '../model/revisionEdit'
+import { RevisionEditNotice } from './revisionEdit'
 
 /** Whose comment this is, when it is not simply one of the user's. */
 function CommentRecord({ comment: c }: { comment: CardComment }) {

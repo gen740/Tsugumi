@@ -1,7 +1,7 @@
 // The Card window's Log and Dependencies categories.
 import { useEffect, useState } from 'react'
 import { L } from '../i18n'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { ProjectSession } from '../model/session'
 import { path } from '../model/documentValues'
 import { formatMillis } from '../model/format'

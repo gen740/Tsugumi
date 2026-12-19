@@ -293,6 +293,7 @@
   "Workflow 設定 · {0}": "Workflow settings · {0}",
   "Workflow 階層": "Workflow Hierarchy",
   "_card.json（設定・入力）": "_card.json (settings, inputs)",
+  "Draft を保存できません。Card の README.md を確認してください。": "Could not save the Draft. Check the Card's README.md.",
   "README.md（説明と内容、任意）": "README.md (description and contents; optional)",
   "README.md（説明・計画、任意）": "README.md (description and plan; optional)",
   "_outputs.fbs で定義した型から選びます（_outputs.fbs に書き戻します）": "Chosen from the types defined in _outputs.fbs (written back to _outputs.fbs)",

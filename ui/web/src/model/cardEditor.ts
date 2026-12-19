@@ -13,7 +13,7 @@ import { arr, bool, clone, get, isObj, J, jeq, numText, serialize, str } from '.
 import { R, s, sha256Hex, rpcErrorText } from '../wire/rpc'
 import { L } from '../i18n'
 import { splitCardNotes } from './documents'
-import { RevisionEdit } from '../ui/revisionEdit'
+import { RevisionEdit } from './revisionEdit'
 
 /** Whether a source file's content is known. A file that could not be read
  *  is never shown or treated as an empty file. */

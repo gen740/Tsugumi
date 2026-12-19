@@ -1,6 +1,6 @@
 import type { EnvPublicState } from '../wire/environment'
 import type { H } from '../wire/hostLayout'
-import type { RevisionEdit } from '../ui/revisionEdit'
+import type { RevisionEdit } from './revisionEdit'
 import type { CardKey } from './documentValues'
 
 /** A Draft being written on its Card: its content as typed so far. */
