@@ -9,22 +9,22 @@ import { attr, html, lineIcon, svg, text } from './elements'
 import { cardAppearance, checkpointMark, GEAR_PATH, portHelp, portLabel, runText, stageHelp, statusLine } from './cardVisuals'
 import { cardStateStage, colorVar, dotDrawing, sectionStatus, SECTION_STATUS_LABEL } from './stage'
 
-function stageDot(status: StageStatus, waiting = false) {
-  const dot = dotDrawing(status, 9, waiting)
+export function stageDot(status: StageStatus, waiting = false, size = 9) {
+  const dot = dotDrawing(status, size, waiting)
   if ('ring' in dot) {
     const el = html('span', dot.ring)
-    Object.assign(el.style, { borderWidth: dot.width + 'px', borderColor: dot.border, borderTopColor: dot.arc, borderRightColor: dot.arc })
+    Object.assign(el.style, { width: size + 'px', height: size + 'px', borderWidth: dot.width + 'px', borderColor: dot.border, borderTopColor: dot.arc, borderRightColor: dot.arc })
     return el
   }
   const { r, radius, fill, stroke, line, center, d, ink, weight } = dot
-  const el = svg('svg', { class: 'cv-dot-mark cv-dot-' + status, width: 9, height: 9, 'aria-hidden': 'true' })
+  const el = svg('svg', { class: 'cv-dot-mark cv-dot-' + status, width: size, height: size, 'aria-hidden': 'true' })
   const circle = svg('circle', { cx: r, cy: r, r: radius, fill })
   if (stroke) {
     attr(circle, 'stroke', stroke)
     attr(circle, 'stroke-width', line)
   }
   el.append(circle)
-  if (center) el.append(svg('circle', { cx: r, cy: r, r: 1.8, fill: center }))
+  if (center) el.append(svg('circle', { cx: r, cy: r, r: size * 0.2, fill: center }))
   if (d) el.append(svg('path', { d, stroke: ink, 'stroke-width': weight, 'stroke-linecap': 'round' }))
   return el
 }

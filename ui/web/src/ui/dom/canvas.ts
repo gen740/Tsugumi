@@ -18,11 +18,12 @@ import { type MenuItem, newCardItems, type TemplatePlacement } from '../menu'
 import { boundaryBar, groupFrame, noteColor, noteFontSize, place, stickyNote, tint } from './annotations'
 import { CanvasCard } from './card'
 import { gridStyle } from './cardVisuals'
+import { detailsBubble, hoverContent, type HoverTarget } from './details'
+import { cardSearch } from './find'
 import { attr, html, lineIcon, svg, text } from './elements'
 import { drive as follow } from './gestures'
 import { WireLayer } from './wires'
 
-export type HoverTarget = { kind: 'card'; k: CardKey } | { kind: 'wire'; i: number }
 const sameTarget = (a?: HoverTarget, b?: HoverTarget) =>
   a === b || (!!a && !!b && a.kind === b.kind && (a.kind === 'card' ? a.k === (b as { k: CardKey }).k : a.i === (b as { i: number }).i))
 
@@ -104,8 +105,6 @@ export interface CanvasOverlay {
   scene: Scene
   batches: CardKey[]
   notes: NoteContent[]
-  shown?: HoverTarget
-  bubbleAt: Pt
 }
 interface CanvasOptions {
   workspace: Workspace
@@ -197,7 +196,7 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
   const focus = () => root.focus({ preventScroll: true })
 
   const onWheel = (e: WheelEvent) => {
-    if ((e.target as HTMLElement).closest('.cv-find, .cv-draft-edit')) return
+    if ((e.target as HTMLElement).closest('.cv-find, .cv-draft-edit, .cv-bubble-host.takes')) return
     e.preventDefault()
     clearHover()
     const r = root.getBoundingClientRect()
@@ -218,6 +217,41 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
 
   // ---- Hover details ----
 
+  const search = cardSearch(root, session, tab, cv)
+  search.input.oninput = () => {
+    cv.set('findText', search.input.value)
+    search.update(scene.cardKeys, false)
+  }
+  const bubble = html('div', 'cv-bubble-host')
+  bubble.onpointerdown = bubble.ondblclick = e => e.stopPropagation()
+  let displayed: HoverTarget | undefined
+  let width = 0, height = 0
+  function showDetails(target: HoverTarget | undefined, at: Pt, refresh: boolean) {
+    if (!target) {
+      if (displayed) {
+        bubble.remove()
+        bubble.replaceChildren()
+        displayed = undefined
+      }
+      return
+    }
+    if (refresh || !sameTarget(displayed, target)) {
+      displayed = target
+      const content = hoverContent(session, scope, target, workspace)
+      bubble.classList.toggle('takes', !!content.openLog)
+      bubble.replaceChildren(detailsBubble(content))
+      if (!bubble.parentNode) root.append(bubble)
+      width = bubble.offsetWidth
+      height = bubble.offsetHeight
+    }
+    const position = (p: number, size: number, limit: number) => {
+      const origin = p + 14 + size > limit - 6 ? p - 14 - size : p + 14
+      return Math.max(6, Math.min(origin, limit - size - 6)) + 'px'
+    }
+    bubble.style.left = position(at.x, width, cv.size.width)
+    bubble.style.top = position(at.y, height, cv.size.height)
+  }
+
   const clearHover = () => {
     clearTimeout(hoverTimer)
     wanted = undefined
@@ -228,8 +262,7 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
     pointer = p
     if (interacting()) return clearHover()
     // On the way to details that take the pointer, and inside them, they stay.
-    const bubble = hover && root.querySelector('.cv-bubble-host.takes')
-    if (bubble) {
+    if (bubble.parentNode && bubble.classList.contains('takes')) {
       const at = bubble.getBoundingClientRect(), r = root.getBoundingClientRect()
       if (p.x + r.left >= at.left - 14 && p.x + r.left <= at.right + 14 &&
           p.y + r.top >= at.top - 14 && p.y + r.top <= at.bottom + 14) return
@@ -811,6 +844,7 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
 
   let batches: CardKey[] = []
   let noteContent: NoteContent[] = []
+  let editingNote: string | undefined, editingGroup: string | undefined
   let lastNoteDrag: typeof noteDrag
   let lastWidth = -1, lastHeight = -1
   function draw() {
@@ -853,7 +887,8 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
     if (progress !== undefined) schedule()
     if (refresh) drawFrames()
     if (refresh || cameraChanged) batches = drawCards(refresh)
-    if (refresh || noteDrag !== lastNoteDrag) {
+    const notesChanged = refresh || noteDrag !== lastNoteDrag
+    if (notesChanged) {
       noteContent = drawNotes()
       lastNoteDrag = noteDrag
     }
@@ -879,7 +914,14 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
       const r = scene.cardRect(shown.k)
       bubbleAt = screen({ x: r.x + r.width, y: r.y })
     }
-    options.overlay?.({ scene, batches, notes: noteContent, shown, bubbleAt })
+    search.update(scene.cardKeys, refresh)
+    showDetails(shown, bubbleAt, refresh || cameraChanged)
+    const editorsChanged = editingNote !== cv.editingNote || editingGroup !== cv.editingGroup
+    if (notesChanged || cameraChanged || editorsChanged) {
+      editingNote = cv.editingNote
+      editingGroup = cv.editingGroup
+      options.overlay?.({ scene, batches, notes: noteContent })
+    }
   }
 
   remove.onclick = () => {
@@ -897,7 +939,10 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
     if (!root.contains(e.relatedTarget as Node)) setSpaceHeld(false)
   }, { signal })
   root.addEventListener('pointerdown', onPointerDownCapture, { capture: true, signal })
-  root.addEventListener('pointermove', e => track(local(e)), { signal })
+  root.addEventListener('pointermove', e => {
+    if (search.el.contains(e.target as Node)) clearHover()
+    else track(local(e))
+  }, { signal })
   root.addEventListener('pointerleave', clearHover, { signal })
   root.addEventListener('wheel', onWheel, { passive: false, signal })
   root.addEventListener('dragover', e => {
@@ -932,6 +977,8 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
     if (frame !== undefined) cancelAnimationFrame(frame)
     observer.disconnect()
     noteObserver.disconnect()
+    search.el.remove()
+    bubble.remove()
     layers.forEach(el => el.remove())
     root.classList.remove('cv-grab')
     root.removeAttribute('data-canvas-zoom')

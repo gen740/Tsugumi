@@ -3,6 +3,10 @@ import { ProjectSession } from '../src/model/session'
 import { canvasFor } from '../src/model/canvas'
 import { Workspace, WorkflowTab } from '../src/model/workspace'
 import { mountCanvas } from '../src/ui/dom/canvas'
+import { detailsBubble } from '../src/ui/dom/details'
+import { L } from '../src/i18n'
+import { Stage } from '../src/model/canvasKit'
+import { mountSidebar } from '../src/ui/dom/sidebar'
 import { mountTimeline } from '../src/ui/dom/timeline'
 import { D, R } from '../src/wire/rpc'
 import { cardFixture, projectFixture } from './documentFixture'
@@ -37,7 +41,8 @@ async function test() {
   const cv = canvasFor(session, tab)
   cv.setCamera({ x: 0, y: 0, zoom: 0.39 }, false)
   const root = document.getElementById('canvas')!
-  const dispose = mountCanvas(root, { session, tab, workspace: new Workspace(), menu() {}, template() {} })
+  let overlays = 0
+  const dispose = mountCanvas(root, { session, tab, overlay() { overlays++ }, workspace: new Workspace(), menu() {}, template() {} })
   await settle()
   const card = root.querySelector<HTMLElement>('[data-guide="card:source"]')
   check(card && card.closest('[data-canvas-zoom="0.39"]'), 'Guide can find a zoomed Card')
@@ -68,6 +73,61 @@ async function test() {
   await settle()
   check(!pathLayer.hasAttribute('d'), 'An escaped wire stays cancelled')
   window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2 }))
+  await settle()
+  const sidebar = document.createElement('div')
+  const disposeSidebar = mountSidebar(sidebar, session, tab, new Workspace(), () => {}, () => {})
+  const options = sidebar.querySelectorAll<HTMLElement>('[role="option"]')
+  check(options.length === ids.length && options[0].classList.contains('selected'), 'Sidebar shows the current scope')
+  options[1].dispatchEvent(new MouseEvent('click', { shiftKey: true }))
+  await settle()
+  check(tab.selection.size === 2 && options[1].getAttribute('aria-selected') === 'true', 'Sidebar extends the selection')
+  options[1].dispatchEvent(new MouseEvent('click', { shiftKey: true }))
+  await settle()
+  const before = overlays
+  const rect = card.getBoundingClientRect()
+  const move = (offset: number) => root.dispatchEvent(new PointerEvent('pointermove', {
+    clientX: rect.x + rect.width / 2 + offset, clientY: rect.y + rect.height / 2, bubbles: true,
+  }))
+  move(0)
+  await wait(500)
+  await settle()
+  const bubble = root.querySelector('.cv-bubble')
+  check(bubble, 'Hover shows Card details')
+  for (let i = 1; i <= 6; ++i) {
+    move(i)
+    await frame()
+  }
+  check(bubble === root.querySelector('.cv-bubble') && before === overlays, 'Pointer motion only moves the mounted bubble')
+  root.dispatchEvent(new PointerEvent('pointerleave'))
+  await settle()
+  cv.find()
+  await settle()
+  const field = root.querySelector<HTMLInputElement>('.cv-find-field')
+  check(field && document.activeElement === field, 'Find takes focus')
+  field.value = 'PaIR'
+  field.dispatchEvent(new InputEvent('input'))
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
+  await settle()
+  check(root.querySelectorAll('.cv-find-item').length === 1 && tab.selection.has('source'), 'Find respects IME composition')
+  check(before === overlays, 'Typing does not redraw the workbench')
+  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  await settle()
+  check(tab.selection.has('pair') && !field.isConnected && document.activeElement === root, 'Find selects and focuses the canvas')
+  cv.showDetails()
+  await settle()
+  check(root.querySelector('.cv-bubble')?.textContent?.includes('pair'), 'Keyboard details')
+  cv.set('details', undefined)
+  await settle()
+  check(!root.querySelector('.cv-bubble'), 'Close details')
+  let opened = false
+  const details = detailsBubble({ title: '<img>', symbol: 'link', subtitle: 'Card', recording: 'unrecordedUpstream',
+    description: 'description first', lines: ['comment last'], status: 'failed', statusColor: 'var(--stage-failed)',
+    stages: [{ stage: Stage.execute, status: 'failed' }], failure: '<img src=x>', openLog: () => { opened = true } })
+  check(details.textContent?.includes(['description first', L('入出力保存'), L('オン'), L('上流オフ'), 'comment last'].join('')), 'Recording and upstream status')
+  check(details.querySelector('.cv-bubble-stage .cv-dot-failed') && details.querySelector<HTMLElement>('.cv-bubble-stage .secondary')?.style.color === 'var(--stage-failed)', 'Failed stage')
+  check(details.querySelector('.cv-bubble-failure')?.textContent === '<img src=x>' && !details.querySelector('img'), 'Failure is plain text')
+  details.querySelector('button')?.click()
+  check(opened, 'Failure opens its invocation')
   await session.startDraftEdit('draft')
   await settle()
   const input = root.querySelector('textarea')
@@ -112,6 +172,7 @@ async function test() {
   await wait(120)
   const first = chart.querySelector('g rect')
   check(first, 'First live bar')
+  check(sidebar.querySelector('[role="option"]') === options[0] && options[0].textContent?.includes('#1'), 'Sidebar retains the Card row and updates the invocation')
   const row = session.timeline[0]
   const width = Number(first.getAttribute('width'))
   change('source', invocation(1n, 1100n, 1300n))
@@ -130,7 +191,11 @@ async function test() {
   check(label.textContent?.includes('×2'), 'Invocation count')
   label.click()
   check(selected === 'source', 'Timeline selection')
+  disposeSidebar()
+  session.changed()
   stop()
+  await settle()
+  check(!sidebar.childElementCount, 'Sidebar cleanup')
   check(!chart.childElementCount, 'Timeline cleanup')
   session.runStatus = Object.assign(new R.RunStatusT(), { runId: 'next' })
   change('source', invocation(1n, 1000n, 1200n))

@@ -1,5 +1,5 @@
 // Workbench overlays hosted above the independently mounted workflow surface.
-import { CSSProperties, ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { InlineParamEdit } from '../model/revisionEdit'
 import { RevisionEditNotice } from './revisionEdit'
@@ -7,25 +7,19 @@ import { app } from '../model/app'
 import { HelperBirds } from './helperBirds'
 import { WritingPanels } from './writingPanel'
 import { canvasFor } from '../model/canvas'
-import { CardNodeData, failedStage, markedStages, Pt, Stage, STAGE_INFO, STAGE_STATUS_LABEL, StageItem } from '../model/canvasKit'
-import { CardKey, key, portTypeName } from '../model/documentValues'
+import { type Pt } from '../model/canvasKit'
+import { key } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
-import { definitionIcon, KIND_LABEL, NOTE_COLORS } from '../model/cardDefinition'
-import { runStateStage } from '../model/cardRunState'
-import { formatDuration } from '../model/format'
+import { NOTE_COLORS } from '../model/cardDefinition'
 import { Workspace, WorkflowTab } from '../model/workspace'
 import { arr, dbl, get, J, JObj, obj, real, str } from '../../shared/json'
 import { showLog } from './actions'
-import { idleText, runText, StageDot } from './cardNode'
 import { BatchInvocations } from './batchInvocations'
 import { Button, Segmented, Sheet, showMenu, Stepper, TextField, Toggle } from './controls'
-import { Icon } from './icons'
-import { SECTION_STATUS_LABEL, stageStatusTextColor } from './statusSymbol'
 import { Markdown } from './markdown'
 import { L } from '../i18n'
-import { D } from '../wire/rpc'
 import { TemplatePicker, type TemplatePlacement } from './cardTemplates'
-import { type CanvasOverlay, type HoverTarget, mountCanvas } from './dom/canvas'
+import { type CanvasOverlay, mountCanvas } from './dom/canvas'
 import { noteColor, tint } from './dom/annotations'
 export { cardMenu } from './dom/canvas'
 
@@ -34,28 +28,14 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
   const root = useRef<HTMLDivElement>(null)
   const [templatePlacement, setTemplatePlacement] = useState<TemplatePlacement>()
   const [overlay, setOverlay] = useState<CanvasOverlay>()
-  const [bubbleSize, setBubbleSize] = useState({ width: 300, height: 120 })
-  const bubble = useRef<HTMLDivElement>(null)
-  const findField = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
   useLayoutEffect(() => mountCanvas(root.current!, {
     workspace, session, tab, menu: showMenu, template: setTemplatePlacement, overlay: setOverlay,
   }), [workspace, session, tab])
 
-  useEffect(() => {
-    if (cv.findText !== undefined) findField.current?.focus()
-  }, [cv.findRequest, cv.findText === undefined, !!overlay])
-
-  useLayoutEffect(() => {
-    const r = bubble.current?.getBoundingClientRect()
-    if (r && (Math.abs(r.width - bubbleSize.width) > 0.5 || Math.abs(r.height - bubbleSize.height) > 0.5)) setBubbleSize({ width: r.width, height: r.height })
-  })
-
   const scene = overlay?.scene
   const scope = tab.scope
   const screen = (p: Pt) => cv.screen(p)
-  const focus = () => root.current?.focus({ preventScroll: true })
   const z = cv.camera.zoom
-  const shown = overlay?.shown
   return (
     <div ref={root} className="cv-canvas" tabIndex={0} aria-label="Canvas">
       {overlay && scene && <>
@@ -78,31 +58,6 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
           screen={screen} zoom={z} size={cv.size} />
         <HelperBirds chat={app.chat(session)} known={(k) => scene.cardKeys.includes(k)} rect={(k) => scene.outlineRect(k)} screen={screen} zoom={z} size={cv.size} />
 
-        {shown && (() => {
-          const content = hoverContent(session, scope, shown, workspace)
-          return (
-            <div ref={bubble} className={`cv-bubble-host${content.openLog ? ' takes' : ''}`} style={bubblePosition(overlay.bubbleAt, bubbleSize, cv.size)}
-              onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-              <HoverBubble content={content} />
-            </div>
-          )
-        })()}
-
-        {cv.findText !== undefined && (
-          <FindBox session={session} keys={scene.cardKeys} text={cv.findText} field={findField}
-            onChange={(t) => cv.set('findText', t)}
-            onClose={() => {
-              cv.set('findText', undefined)
-              focus()
-            }}
-            onPick={(k) => {
-              tab.setSelection([k])
-              cv.set('findText', undefined)
-              cv.reveal(k)
-              focus()
-            }} />
-        )}
-
         {cv.editingNote && session.note(cv.editingNote) && (
           <NoteEditor session={session} noteId={cv.editingNote} onClose={() => cv.set('editingNote', undefined)} />
         )}
@@ -115,169 +70,6 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
   )
 }
 
-
-/** Right below the pointer (its top-left corner just past it), flipped to the
- *  other side where the canvas ends, and kept inside the canvas. */
-function bubblePosition(at: Pt, size: { width: number; height: number }, view: { width: number; height: number }): CSSProperties {
-  const gap = 14
-  let left = at.x + gap
-  if (left + size.width > view.width - 6) left = at.x - gap - size.width
-  let top = at.y + gap
-  if (top + size.height > view.height - 6) top = at.y - gap - size.height
-  left = Math.min(Math.max(6, left), Math.max(6, view.width - size.width - 6))
-  top = Math.min(Math.max(6, top), Math.max(6, view.height - size.height - 6))
-  return { left, top }
-}
-
-// ---- Hover details -------------------------------------------------------------------------
-
-export interface BubbleContent {
-  title: string
-  subtitle: string
-  symbol: string
-  description?: string
-  recording?: CardNodeData['recordingSurface']
-  lines?: string[]
-  /** A Card's stages with their state and time. */
-  stages?: StageItem[]
-  facts?: string[]
-  status?: string
-  statusColor?: string
-  problems?: string[]
-  warnings?: string[]
-  /** What the failed invocation said, whole. */
-  failure?: string
-  /** Opens the log where the invocation failed. */
-  openLog?: () => void
-}
-
-/** What a Card's face leaves out: its description, its stages with their
- *  times, its run and the whole failure with a way to the log. */
-export function cardHoverContent(d: CardNodeData, details: ReturnType<ProjectSession['cardDetails']>, runId?: string, openLog?: () => void): BubbleContent {
-  let status = runText(d) ?? idleText(d)
-  if (runId && d.invocation > 0n) status += L('（Run {0} の中でこの Card の {1} 回目の実行）', runId.slice(0, 8), d.invocation)
-  // Where it runs, what it waits for, and whether it is working.
-  const facts: string[] = []
-  if (d.worker) facts.push(L('{0}: {1}', L('実行サービス'), d.worker))
-  if (d.activityDetail) facts.push(d.activityDetail)
-  if (d.liveness) facts.push(d.liveness)
-  const failed = d.state === D.CardState.failed || d.state === D.CardState.blocked
-  return {
-    title: d.title, subtitle: KIND_LABEL[d.kind], symbol: d.symbol ?? 'xmark.octagon', ...details, status,
-    recording: ['draft', 'invalid', 'subgraph'].includes(d.kind) ? undefined : d.recordingSurface ?? 'normal',
-    statusColor: failed ? 'var(--stage-failed)' : undefined,
-    stages: d.invocation > 0n && d.stage ? markedStages(d.stage, d.state).items : undefined, facts,
-    problems: d.errors, warnings: d.warnings, failure: failed ? d.failure : undefined,
-    openLog: failed ? openLog : undefined,
-  }
-}
-
-export function hoverContent(session: ProjectSession, scope: string[], t: HoverTarget, workspace?: Workspace): BubbleContent {
-  if (t.kind === 'card') {
-    const k = t.k
-    const d = session.nodeData(k)
-    const st = session.cardStates.get(k)
-    const stage: Stage = failedStage(d.stage)?.stage ?? (st ? runStateStage(st) : undefined) ?? Stage.execute
-    return cardHoverContent(d, session.cardDetails(k), session.currentRunId,
-      workspace ? () => showLog(workspace, k, stage, st?.invocation, session.currentRunId) : undefined)
-  }
-  const symbol = 'point.topleft.down.to.point.bottomright.curvepath'
-  const c = session.connections(scope)[t.i]
-  const fc = str(get(c, 'from', 'card')), tc = str(get(c, 'to', 'card'))
-  const fp = str(get(c, 'from', 'port')), tp = str(get(c, 'to', 'port'))
-  if (!fc || !tc) return { title: L('接続'), subtitle: '', symbol }
-  const fk = key([...scope, fc]), tk = key([...scope, tc])
-  const out = session.resolution.get(fk)?.outputs.find((p) => p.name === fp)
-  const inp = session.resolution.get(tk)?.inputs.find((p) => p.name === tp)
-  const label = (card: CardKey, port?: string) => session.displayName(card) + (port === undefined ? '' : `.${port}`)
-  const lines = [`${label(fk, fp)}  →  ${label(tk, tp)}`]
-  lines.push(L('型: ') + (portTypeName(out) ?? portTypeName(inp) ?? L('未解決')))
-  let status = L('この Run ではまだ値が通っていません')
-  const st = session.cardStates.get(fk)
-  const id = session.currentRunId
-  const batch = fp === undefined ? undefined : session.executionWire(fk, fp)
-  if (batch?.executionList) status = batch.count === undefined ? L('実行リスト（件数未確定）') : L('実行リスト') + ` ×${batch.count}`
-  else if (st && fp !== undefined && st.sentInRun.has(fp) && id) status = L('Run {0} で値が通りました（送信元の最新は実行 #{1}）', id.slice(0, 8), st.invocation)
-  return { title: L('接続'), subtitle: '', symbol, lines, status }
-}
-
-/** Details shown near the pointer over a Card or a wire. */
-export function HoverBubble({ content }: { content: BubbleContent }) {
-  return (
-    <div className="cv-bubble material">
-      <div className="row gap6" style={{ alignItems: 'center' }}>
-        <Icon name={content.symbol} className="secondary" />
-        <span className="cv-ellipsis" style={{ fontWeight: 600, fontSize: 12 }}>{content.title}</span>
-        {content.subtitle && <span className="caption secondary nowrap">{content.subtitle}</span>}
-      </div>
-      {content.description && <div className="caption wrap-pre">{content.description}</div>}
-      {content.recording && (
-        <div className="cv-bubble-recording caption">
-          <span>{L('入出力保存')}</span><strong>{content.recording === 'normal' ? L('オフ') : L('オン')}</strong>
-          {content.recording === 'unrecordedUpstream' && <span className="cv-bubble-upstream">{L('上流オフ')}</span>}
-        </div>
-      )}
-      {content.lines?.map((l, i) => <div key={i} className="caption wrap-pre">{l}</div>)}
-      {!!content.stages?.length && (
-        <div className="cv-bubble-stages">
-          {content.stages.map((item) => (
-            <div key={item.stage} className="caption cv-bubble-stage">
-              <StageDot status={item.status} size={9} waiting={item.waiting} />
-              <span>{STAGE_INFO[item.stage].label}</span>
-              <span className="secondary cv-ellipsis" style={{ color: stageStatusTextColor(item.status) }}>{item.waiting && item.status === 'running'
-                ? SECTION_STATUS_LABEL.waiting : STAGE_STATUS_LABEL[item.status]}</span>
-              <span className="secondary mono-digits" style={{ marginLeft: 'auto' }}>{item.seconds !== undefined ? formatDuration(item.seconds) : '—'}</span>
-            </div>
-          ))}
-        </div>
-      )}
-      {content.facts?.map((l, i) => <div key={'f' + i} className="caption secondary">{l}</div>)}
-      {content.status && <div className="caption secondary" style={{ color: content.statusColor }}>{content.status}</div>}
-      {content.problems?.map((p, i) => (
-        <div key={'p' + i} className="caption cv-issue" style={{ color: 'var(--stage-failed)' }}><Icon name="xmark.octagon" size={11} /><span className="clamp3">{p}</span></div>
-      ))}
-      {content.warnings?.map((p, i) => (
-        <div key={'w' + i} className="caption cv-issue" style={{ color: 'var(--orange)' }}><Icon name="exclamationmark.triangle" size={11} /><span className="clamp3">{p}</span></div>
-      ))}
-      {content.failure && <div className="caption mono wrap-pre cv-bubble-failure" style={{ color: 'var(--stage-failed)' }}>{content.failure}</div>}
-      {content.openLog && <button type="button" className="cv-bubble-link caption" onClick={content.openLog}>{L('ログの該当箇所を開く')}</button>}
-    </div>
-  )
-}
-
-// ---- Card search (⌘F) -------------------------------------------------------------------------
-
-function FindBox({ session, keys, text, field, onChange, onClose, onPick }: {
-  session: ProjectSession; keys: CardKey[]; text: string; field: React.RefObject<HTMLInputElement & HTMLTextAreaElement>
-  onChange: (t: string) => void; onClose: () => void; onPick: (k: CardKey) => void
-}) {
-  const q = text.trim().toLowerCase()
-  const matches = q ? keys.filter((k) => session.displayName(k).toLowerCase().includes(q) || k.toLowerCase().includes(q)
-    || (session.cardDescription(k) ?? '').toLowerCase().includes(q)) : []
-  return (
-    <div className="cv-find material" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-      <div className="row gap6" style={{ alignItems: 'center' }}>
-        <Icon name="magnifyingglass" className="secondary" />
-        <input ref={field} className="cv-find-field" value={text} placeholder={L('Card を検索（名前・説明）')} spellCheck={false}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={(e) => {
-            e.stopPropagation()
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && matches[0]) onPick(matches[0])
-            if (e.key === 'Escape') onClose()
-          }} />
-        <button type="button" className="cv-icon-button secondary" aria-label={L('閉じる')} onClick={onClose}><Icon name="xmark.circle.fill" /></button>
-      </div>
-      {matches.slice(0, 8).map((k) => (
-        <button key={k} type="button" className="cv-find-item" onClick={() => onPick(k)}>
-          <Icon name={definitionIcon(session.cardDefinition(k))} />
-          <span className="flex1 cv-ellipsis" style={{ textAlign: 'left' }}>{session.displayName(k)}</span>
-          <span className="caption secondary">{KIND_LABEL[session.kind(k)]}</span>
-        </button>
-      ))}
-      {q !== '' && !matches.length && <div className="caption secondary">{L('見つかりません')}</div>}
-    </div>
-  )
-}
 
 // ---- Editors -------------------------------------------------------------------------------
 

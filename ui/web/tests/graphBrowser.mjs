@@ -18,5 +18,5 @@ export async function checkGraphInChromium(browser, web, directory) {
     <div class="timeline" id="timeline" style="width:800px;height:180px"></div>
     <script src="graph-browser.js"></script>`)
   assert.equal(await runInChromium(browser, html, 'globalThis.graphBrowserResult'), true)
-  console.log('Chromium workflow surface: camera, selection, drafts, live and historical timelines passed')
+  console.log('Chromium workflow surface: camera, sidebar, search, hover details, drafts, live and historical timelines passed')
 }

@@ -23,7 +23,7 @@ const { stageProgressOf } = await import('../src/model/stagePipeline')
 const { formatShortDuration, relativeAge } = await import('../src/model/format')
 const { stagePipeline } = await import('../src/model/stagePipeline')
 const { CardNodeView, statusLine } = await import('../src/ui/cardNode')
-const { cardHoverContent, HoverBubble, hoverContent } = await import('../src/ui/canvas')
+const { cardHoverContent, hoverContent } = await import('../src/ui/dom/details')
 const { D } = await import('../src/wire/rpc')
 const { diagnosticText, failureText, notStartedText } = await import('../src/model/workerSelection')
 const { parse } = await import('../shared/json')
@@ -88,18 +88,17 @@ const long = card('a long name of a Card '.repeat(6))
   s.confirmedDefinitions.set('sink', parse(cardFixture('code')))
   s.resolution.set('sink', { path: ['sink'], diagnostics: [],
     inputs: [{ name: 'wired' }, { name: 'loose' }], outputs: [{ name: 'unused' }] })
-  const bubble = (id: string) => renderToStaticMarkup(<HoverBubble content={cardHoverContent(s.nodeData(id),
-    { description: 'description first', lines: ['comment last'] })} />)
-  assert.match(bubble('source'), /入出力保存.*?オフ/)
-  assert.match(bubble('sink'), /description first.*?入出力保存.*?オン.*?上流オフ.*?comment last/)
+  const bubble = (id: string) => cardHoverContent(s.nodeData(id), { description: 'description first', lines: ['comment last'] })
+  assert.equal(bubble('source').recording, 'normal')
+  assert.equal(bubble('sink').recording, 'unrecordedUpstream')
   assert.equal(s.nodeData('source').recordingSurface, 'normal')
   assert.equal(s.nodeData('sink').recordingSurface, 'unrecordedUpstream')
   s.confirmedDefinitions.set('source', parse(cardFixture('code', { recordIO: 'on' })))
   assert.equal(s.nodeData('sink').recordingSurface, 'recordedUpstream')
-  assert.doesNotMatch(bubble('sink'), /上流オフ/)
+  assert.notEqual(bubble('sink').recording, 'unrecordedUpstream')
   s.confirmedDefinitions.set('sink', parse(cardFixture('code', { reuseWorker: true })))
   assert.equal(s.nodeData('sink').recordingSurface, 'residentWorker')
-  assert.doesNotMatch(bubble('sink'), /上流オフ/)
+  assert.notEqual(bubble('sink').recording, 'unrecordedUpstream')
 
   // Actual saved values are independent of both wiring and today's recording policy.
   s.cardStates.set('sink', { state: D.CardState.succeeded, invocation: 1n, phase: D.Phase.execute, stages: [], cached: false,
@@ -161,10 +160,9 @@ const long = card('a long name of a Card '.repeat(6))
   assert.ok(hover.openLog)
   assert.deepEqual(hover.problems, [])
   for (const state of [D.CardState.failed, D.CardState.blocked]) {
-    const html = renderToStaticMarkup(<HoverBubble content={cardHoverContent({ ...failed, state }, { description: undefined, lines: [] })} />)
-    assert.match(html, /class="secondary cv-ellipsis" style="color:var\(--stage-failed\)"/)
-    assert.match(html, /class="caption secondary" style="color:var\(--stage-failed\)"/)
-    assert.match(html, /class="[^"]*cv-bubble-failure" style="color:var\(--stage-failed\)"/)
+    const details = cardHoverContent({ ...failed, state }, { description: undefined, lines: [] })
+    assert.equal(details.failure, failed.failure)
+    assert.equal(details.statusColor, 'var(--stage-failed)')
   }
 
   // A remote execution waiting for its worker: a dashed ring, the short form
