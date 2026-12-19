@@ -41,7 +41,7 @@ jobs:
       - name: Static tests
         run: bash tests/check-fast.sh --no-nix
 
-  qt-windows:
+  qt:
     name: Qt desktop (Windows)
     needs: changes
     if: ${{ fromJSON(needs.changes.outputs.selection).qt }}
@@ -165,7 +165,7 @@ jobs:
 
   result:
     name: CI
-    needs: [changes, static, platform, darwin-kit, web-typecheck, vm, pack-native, prompt, docs]
+    needs: [changes, static, platform, darwin-kit, web-typecheck, vm, pack-native, prompt, docs, qt]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:

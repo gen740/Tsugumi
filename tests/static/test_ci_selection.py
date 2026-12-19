@@ -50,6 +50,19 @@ def test_full_run_schedules_only_supported_jobs():
     assert checks(None)["aarch64-linux"] == {"vm"}
 
 
+def test_result_waits_for_every_selected_job():
+    # GitHub exposes only direct dependencies in the result job's needs.
+    # Every boolean in the selector is looked up there by its exact key.
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    jobs = workflow.split("\njobs:\n", 1)[1]
+    result = jobs.split("\n  result:\n", 1)[1]
+    needs = re.search(r"^    needs: \[([^\]]+)\]", result, re.MULTILINE)
+    assert needs
+    expected = (set(selection.select()) - {"matrix"}) | {"changes", "static"}
+    assert {key.strip() for key in needs[1].split(",")} == expected
+    assert set(re.findall(r"^  ([\w-]+):$", jobs, re.MULTILINE)) == expected | {"result"}
+
+
 def test_changed_paths_produce_only_selected_matrix_entries():
     assert not selection.select(["README.md"])["platform"]
     assert checks(["ui/macos/Package.swift"]) == {"aarch64-darwin": {"swift"}}
