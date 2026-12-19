@@ -6,6 +6,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <cstdio>
@@ -286,6 +287,15 @@ int main(int argc, char** argv) {
         session.graph()["cards"].toList().size() != count + 1) {
       qCritical() << "Draft failed" << commands->property("content")
                   << session.error();
+      return 1;
+    }
+  }
+  // Offscreen also exercises the in-window menu on machines with Cocoa.
+  if (!session.nativeMenus()) {
+    QSignalSpy quit(&engine, &QQmlEngine::quit);
+    QTest::keyClick(win, Qt::Key_Q, Qt::ControlModifier);
+    if (quit.count() != 1) {
+      qCritical() << "Expected one Quit action, got" << quit.count();
       return 1;
     }
   }

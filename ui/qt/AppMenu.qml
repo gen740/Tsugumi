@@ -35,10 +35,10 @@ MenuBar {
         Command { label: "設定…"; keys: "Ctrl+,"; onInvoke: bar.host.settings() }
         // Cocoa owns Quit in the application menu. A hidden MenuItem still
         // registers a second native command and shortcut in the File menu.
-        readonly property Component quitEntry: Component {
-            Command { label: "Tsugumi を終了"; keys: "Ctrl+Q"; onInvoke: Qt.quit() }
+        readonly property Component quitAction: Component {
+            Action { text: bar.l("Tsugumi を終了"); shortcut: "Ctrl+Q"; onTriggered: Qt.quit() }
         }
-        Component.onCompleted: if (!bar.host.mac) addItem(quitEntry.createObject(this))
+        Component.onCompleted: if (!bar.session.nativeMenus) addAction(quitAction.createObject(this))
     }
     Menu {
         title: bar.l("編集")
