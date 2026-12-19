@@ -1,30 +1,75 @@
 #pragma once
 
+#include <QDateTime>
 #include <QDir>
+#include <QGuiApplication>
+#include <QJSValue>
 #include <QJsonObject>
 #include <QProcess>
+#include <QQmlEngine>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
+#include <QWindow>
 
 namespace tsugumi::qt {
+
+void InstallArtwork(QQmlEngine& engine);
 
 class Session : public QObject {
   Q_OBJECT
   Q_PROPERTY(QVariantMap graph READ graph NOTIFY graphChanged)
   Q_PROPERTY(QString scope READ scope NOTIFY graphChanged)
   Q_PROPERTY(QString project READ project NOTIFY graphChanged)
+  Q_PROPERTY(QString directory READ directory NOTIFY graphChanged)
+  Q_PROPERTY(QVariantList hierarchy READ hierarchy NOTIFY graphChanged)
+  Q_PROPERTY(QVariantList library READ library NOTIFY graphChanged)
+  Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
+  Q_PROPERTY(QVariantList demos READ demos CONSTANT)
+  Q_PROPERTY(QUrl projectsFolder READ projectsFolder CONSTANT)
+  Q_PROPERTY(bool nativeMenus READ nativeMenus CONSTANT)
+  Q_PROPERTY(bool english READ english CONSTANT)
   Q_PROPERTY(QString error READ error NOTIFY errorChanged)
   Q_PROPERTY(bool canConnect READ canConnect CONSTANT)
   Q_PROPERTY(QString revision READ revision NOTIFY runChanged)
   Q_PROPERTY(QString state READ state NOTIFY runChanged)
   Q_PROPERTY(QString runId READ runId NOTIFY runChanged)
   Q_PROPERTY(bool busy READ busy NOTIFY runChanged)
+  Q_PROPERTY(qint64 startTime MEMBER start_ NOTIFY runChanged)
+  Q_PROPERTY(qint64 endTime MEMBER end_ NOTIFY runChanged)
   Q_PROPERTY(bool active READ active NOTIFY runChanged)
+  Q_PROPERTY(QVariantMap counts READ counts NOTIFY runChanged)
   Q_PROPERTY(QVariantMap activity READ activity NOTIFY runChanged)
 
  public:
-  explicit Session(bool english);
+  explicit Session(bool english, bool remember = false);
+  auto english() const -> bool { return english_; }
+  auto nativeMenus() const -> bool {
+    return QGuiApplication::platformName() == "cocoa";
+  }
+  auto directory() const -> QString {
+    return graph_.isEmpty() ? QString() : root_.absolutePath();
+  }
+  auto hierarchy() const -> const QVariantList& { return hierarchy_; }
+  auto library() const -> QVariantList { return library_; }
+  auto recents() const -> QVariantList;
+  auto demos() const -> QVariantList;
+  auto projectsFolder() const -> QUrl;
+  Q_INVOKABLE void query(const QString& operation, const QVariantMap& data,
+                         QJSValue callback);
+  Q_INVOKABLE QString newId() const;
+  Q_INVOKABLE bool home();
+  Q_INVOKABLE void forget(const QStringList& paths);
+  Q_INVOKABLE void copyDemo(const QString& id);
+  Q_INVOKABLE void create(const QUrl& folder);
+  Q_INVOKABLE void newWindow(const QString& path = {});
+  Q_INVOKABLE bool navigate(const QString& scope);
+  Q_INVOKABLE QString age(qint64 timestamp) const;
+  Q_INVOKABLE bool openRecent(const QString& path) {
+    return open(QUrl::fromLocalFile(path));
+  }
+  Q_INVOKABLE void openFolder(const QString& path);
+  Q_INVOKABLE void requestRun(bool experiment);
   ~Session() override;
   auto graph() const -> const QVariantMap& { return graph_; }
   auto scope() const -> QString { return path_.join('/'); }
@@ -36,6 +81,7 @@ class Session : public QObject {
   auto state() const -> QString { return state_; }
   auto busy() const -> bool;
   auto active() const -> bool;
+  auto counts() const -> const QVariantMap& { return counts_; }
   auto activity() const -> const QVariantMap& { return activity_; }
 
   Q_INVOKABLE QString label(const QString& ja) const;
@@ -50,11 +96,15 @@ class Session : public QObject {
 
  signals:
   void graphChanged();
+  void recentsChanged();
   void errorChanged();
   void runChanged();
 
  private:
-  enum class Request { None, Inspect, Start, Status, Cancel };
+  enum class Request { None, Create, Inspect, Start, Status, Cancel };
+  void remember();
+  bool remember_, english_, runAfterInspect_ = false, experiment_ = false;
+  QVariantList library_, hierarchy_;
   bool load(const QDir& root, const QStringList& path);
   void fail(const QString& message);
   void call(Request request, QStringList args);
@@ -68,10 +118,11 @@ class Session : public QObject {
   QString project_, error_;
   QVariantMap graph_;
   QString cli_, revision_, run_id_, state_;
-  QVariantMap activity_;
+  QVariantMap activity_, counts_;
   QProcess process_;
   QTimer poll_;
   Request request_ = Request::None;
+  qint64 start_ = 0, end_ = 0;
   bool stopping_ = false;
 };
 

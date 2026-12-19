@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 project(TsugumiQt LANGUAGES CXX)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Quick QuickControls2)
+find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2 Svg)
 find_package(FlatBuffers CONFIG REQUIRED)
-qt_standard_project_setup(REQUIRES 6.5)
+qt_standard_project_setup(REQUIRES 6.9)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -16,15 +16,25 @@ add_custom_command(OUTPUT "${layout}"
   COMMAND flatbuffers::flatc --cpp --no-warnings -o "${CMAKE_CURRENT_BINARY_DIR}" "${schema}"
   DEPENDS "${schema}" VERBATIM)
 
-add_library(desktop OBJECT session.cc session.hh workflow.cc workflow.hh "${layout}")
+add_library(desktop OBJECT requests.cc art.cc library.cc session.cc session.hh workflow.cc workflow.hh "${layout}")
 target_include_directories(desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(desktop PUBLIC Qt6::Quick Qt6::QuickControls2 flatbuffers::flatbuffers)
-qt_add_resources(desktop screens PREFIX "/" FILES Main.qml Workflow.qml ActionButton.qml KindIcon.qml grid.svg)
+target_link_libraries(desktop PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Svg flatbuffers::flatbuffers)
+qt_add_resources(desktop screens PREFIX "/" FILES Main.qml Home.qml Sidebar.qml Strip.qml Workflow.qml Chat.qml Panels.qml
+    ProjectActions.qml CardNode.qml CanvasBar.qml Ports.qml ActionButton.qml KindIcon.qml AppMenu.qml grid.svg)
 qt_add_resources(desktop translation PREFIX "/" BASE "../shared/i18n" FILES ../shared/i18n/en.json)
 qt_add_resources(desktop icon PREFIX "/" BASE "../../docs/assets" FILES ../../docs/assets/tsugumi-icon.svg)
-qt_add_executable(tsugumi-qt main.cc)
+qt_add_executable(tsugumi-qt MACOSX_BUNDLE main.cc)
+set_target_properties(tsugumi-qt PROPERTIES
+  MACOSX_BUNDLE_BUNDLE_NAME Tsugumi
+  MACOSX_BUNDLE_GUI_IDENTIFIER app.tsugumi.Tsugumi.qt)
 target_link_libraries(tsugumi-qt PRIVATE desktop)
-install(TARGETS tsugumi-qt RUNTIME DESTINATION bin)
+if(APPLE)
+  enable_language(OBJCXX)
+  target_sources(tsugumi-qt PRIVATE titlebar.mm)
+  target_link_libraries(tsugumi-qt PRIVATE "-framework AppKit")
+  set_source_files_properties(titlebar.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
+install(TARGETS tsugumi-qt RUNTIME DESTINATION bin BUNDLE DESTINATION Applications)
 
 option(BUILD_TESTING "Build the offscreen desktop checks" OFF)
 if(BUILD_TESTING)

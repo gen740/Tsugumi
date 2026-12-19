@@ -10,7 +10,8 @@
 
 namespace tsugumi::qt {
 
-Session::Session(bool english) {
+Session::Session(bool english, bool remember)
+    : remember_(remember), english_(english) {
   if (english) {
     QFile file(":/en.json");
     if (file.open(QIODevice::ReadOnly))
@@ -33,6 +34,14 @@ Session::Session(bool english) {
 Session::~Session() {
   // Only the CLI observation belongs to this window. Closing it must not
   // cancel a run owned by the host.
+  for (auto* task :
+       findChildren<QProcess*>(QString(), Qt::FindDirectChildrenOnly)) {
+    task->disconnect();
+    if (task->state() != QProcess::NotRunning) {
+      task->kill();
+      task->waitForFinished();
+    }
+  }
   process_.disconnect(this);
   if (process_.state() != QProcess::NotRunning) {
     process_.kill();
@@ -57,6 +66,10 @@ auto Session::load(const QDir& root, const QStringList& path) -> bool {
     QDir dir = root;
     for (const auto& id : path) dir = ChildFolder(dir, id);
     auto next = ReadWorkflow(dir);
+    if (path.isEmpty()) {
+      hierarchy_ = ReadOutline(root, next);
+      library_ = ReadLibrary(root);
+    }
     root_ = root;
     path_ = path;
     graph_ = std::move(next);
@@ -83,6 +96,7 @@ auto Session::open(const QUrl& url) -> bool {
     return false;
   revision_.clear();
   updateRun({}, {});
+  if (remember_) remember();
   return true;
 }
 
@@ -124,9 +138,21 @@ void Session::inspect() {
        {"project", "inspect", "--json", R"({"sections":["run"]})"});
 }
 
+void Session::requestRun(bool experiment) {
+  if (!canConnect() || graph_.empty() || !path_.isEmpty() || busy() || active())
+    return;
+  experiment_ = experiment;
+  if (revision_.isEmpty()) {
+    runAfterInspect_ = true;
+    inspect();
+  } else
+    startRun();
+}
+
 void Session::startRun() {
   if (revision_.isEmpty() || busy() || active() || !path_.isEmpty()) return;
-  call(Request::Start, {"run", "--base-rev", revision_, "--mode", "workflow"});
+  call(Request::Start, {"run", "--base-rev", revision_, "--mode",
+                        experiment_ ? "experiment" : "workflow"});
 }
 
 void Session::status() {
@@ -151,7 +177,7 @@ void Session::call(Request request, QStringList args) {
   dismiss();
   request_ = request;
   emit runChanged();
-  args << "--project" << root_.absolutePath();
+  if (request != Request::Create) args << "--project" << root_.absolutePath();
   process_.start(cli_, args);
 }
 
@@ -162,6 +188,7 @@ void Session::complete(int code) {
   const auto reply = QJsonDocument::fromJson(out).object();
   const auto value = reply["value"].toObject();
   const auto stop = std::exchange(stopping_, false);
+  const bool start = std::exchange(runAfterInspect_, false);
   if (code != 0 || reply.isEmpty() || reply["reply"] == "Failure") {
     revision_.clear();
     updateRun({}, {});
@@ -171,12 +198,25 @@ void Session::complete(int code) {
          (detail.isEmpty() ? process_.errorString() : detail));
     return;
   }
+  if (request == Request::Create) {
+    const auto path = reply["path"].toString();
+    if (!path.isEmpty() && !graph_.isEmpty()) {
+      newWindow(path);
+      emit runChanged();
+      return;
+    }
+    if (path.isEmpty() || !open(QUrl::fromLocalFile(path))) {
+      if (path.isEmpty()) fail(label("読み込み失敗"));
+      emit runChanged();
+    }
+    return;
+  }
   if (request == Request::Cancel && reply["reply"] != "RunStatus") {
     status();
     return;
   }
   if (request == Request::Inspect) {
-    revision_ = value["rev"].toString();
+    revision_ = value["rev"].toVariant().toString();
     if (revision_.isEmpty() || !load(root_, path_)) {
       if (revision_.isEmpty()) fail(label("読み込み失敗"));
       revision_.clear();
@@ -188,12 +228,17 @@ void Session::complete(int code) {
       reply["reply"] == "RunStatus" ? value : value["run"].toObject();
   updateRun(run, reply);
   if (stop && active()) cancelRun();
+  if (start && !active()) startRun();
 }
 
 void Session::updateRun(const QJsonObject& run, const QJsonObject& reply) {
+  start_ = run["accepted_at"].toVariant().toLongLong();
+  if (!start_) start_ = run["started_at"].toVariant().toLongLong();
+  end_ = run["ended_at"].toVariant().toLongLong();
   state_ = run["state"].toString();
   run_id_ = run["run_id"].toString();
   activity_.clear();
+  counts_.clear();
   auto add = [&](const QJsonArray& list, bool active) {
     for (const QJsonValue item : list) {
       QStringList parts;
@@ -201,7 +246,10 @@ void Session::updateRun(const QJsonObject& run, const QJsonObject& reply) {
         parts.append(part.toString());
       auto status =
           active ? item["stage"].toString() : item["state"].toString();
-      activity_[parts.join('/')] = status;
+      const auto path = parts.join('/');
+      activity_[path] = status;
+      if (!item["invocation"].isUndefined())
+        counts_[path] = item["invocation"].toVariant().toString();
     }
   };
   add(reply["finished_cards"].toArray(), false);

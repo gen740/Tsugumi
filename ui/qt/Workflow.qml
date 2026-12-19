@@ -12,16 +12,42 @@ Rectangle {
     property real dx: 0
     property real dy: 0
     property bool fitted: true
-    color: host.dark ? "#181b1f" : "#f1f4f8"
+    property bool findOpen: false
+    property var detailCard: null
+    readonly property color port: "#409bdc"
+    function find() {
+        findOpen = true
+        query.forceActiveFocus()
+        query.selectAll()
+    }
+    function contextMenu() { cardMenu.popup() }
+    Menu {
+        id: cardMenu
+        MenuItem { text: view.host.l("Card 設定を開く"); onTriggered: view.details() }
+        MenuItem { text: view.host.l("実行ログを開く"); onTriggered: view.host.bottom = "log" }
+        MenuItem {
+            text: view.host.l("チャットに参照を追加")
+            onTriggered: {
+                view.host.showChat = true
+                view.host.conversation.reference = view.host.selectedPath
+            }
+        }
+        MenuSeparator {}
+        MenuItem { text: view.host.l("複製"); enabled: view.host.editable; onTriggered: view.host.actions.duplicate() }
+        MenuItem { text: view.host.l("付箋を追加"); enabled: view.host.editable; onTriggered: view.host.actions.note() }
+        MenuItem { text: view.host.l("選択対象を削除"); enabled: view.host.editable; onTriggered: view.host.actions.remove() }
+    }
+    function details(card) { detailCard = card ?? selected; info.open() }
+    color: host.dark ? "#1e1e1e" : "#fafafa"
     clip: true
     focus: true
 
     function fit() {
         if (!graph.bounds || width < 1 || height < 1) return
         const r = graph.bounds
-        zoom = Math.min(1.25, (width - 84) / r.w, (height - 100) / r.h)
+        zoom = Math.min(1.2, (width - 56) / r.w, (height - 124) / r.h)
         dx = width / 2 - (r.left + r.w / 2) * zoom
-        dy = (height - 24) / 2 - (r.top + r.h / 2) * zoom
+        dy = (height + 8) / 2 - (r.top + r.h / 2) * zoom
         fitted = true
     }
     function zoomBy(factor, x = width / 2, y = height / 2) {
@@ -46,17 +72,20 @@ Rectangle {
 
     // A small repeating tile avoids generating a dot per grid point.
     Image {
-        x: view.dx % 24 - 24
-        y: view.dy % 24 - 24
-        width: view.width + 48
-        height: view.height + 48
+        readonly property real pitch: view.zoom < .4 ? 40 : 20
+        readonly property real factor: view.zoom * pitch / 20
+        visible: view.zoom >= .17
+        x: view.dx % (20*factor) - 20*factor
+        y: view.dy % (20*factor) - 20*factor
+        transformOrigin: Item.TopLeft; scale: factor
+        width: view.width / factor + 40; height: view.height / factor + 40
         fillMode: Image.Tile
         source: "qrc:/grid.svg"
-        opacity: view.host.dark ? .46 : .38
+        opacity: view.host.dark ? .43 : .52
     }
     MouseArea {
         anchors.fill: parent
-        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
         property point previous
         onPressed: event => {
@@ -70,7 +99,16 @@ Rectangle {
             view.dy += event.y - previous.y
             previous = Qt.point(event.x, event.y)
         }
-        onClicked: view.host.choose(null, false)
+        onClicked: event => {
+            view.host.choose(null,false)
+            if (event.button === Qt.RightButton) canvasMenu.popup()
+        }
+        Menu {
+            id: canvasMenu
+            MenuItem { text: view.host.l("Draft Card を追加"); enabled: view.host.editable && !view.host.session.scope; onTriggered: view.host.actions.draft() }
+            MenuItem { text: view.host.l("整列"); enabled: view.host.editable; onTriggered: view.host.actions.arrange() }
+            MenuItem { text: view.host.l("全体表示"); onTriggered: view.fit() }
+        }
         onDoubleClicked: view.fit()
         onWheel: event => {
             if ((event.pixelDelta.x || event.pixelDelta.y) && !(event.modifiers & Qt.ControlModifier)) {
@@ -87,42 +125,6 @@ Rectangle {
         onScaleChanged: delta => view.zoomBy(delta, centroid.position.x, centroid.position.y)
     }
 
-    component Ports: Item {
-        required property var names
-        required property bool output
-        required property bool labels
-        required property color ink
-        required property color portColor
-        id: rail
-        width: parent.width
-        y: output ? parent.height : 0
-        Repeater {
-            model: rail.names
-            delegate: Rectangle {
-                required property int index
-                required property string modelData
-                x: (index + 1) * rail.width / (rail.names.length + 1) - 4
-                y: -4
-                width: 8
-                height: 8
-                radius: rail.output ? 4 : 1
-                color: rail.portColor
-                Text {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    y: rail.output ? -13 : 8
-                    text: parent.modelData
-                    visible: rail.labels
-                    font.pixelSize: 10
-                    textFormat: Text.PlainText
-                    color: rail.ink
-                    width: rail.width / (rail.names.length + 1) - 2
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                }
-            }
-        }
-    }
-
     Item {
         id: world
         x: view.dx
@@ -132,14 +134,23 @@ Rectangle {
         width: view.width
         height: view.height
         Repeater {
+            model: view.graph.groups ?? []
+            delegate: Rectangle {
+                required property var modelData
+                x: modelData.left; y: modelData.top; width: modelData.w; height: modelData.h
+                color: Qt.alpha(view.host.accent,.05); border.color: Qt.alpha(view.host.accent,.4); radius: 14
+                Text { x: 8; y: 3; text: parent.modelData.name; textFormat: Text.PlainText; color: view.host.muted; font.pixelSize: 11 }
+            }
+        }
+        Repeater {
             model: view.graph.wires ?? []
             delegate: Shape {
                 required property var modelData
                 id: link
                 readonly property bool lit: !!view.selected && (view.selected.key === modelData.from || view.selected.key === modelData.to)
                 ShapePath {
-                    strokeWidth: (link.lit ? 2.2 : 1.6)
-                    strokeColor: link.lit ? view.host.accent : view.host.dark ? "#8895a4" : "#8395ac"
+                    strokeWidth: (link.lit ? 2 : 1.45)
+                    strokeColor: link.lit ? view.host.accent : view.host.dark ? "#858585" : "#969697"
                     fillColor: "transparent"
                     PathSvg { path: link.modelData.path }
                 }
@@ -165,84 +176,40 @@ Rectangle {
                 y: modelData.top
                 width: modelData.w
                 height: modelData.h
+                id: boundary
                 radius: 8
-                border.color: view.host.accent
-                color: view.host.selected
-                Text {
-                    anchors.centerIn: parent
-                    text: view.host.l(parent.modelData.key === "@in" ? "この Card の入力" : "この Card の出力")
-                    font.pixelSize: 12
-                    color: view.host.accent
+                color: Qt.alpha(view.host.accent,.09)
+                Shape {
+                    ShapePath {
+                        strokeWidth: 1; strokeColor: Qt.alpha(view.host.accent,.7); fillColor: "transparent"
+                        strokeStyle: ShapePath.DashLine; dashPattern: [4,3]
+                        PathRectangle { width: boundary.width; height: boundary.height; radius: 8 }
+                    }
+                    anchors.fill: parent
                 }
-                Ports { names: parent.modelData.inputs; output: false; labels: false; ink: view.host.ink; portColor: view.host.accent }
-                Ports { names: parent.modelData.outputs; output: true; labels: false; ink: view.host.ink; portColor: view.host.accent }
+                Text {
+                    x: 8; y: 3
+                    text: "↧   " + view.host.l(parent.modelData.key === "@in" ? "この Card の入力" : "この Card の出力")
+                    font.pixelSize: 10; font.weight: Font.DemiBold; color: view.host.accent
+                }
+                Repeater {
+                    model: parent.modelData.key === "@in" ? parent.modelData.outputs : parent.modelData.inputs
+                    delegate: Text {
+                        required property int index
+                        required property string modelData
+                        x: (index+1)*parent.width / (slots.count+1) - width/2; y: 13
+                        text: modelData; textFormat: Text.PlainText; color: view.host.ink; font.pixelSize: 12; font.weight: Font.DemiBold
+                    }
+                    id: slots
+                }
+                Ports { names: parent.modelData.inputs; output: false; labels: false; ink: view.host.ink; portColor: view.port }
+                Ports { names: parent.modelData.outputs; output: true; labels: false; ink: view.host.ink; portColor: view.port }
             }
         }
         Repeater {
             id: nodes
             model: view.graph.cards ?? []
-            delegate: Rectangle {
-                id: node
-                required property var modelData
-                objectName: "card:" + modelData.key
-                readonly property bool picked: view.selected?.key === modelData.key
-                readonly property bool compact: modelData.h < 60
-                readonly property string status: view.host.activity(modelData.key)
-                x: modelData.left
-                y: modelData.top
-                width: modelData.w
-                height: modelData.h
-                radius: modelData.kind === "trigger" ? 18 : 10
-                color: picked ? view.host.selected : view.host.paper
-                border.pixelAligned: false
-                border.width: (picked ? 2 : 1) / view.zoom
-                border.color: picked || mouse.containsMouse || status ? view.host.accent : view.host.dark ? "#59616d" : "#afbed0"
-                Accessible.role: Accessible.Button
-                Accessible.name: modelData.title + ", " + view.host.kind(modelData.kind) + " " + status
-                Accessible.onPressAction: view.host.choose(modelData, false)
-                KindIcon {
-                    id: symbol
-                    anchors { left: parent.left; leftMargin: node.compact ? 10 : 15; verticalCenter: parent.verticalCenter }
-                    kind: node.modelData.kind
-                    ink: node.picked || kind === "trigger" || kind === "subgraph" ? view.host.accent : view.host.muted
-                }
-                Column {
-                    anchors {
-                        left: symbol.right; leftMargin: node.compact ? 6 : 10
-                        right: parent.right; rightMargin: 7
-                        verticalCenter: parent.verticalCenter
-                    }
-                    spacing: 3
-                    Text {
-                        width: parent.width
-                        text: node.modelData.title
-                        textFormat: Text.PlainText
-                        color: view.host.ink
-                        font.pixelSize: node.compact ? 13 : 14
-                        font.weight: Font.DemiBold
-                        elide: Text.ElideRight
-                    }
-                    Text {
-                        width: parent.width
-                        visible: !node.compact
-                        text: node.status || view.host.kind(node.modelData.kind)
-                        color: node.status ? view.host.accent : view.host.muted
-                        textFormat: Text.PlainText
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
-                    }
-                }
-                Ports { names: node.modelData.inputs; output: false; labels: !node.compact && view.zoom >= .75; ink: view.host.muted; portColor: view.host.accent }
-                Ports { names: node.modelData.outputs; output: true; labels: !node.compact && view.zoom >= .75; ink: view.host.muted; portColor: view.host.accent }
-                MouseArea {
-                    id: mouse
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: view.host.choose(node.modelData, false)
-                    onDoubleClicked: if (node.modelData.kind === "subgraph") view.host.session.enter(node.modelData.key)
-                }
-            }
+            delegate: CardNode { viewport: view }
         }
         Repeater {
             model: view.graph.notes ?? []
@@ -254,12 +221,12 @@ Rectangle {
                 height: modelData.h
                 readonly property color tint: ({blue: "#5394dc", pink: "#ed74a8", green: "#4ab881",
                     gray: "#92a1b1"})[modelData.color] || "#eec447"
-                color: Qt.tint(view.host.paper, Qt.alpha(tint, view.host.dark ? .20 : .23))
+                color: Qt.tint(view.host.paper, Qt.alpha(tint, view.host.dark ? .32 : .23))
                 radius: 7
                 border.color: Qt.alpha(tint, .65)
                 Text {
                     anchors.fill: parent
-                    anchors.margins: 12
+                    anchors.margins: 9
                     color: view.host.ink
                     text: parent.modelData.body
                     textFormat: Text.PlainText
@@ -271,22 +238,38 @@ Rectangle {
         }
     }
 
+    CanvasBar { viewport: view; anchors.fill: parent }
     Rectangle {
-        visible: view.host.loaded
-        anchors { bottom: parent.bottom; left: parent.left; margins: 18 }
-        height: controls.height + 8
-        width: controls.width + 8
-        color: view.host.paper
-        border.color: view.host.stroke
-        radius: 10
-        Row {
-            id: controls
-            anchors.centerIn: parent
-            spacing: 2
-            ActionButton { text: "−"; quiet: true; hint: view.host.l("縮小"); onClicked: view.zoomBy(1 / 1.2) }
-            ActionButton { text: Math.round(view.zoom * 100) + "%"; quiet: true; onClicked: view.zoomBy(1 / view.zoom) }
-            ActionButton { text: "+"; quiet: true; hint: view.host.l("拡大"); onClicked: view.zoomBy(1.2) }
-            ActionButton { text: view.host.l("全体"); onClicked: view.fit() }
+        visible: view.findOpen; radius: 13; color: view.host.material; border.color: view.host.stroke
+        width: Math.min(parent.width-32,350); height: 44; y: 55; anchors.horizontalCenter: parent.horizontalCenter
+        TextField {
+            id: query; objectName: "search"
+            x: 8; y: 7; width: parent.width - 44; height: 30; color: view.host.ink; font.pixelSize: 13
+            placeholderText: view.host.l("Card を検索（名前・説明）")
+            background: Rectangle { radius: 6; color: view.host.field; border.color: view.host.accent }
+            Keys.onEscapePressed: { view.findOpen = false; view.forceActiveFocus() }
+            onAccepted: {
+                const term = text.trim().toLowerCase()
+                const card = view.graph.cards.find(c => [c.key,c.title,c.description].join(" ").toLowerCase().includes(term))
+                if (card) { view.host.choose(card,true); view.findOpen = false }
+                else selectAll()
+            }
+        }
+        ActionButton {
+            x: parent.width-32; y: 10; quiet: true; symbol: "close"; hint: view.host.l("閉じる")
+            onClicked: { view.findOpen = false; view.forceActiveFocus() }
+        }
+    }
+    Dialog {
+        id: info
+        title: view.detailCard?.title ?? ""; width: Math.min(410,view.width-16)
+        anchors.centerIn: parent; modal: true; standardButtons: Dialog.Close
+        Column {
+            width: parent.width; spacing: 10
+            Label { text: view.host.kind(view.detailCard?.kind ?? "") + "  ·  " + (view.detailCard?.key ?? ""); textFormat: Text.PlainText; font.bold: true }
+            Label { width: parent.width; text: view.detailCard?.description ?? ""; textFormat: Text.PlainText; wrapMode: Text.Wrap }
+            Label { text: view.host.l("入力") + "  " + (view.detailCard?.inputs ?? []).join(", "); textFormat: Text.PlainText }
+            Label { text: view.host.l("出力") + "  " + (view.detailCard?.outputs ?? []).join(", "); textFormat: Text.PlainText }
         }
     }
 }

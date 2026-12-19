@@ -2,35 +2,53 @@ import QtQuick
 import QtQuick.Controls
 
 Button {
-    id: control
-    property bool primary: false
-    property bool quiet: false
+    id: button
+    property string symbol: ""
+    property int iconSize: 14
     property string hint: ""
-    implicitHeight: 32
-    implicitWidth: Math.max(32, contentItem.implicitWidth + 22)
-    leftPadding: 10
-    rightPadding: 10
+    property bool quiet: false
+    property bool primary: false
+    property bool leading: false
+    property color ink: primary ? "white" : palette.windowText
+    property color tint: palette.highlight
+    property color surface: quiet ? "transparent" : Qt.alpha(ink, .09)
+    property int rounding: 6
+    implicitHeight: 24
+    implicitWidth: Math.max(24, body.implicitWidth + (text ? 20 : 6))
     hoverEnabled: true
-    opacity: enabled ? 1 : .48
+    opacity: enabled ? 1 : .44
     focusPolicy: Qt.StrongFocus
     Accessible.name: hint || text
     ToolTip.visible: hovered && hint.length > 0
     ToolTip.text: hint
     ToolTip.delay: 500
     background: Rectangle {
-        radius: 7
-        color: control.primary ? (control.down ? "#154ca0" : control.hovered ? "#3883f3" : "#2369d7")
-            : control.down ? "#364c6585" : control.hovered ? "#254e769b" : control.quiet ? "transparent" : "#1557758f"
-        border.color: control.visualFocus ? "#5294ff" : "transparent"
+        radius: button.rounding
+        color: button.primary ? button.tint : button.surface
+        border.color: button.visualFocus ? button.palette.highlight : "transparent"
         border.width: 2
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: Qt.alpha(button.ink, button.down ? .16 : button.hovered ? .08 : 0)
+        }
     }
-    contentItem: Text {
-        text: control.text
-        textFormat: Text.PlainText
-        font.pixelSize: 13
-        font.weight: Font.Medium
-        color: control.primary ? "white" : control.palette.windowText
-        horizontalAlignment: Text.AlignHCenter
-        verticalAlignment: Text.AlignVCenter
+    contentItem: Item {
+        Row {
+            id: body
+            spacing: 8
+            anchors.verticalCenter: parent.verticalCenter
+            x: button.leading ? 8 : Math.round((parent.width-width)/2)
+            KindIcon { visible: !!kind; anchors.verticalCenter: parent.verticalCenter; kind: button.symbol; ink: button.ink; size: button.iconSize }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: button.text
+                textFormat: Text.PlainText
+                visible: text.length > 0
+                font.pixelSize: 12
+                font.weight: Font.Medium
+                color: button.ink
+            }
+        }
     }
 }

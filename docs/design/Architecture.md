@@ -8,7 +8,7 @@ The guest is built under `vm/guest`, the macOS VM helper under
 `vm/macos/runtime`, and protocol-aware Swift clients under `client/swift`.
 The Web and macOS clients live in `ui/web` and `ui/macos`, with isolated module resources
 in `ui/shared`. The experimental [Qt desktop client](../../ui/qt/README.md) reads saved
-workflows locally and uses the `tsugumi` CLI for run control.
+workflows locally and uses the `tsugumi` CLI for project changes, runs, history and chat.
 The macOS VM helper owns Virtualization.framework in its own Swift package. `tsugumi-vmctl` is a Host RPC client for environment operations.
 
 The shared RPC reflection schema belongs to `protocol`. The CMake and static boundary checks verify production include and link ownership.

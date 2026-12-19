@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <sstream>
 
@@ -12,6 +13,12 @@
 namespace tsugumi::cli {
 namespace f = std::filesystem;
 namespace {
+
+// Desktop clients keep user messages and project commands out of argv.
+auto JsonInput(const std::string& value) -> std::string {
+  if (value != "-") return value;
+  return {std::istreambuf_iterator<char>(std::cin), {}};
+}
 
 auto Words(const std::string& name) -> std::vector<std::string> {
   std::vector<std::string> out;
@@ -73,7 +80,7 @@ auto Help(const ToolInfo& tool) -> void {
     std::cout << "  " << Option(name) << " <" << type << ">" << (needed ? " (required)" : "") << '\n';
     if (const auto text = json::Text(property, "description"); !text.empty()) std::cout << "      " << text << '\n';
   }
-  std::cout << "  --json <object>   all arguments as one JSON object\n";
+  std::cout << "  --json <object>   all arguments as one JSON object (- reads stdin)\n";
   if (!tool.name.starts_with("agent_"))
     std::cout << "  --project <folder> the project (default: the folder with tsugumi.json at or above this one)\n";
   if (tool.name == "sdk_evaluate_nix")
@@ -109,7 +116,7 @@ auto Arguments(const ToolInfo& tool, const std::vector<std::string>& args, std::
       return args[i];
     };
     if (name == "json") {
-      for (const auto& [k, v] : json::Object(take())) out[k] = v;
+      for (const auto& [k, v] : json::Object(JsonInput(take()))) out[k] = v;
       continue;
     }
     if (name == "project" && !properties.contains("project")) {
@@ -262,12 +269,12 @@ auto RunTool(const f::path& executable, std::vector<std::string> args) -> std::o
 
 auto RunCall(const f::path& executable, const std::vector<std::string>& args) -> int {
   if (args.empty() || args.size() > 2) {
-    std::cerr << "Usage: tsugumi call <RequestName> ['<json>']\n";
+    std::cerr << "Usage: tsugumi call <RequestName> ['<json>'|-]\n";
     return 64;
   }
   AgentTools tools(LaunchFromEnvironment(executable, "tsugumi call"));
   try {
-    std::cout << tools.Request(args[0], args.size() == 2 ? args[1] : "{}") << '\n';
+    std::cout << tools.Request(args[0], args.size() == 2 ? JsonInput(args[1]) : "{}") << '\n';
     return 0;
   } catch (const RpcFailure& e) {
     std::cout << json::Encode(

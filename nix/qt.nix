@@ -38,7 +38,13 @@ stdenv.mkDerivation {
     qt6.qtsvg
     flatbuffers
   ];
-  preFixup = lib.optionalString (cli != null) ''
+  postInstall = lib.optionalString stdenv.hostPlatform.isDarwin ''
+    mkdir -p "$out/bin"
+    ln -s ../Applications/tsugumi-qt.app/Contents/MacOS/tsugumi-qt "$out/bin/tsugumi-qt"
+  '';
+  preFixup = ''
+    qtWrapperArgs+=(--set-default TSUGUMI_DEMOS_DIR ${demos})
+  '' + lib.optionalString (cli != null) ''
     qtWrapperArgs+=(--set-default TSUGUMI_CLI ${cli}/bin/tsugumi)
   '';
   doInstallCheck = true;
@@ -52,7 +58,8 @@ stdenv.mkDerivation {
     export HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR/runtime
     mkdir -m 700 "$XDG_RUNTIME_DIR"
     makeQtWrapper "$PWD/tsugumi-qt-check" "$TMPDIR/check"
-    "$TMPDIR/check" ${demos}
+    TSUGUMI_DEMOS_DIR=${demos} "$TMPDIR/check" ${demos}
+    "$out/bin/tsugumi-qt" --language ja --snapshot "$TMPDIR/home.png"
     "$out/bin/tsugumi-qt" --language en --snapshot "$TMPDIR/report.png" ${demos}/en/report
     runHook postInstallCheck
   '';

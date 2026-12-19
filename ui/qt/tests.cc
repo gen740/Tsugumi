@@ -8,6 +8,7 @@
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QTest>
+#include <cstdio>
 
 #include "session.hh"
 
@@ -58,6 +59,26 @@ auto Find(QQuickItem* root, const QString& name) -> QQuickItem* {
 // Stand in for the CLI in the Nix build sandbox. Use the same argument
 // boundaries as a real project, including a folder with spaces in its name.
 int Reply(const QStringList& args) {
+  if (args == QStringList{"call", "ConversationSendRequest", "-"}) {
+    QFile input;
+    if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
+    const auto msg = QJsonDocument::fromJson(input.readAll()).object();
+    if (msg["text"] != "Qt test" || msg["conversation_id"] != "sample" ||
+        msg["turn_id"].toString().isEmpty())
+      return 2;
+    puts(
+        R"({"conversation":{"id":"sample","title":"Sent","rows":[{"role":"user","text":"Qt test"}]}})");
+    return 0;
+  }
+  if (args.size() == 3 && args[0] == "call") {
+    if (args[1] == "ShowRequest")
+      puts(R"({"project_id":"sample-project"})");
+    else if (args[1] == "ConversationCreateRequest")
+      puts(R"({"conversation":{"id":"sample","rows":[]}})");
+    else
+      return 2;
+    return 0;
+  }
   if (args.size() < 3 || args.at(args.size() - 2) != "--project" ||
       !QFile::exists(args.last() + "/tsugumi.json"))
     return 2;
@@ -77,6 +98,14 @@ int Reply(const QStringList& args) {
                                   "--wait-seconds", "1"})
     puts(
         R"({"reply":"RunStatus","value":{"state":"succeeded","run_id":"123"},"finished_cards":[{"card":{"segments":["start"]},"state":"succeeded"}]})");
+  else if (command ==
+           QStringList{"runs", "history", "--json", R"({"limit":40})"})
+    puts(
+        R"({"reply":"RunPage","value":{"runs":[{"status":{"run_id":"123","state":"succeeded","accepted_at":"500","ended_at":"700"}}]}})");
+  else if (command ==
+           QStringList{"runs", "latest", "--json", R"({"run_id":"123"})"})
+    puts(
+        R"({"reply":"InvocationPage","value":{"records":[{"card":{"segments":["start"]},"state":"succeeded","invocation":1,"stages":[{"phase":"execute","start":"500","end":"699"}]}]}})");
   else
     return 2;
   return 0;
@@ -116,6 +145,10 @@ int main(int argc, char** argv) {
   const bool real = qEnvironmentVariableIsSet("TSUGUMI_QT_TEST_CLI");
   qputenv("TSUGUMI_CLI", real ? qgetenv("TSUGUMI_QT_TEST_CLI")
                               : app.applicationFilePath().toUtf8());
+  QTemporaryDir shelf;
+  if (!shelf.isValid()) return 1;
+  qputenv("TSUGUMI_DEMOS_DIR", demos.toUtf8());
+  qputenv("TSUGUMI_PROJECTS_DIR", shelf.path().toUtf8());
   Session session(true);
   if (session.label("開く") != "Open" || !CheckDemos(session, demos)) return 1;
   QTemporaryDir project(QDir::tempPath() + "/Qt test XXXXXX");
@@ -133,6 +166,7 @@ int main(int argc, char** argv) {
 
   bool warnings = false;
   QQmlApplicationEngine engine;
+  tsugumi::qt::InstallArtwork(engine);
   QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app,
                    [&] { warnings = true; });
   engine.setInitialProperties({{"session", QVariant::fromValue(&session)}});
@@ -151,13 +185,23 @@ int main(int argc, char** argv) {
         item->mapToScene(item->boundingRect().center()).toPoint());
     return true;
   };
-  if (win->grabWindow().isNull() || !click("card:collatz_r")) return 1;
+  if (win->grabWindow().isNull() || !click("closeChat") ||
+      win->property("showChat").toBool() || !click("toggleSidebar") ||
+      win->property("showSidebar").toBool() || !click("toggleSidebar") ||
+      !click("openChat") || !win->property("showChat").toBool()) {
+    qCritical() << "Top strip controls are obstructed";
+    return 1;
+  }
+  if (!click("card:collatz_r")) return 1;
   QTest::keyClick(win, Qt::Key_Return);
-  if (session.scope() != "collatz_r" || !find("card:loop") || !session.back()) {
+  if (session.scope() != "collatz_r" || !find("card:loop") ||
+      !find("scope:collatz_cpp") || !session.navigate("collatz_cpp") ||
+      session.scope() != "collatz_cpp" || !session.back()) {
     qCritical() << "Card navigation failed" << session.scope();
     return 1;
   }
-  if (!click("search")) return 1;
+  if (!QMetaObject::invokeMethod(find("workflow"), "find") || !click("search"))
+    return 1;
   QTest::keyClick(win, Qt::Key_R);
   QTest::keyClick(win, Qt::Key_E);
   QTest::keyClick(win, Qt::Key_C);
@@ -169,7 +213,7 @@ int main(int argc, char** argv) {
   }
   if (!session.open(url) || !click("connectRun") ||
       !QTest::qWaitFor([&] { return !session.busy(); }, 10000) ||
-      session.revision().isEmpty() || !click("connectRun") ||
+      session.revision().isEmpty() || !click("trigger:start") ||
       !QTest::qWaitFor([&] { return !session.busy() && !session.active(); },
                        15000) ||
       session.state() != "succeeded" ||
@@ -178,16 +222,75 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (!real) {
-    if (!click("connectRun") ||
+    if (!click("trigger:start") ||
         !QTest::qWaitFor([&] { return session.active(); }, 3000) ||
-        session.activity()["start"] != "execute" || !click("cancelRun") ||
+        session.activity()["start"] != "execute" || !click("trigger:start") ||
         !QTest::qWaitFor([&] { return session.state() == "cancelled"; },
                          3000)) {
       qCritical() << "Run cancellation failed" << session.error();
       return 1;
     }
   }
-  qInfo() << "Offscreen navigation, search, revision and trigger run passed"
+  if (!click("panel:timeline") ||
+      !QTest::qWaitFor(
+          [&] { return find("panels")->property("count").toInt() > 0; },
+          5000) ||
+      !click("closePanel")) {
+    qCritical() << "Timeline failed" << find("panels")->property("error")
+                << find("panels")->property("querying");
+    return 1;
+  }
+  if (!real) {
+    if (!click("chatText")) return 1;
+    find("chatText")->setProperty("text", "Qt test");
+    QTest::keyClick(win, Qt::Key_Return);
+    if (!QTest::qWaitFor(
+            [&] { return find("chat")->property("title") == "Sent"; }, 5000)) {
+      qCritical() << "Chat failed" << find("chat")->property("error")
+                  << find("chat")->property("pending");
+      return 1;
+    }
+  }
+  if (!click("goHome") || !session.directory().isEmpty() ||
+      !find("chat")->property("title").toString().isEmpty() ||
+      !click("browseDemos") || !QTest::qWaitFor([&] {
+        return find("demo:report") && find("demo:report")->isVisible();
+      }) ||
+      !click("demo:report") ||
+      !session.directory().startsWith(QDir(shelf.path()).canonicalPath() +
+                                      "/") ||
+      !QTest::qWaitFor([&] { return find("card:generate") != nullptr; })) {
+    qCritical() << "Home or demo copy failed" << session.directory()
+                << session.error();
+    return 1;
+  }
+  if (real) {
+    auto* commands = find("operations");
+    const auto settled = [&] {
+      return !session.busy() && !commands->property("saving").toBool();
+    };
+    if (!click("arrange") || !QTest::qWaitFor(settled, 15000) ||
+        session.revision().isEmpty()) {
+      qCritical() << "Host arrange failed" << commands->property("content")
+                  << session.error();
+      return 1;
+    }
+    const auto count = session.graph()["cards"].toList().size();
+    QMetaObject::invokeMethod(commands, "draft");
+    if (!QTest::qWaitFor([&] {
+          return find("actionText") && find("actionText")->isVisible();
+        }))
+      return 1;
+    find("actionText")->setProperty("text", "Test draft");
+    if (!click("applyAction") || !QTest::qWaitFor(settled, 15000) ||
+        session.graph()["cards"].toList().size() != count + 1) {
+      qCritical() << "Draft failed" << commands->property("content")
+                  << session.error();
+      return 1;
+    }
+  }
+  qInfo() << "Home, demos, sidebar, chat, navigation, search, run and timeline "
+             "passed"
           << (real ? "with host" : "with CLI fixture");
   return warnings ? 1 : 0;
 }

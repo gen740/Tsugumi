@@ -56,16 +56,28 @@ auto String(const flatbuffers::String* s) -> QString {
 }
 
 struct Card {
-  QString id, kind, title, description;
+  QString id, kind, title, description, recording;
+  bool resident = false;
   QStringList inputs, outputs;
   QRectF box;
   QHash<QString, QPointF> junctions;
 
+  // The default SwiftUI grid is 20 points. Gather ports around the
+  // centre, tightening their pitch until they fit CardGeometry's label band.
+  auto Pitch(int count) const -> double {
+    if (kind == "merge") return (count == 2 || count == 4) ? 40 : 20;
+    for (double pitch : {80., 60., 40., 20.})
+      if ((count - 1) * pitch <= 144) return pitch;
+    return 10;
+  }
   auto Port(bool output, const QString& port) const -> QPointF {
     const auto& ports = output ? outputs : inputs;
-    return {box.left() +
-                box.width() * (ports.indexOf(port) + 1) / (ports.size() + 1),
-            output ? box.bottom() : box.top()};
+    const auto i = ports.indexOf(port);
+    const auto x = id.startsWith('@')
+                       ? box.left() + box.width() * (i + 1) / (ports.size() + 1)
+                       : box.center().x() + (i - (ports.size() - 1) * .5) *
+                                                Pitch(ports.size());
+    return {x, output ? box.bottom() : box.top()};
   }
 };
 
@@ -82,6 +94,8 @@ auto ReadCard(const QDir& dir, const QString& id, const L::CardPlace* place)
   Card c;
   c.id = c.title = id;
   c.kind = def["type"].toString();
+  c.recording = def["recordIO"].toString();
+  c.resident = def["reuseWorker"].toBool();
   const auto readme = QString::fromUtf8(Read(dir, prefix + "README.md"));
   if (readme.startsWith("---")) {
     for (auto line : QStringView(readme).sliced(3).tokenize(u'\n')) {
@@ -92,6 +106,11 @@ auto ReadCard(const QDir& dir, const QString& id, const L::CardPlace* place)
       if (line.startsWith(u"description:"))
         c.description = line.sliced(12).trimmed().toString();
     }
+  }
+  if (c.kind == "draft") {
+    const auto end = readme.indexOf("\n---", 3);
+    if (end >= 0 && !readme.mid(end + 4).trimmed().isEmpty())
+      c.description = readme.mid(end + 4).trimmed();
   }
   if (c.title.isEmpty()) c.title = id;
   if (place) {
@@ -179,6 +198,78 @@ auto ChildFolder(const QDir& folder, const QString& id) -> QDir {
   return QDir(DocumentPath(folder, "externals/" + id));
 }
 
+// Keep sibling workflows in the sidebar. The breadcrumb uses the title of
+// the containing Card, while the window title is always the root project.
+auto ReadOutline(const QDir& folder, const QVariantMap& graph) -> QVariantList {
+  QVariantList rows;
+  const auto append = [&](auto& self, const QDir& dir, const QString& scope,
+                          const QString& name,
+                          const QVariantList& nodes) -> void {
+    const auto position = rows.size();
+    rows.append(QVariantMap{{"scope", scope}, {"name", name}});
+    for (const auto& node : nodes) {
+      const auto card = node.toMap();
+      if (card["kind"] != "subgraph") continue;
+      const auto id = card["key"].toString();
+      QVariantList children;
+      QDir child;
+      try {
+        child = ChildFolder(dir, id);
+        if (child.exists("externals") &&
+            child.canonicalPath() != dir.canonicalPath()) {
+          const auto document = Object(child, "tsugumi.json");
+          for (const QJsonValue entry : document["canvas"]["cards"].toArray()) {
+            const auto key = entry["id"].toString();
+            if (!child.exists("externals/" + key)) continue;
+            const auto inner = ReadCard(child, key, nullptr);
+            children.append(QVariantMap{
+                {"key", key}, {"kind", inner.kind}, {"title", inner.title}});
+          }
+        }
+      } catch (const std::exception&) {
+        // Report the document error on entry, without hiding the parent.
+      }
+      self(self, child, scope.isEmpty() ? id : scope + "/" + id,
+           card["title"].toString(), children);
+    }
+    auto row = rows[position].toMap();
+    row.insert("expandable", rows.size() > position + 1);
+    rows[position] = row;
+  };
+  append(append, folder, {}, graph.value("name").toString(),
+         graph.value("cards").toList());
+  return rows;
+}
+
+auto ReadLibrary(const QDir& folder) -> QVariantList {
+  QVariantList library;
+  QDir dir(folder.filePath("externals"));
+  for (const auto& id : dir.entryList(
+           QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
+    try {
+      const auto child = ChildFolder(folder, id);
+      const auto project = Object(child, "tsugumi.json");
+      QVariantList entries;
+      const QDir definitions(child.filePath("definitions"));
+      for (const auto& key : definitions.entryList(
+               QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks,
+               QDir::Name)) {
+        const auto card = ReadCard(child, key, nullptr);
+        entries.append(QVariantMap{{"key", key},
+                                   {"title", card.title},
+                                   {"kind", card.kind},
+                                   {"description", card.description}});
+      }
+      library.append(
+          QVariantMap{{"key", id}, {"name", id}, {"cards", entries}});
+    } catch (const std::exception&) {
+      // An incomplete external does not prevent browsing its parent.
+      continue;
+    }
+  }
+  return library;
+}
+
 auto ReadWorkflow(const QDir& folder) -> QVariantMap {
   const auto project = Object(folder, "tsugumi.json");
   const auto graph = project["canvas"].toObject();
@@ -202,7 +293,12 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
   for (const QJsonValue value : graph["cards"].toArray()) {
     auto id = value["id"].toString();
     if (cards.contains(id)) Invalid("tsugumi.json");
-    cards.insert(id, ReadCard(folder, id, places.value(id)));
+    auto card = ReadCard(folder, id, places.value(id));
+    if (card.recording.isEmpty() || card.recording == "project")
+      card.recording = project["recordIO"].toBool() ? "on" : "off";
+    if (card.kind == "subgraph" || card.kind == "draft") card.recording = "off";
+    if (card.recording == "on" && card.resident) card.recording = "live";
+    cards.insert(id, card);
     order.append(id);
   }
   const auto connect = [&](const Wire& wire) {
@@ -210,6 +306,8 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
       Invalid("tsugumi.json");
     AddPort(cards[wire.from].outputs, wire.output);
     AddPort(cards[wire.to].inputs, wire.input);
+    if (cards[wire.to].recording == "on" && cards[wire.from].recording == "off")
+      cards[wire.to].recording = "live";
     wires.append(wire);
   };
   for (const QJsonValue value : graph["connections"].toArray()) {
@@ -242,12 +340,22 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
       const bool positioned = p && p->x() && p->y();
       if (saved != positioned) continue;
       auto& c = cards[id];
-      double w = 240, h = 76;
+      const int inCount = c.inputs.size(), outCount = c.outputs.size();
+      const auto span = std::max((inCount - 1) * c.Pitch(inCount),
+                                 (outCount - 1) * c.Pitch(outCount));
+      double w = std::max(240., 40 * std::ceil((span + 32) / 40));
+      double h = 46 + (inCount && c.Pitch(inCount) >= 26 ? 15 : 0) +
+                 (outCount && c.Pitch(outCount) >= 26 ? 15 : 0);
+      if (c.kind == "draft") h = 86;
       if (c.kind == "trigger") {
         w = 120;
         h = 34;
       }
-      if (c.kind == "merge" || c.kind == "collect") {
+      if (c.kind == "merge") {
+        w = std::max(
+            80., 40 * std::ceil(((inCount - 1) * c.Pitch(inCount) + 16) / 40));
+        h = std::max(40., 20 * std::ceil(w / 80));
+      } else if (c.kind == "collect") {
         w = 80;
         h = 44;
       }
@@ -289,6 +397,9 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
                  {"title", c.title},
                  {"kind", c.kind},
                  {"description", c.description},
+                 {"inputPitch", c.Pitch(c.inputs.size())},
+                 {"outputPitch", c.Pitch(c.outputs.size())},
+                 {"recording", c.recording},
                  {"inputs", c.inputs},
                  {"outputs", c.outputs}});
     nodes.append(node);
@@ -342,9 +453,32 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
       bounds |= box;
     }
   }
+  QVariantList groups;
+  if (layout && layout->groups()) {
+    for (const auto* group : *layout->groups()) {
+      if (!String(group->scope()).isEmpty() || !group->cards()) continue;
+      QStringList ids;
+      QRectF box;
+      for (const auto* item : *group->cards()) {
+        const auto id = String(item);
+        if (!cards.contains(id)) continue;
+        box |= cards[id].box;
+        ids << id;
+      }
+      if (ids.isEmpty()) continue;
+      box.adjust(-16, -31, 16, 16);
+      auto entry = Frame(box);
+      entry.insert({{"name", String(group->name())},
+                    {"color", String(group->color())},
+                    {"cards", ids}});
+      groups.append(entry);
+      bounds |= box;
+    }
+  }
   if (bounds.isNull()) bounds = QRectF(0, 0, 320, 180);
   return {{"name", project["name"].toString()},
           {"cards", nodes},
+          {"groups", groups},
           {"bars", bars},
           {"notes", notes},
           {"wires", links},
