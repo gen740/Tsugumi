@@ -27,13 +27,18 @@ MenuBar {
         Command { label: "新しいウインドウ"; keys: "Ctrl+Shift+N"; onInvoke: bar.session.newWindow() }
         Command { label: "新しいプロジェクト…"; keys: "Ctrl+N"; available: bar.session.canConnect && !bar.host.locked; onInvoke: bar.host.newProject() }
         Command { label: "プロジェクトを開く…"; keys: "Ctrl+O"; onInvoke: bar.host.openProject() }
-        MenuSeparator {}
         Command { label: "Home へ戻る"; keys: "Ctrl+Shift+H"; available: bar.project && !bar.host.locked; onInvoke: bar.session.home() }
-        Command { label: "プロジェクトを複製…"; keys: "Ctrl+Shift+S"; available: false }
+        MenuSeparator {}
         Command { label: "閉じる"; keys: "Ctrl+W"; onInvoke: bar.host.close() }
+        Command { label: "プロジェクトを複製…"; keys: "Ctrl+Shift+S"; available: false }
         MenuSeparator {}
         Command { label: "設定…"; keys: "Ctrl+,"; onInvoke: bar.host.settings() }
-        Command { visible: !bar.host.mac; label: "Tsugumi を終了"; keys: "Ctrl+Q"; onInvoke: Qt.quit() }
+        // Cocoa owns Quit in the application menu. A hidden MenuItem still
+        // registers a second native command and shortcut in the File menu.
+        readonly property Component quitEntry: Component {
+            Command { label: "Tsugumi を終了"; keys: "Ctrl+Q"; onInvoke: Qt.quit() }
+        }
+        Component.onCompleted: if (!bar.host.mac) addItem(quitEntry.createObject(this))
     }
     Menu {
         title: bar.l("編集")
