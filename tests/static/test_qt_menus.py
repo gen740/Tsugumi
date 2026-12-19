@@ -26,3 +26,25 @@ def test_file_and_edit_commands_follow_swiftui():
         assert expected
         actual = re.findall(r'label:\s*"([^"]+)"', qt)
         assert [name for name in actual if name in expected] == expected
+
+
+def test_menu_shortcuts_follow_swiftui_defaults():
+    prefs = (UI / "macos/Sources/App/Settings/AppPreferences.swift").read_text(encoding="utf-8")
+    # On macOS Qt maps Ctrl to Command and Meta to the physical Control key.
+    modifiers = (("command", "Ctrl"), ("option", "Alt"), ("control", "Meta"), ("shift", "Shift"))
+    defaults = {}
+    for name, key, flags in re.findall(r'case \.(\w+): return KeyBinding\(key: "([^"]+)"([^)]*)\)', prefs):
+        mods = [qt for swift, qt in modifiers if f"{swift}: true" in flags]
+        defaults[name] = "+" if key == "=" and mods == ["Shift"] else "+".join([*mods, key.upper()])
+
+    swift = SWIFT.split("CommandGroup(replacing: .newItem)", 1)[1].split("CommandGroup(after: .windowList)", 1)[0]
+    buttons = re.split(r'Button\("([^"]+)"\)', swift)
+    expected = {}
+    for title, body in zip(buttons[1::2], buttons[2::2]):
+        shortcut = re.search(r'\.shortcut\(\.(\w+)', body)
+        if shortcut:
+            expected[title] = defaults[shortcut[1]]
+    # The macOS branch comes first for platform-specific key sequences.
+    actual = dict(re.findall(r'label:\s*"([^"]+)"[^{}]*?keys:\s*[^;"{}]*"([^"]+)"', QT))
+    assert expected
+    assert {title: actual.get(title) for title in expected} == expected
