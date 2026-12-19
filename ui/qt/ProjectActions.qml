@@ -8,14 +8,55 @@ Item {
     readonly property var session: host.session
     readonly property string directory: session.directory
     readonly property string scopePath: session.scope ? "externals/" + session.scope.split("/").join("/externals/") : ""
+    // The ID allocator takes a file prefix. Document edits take a directory.
+    readonly property string scopePrefix: scopePath ? scopePath + "/" : ""
     property bool saving: false
     property int generation: 0
     property string heading: ""
     property string content: ""
     property string target: ""
+    property var targets: []
     property string mode: ""
+    property var trust: null
+    property bool checkingTrust: false
+    readonly property bool trustPrompt: trustDialog.visible
+    readonly property string trustInfo: l("信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。")
     function l(text) { return host.l(text) }
-    onDirectoryChanged: { ++generation; saving = false; result.close(); prompt.close() }
+    onDirectoryChanged: {
+        ++generation
+        saving = checkingTrust = false
+        trust = trustDialog.next = null
+        trustDialog.close(); result.close(); prompt.close()
+    }
+    function projectTrust(data, next) {
+        if (!directory || checkingTrust || !session.canConnect) return
+        const token = generation
+        checkingTrust = true
+        session.query("trust",data,(err,value) => {
+            if (generation !== token) return
+            checkingTrust = false
+            if (err) { show(l("失敗"),err); return }
+            trust = value
+            if (!next) return
+            if (value.decision === "Unknown") {
+                trustDialog.next = next
+                trustDialog.open()
+                untrusted.forceActiveFocus()
+            } else next()
+        })
+    }
+    function reloadExternal(rev, approved) {
+        if (!host.editable || !rev) return
+        saving = true
+        request("reload",{op_id:session.newId(),revision:Number(rev),approved:approved},value => {
+            saving = false
+            if (value.permissions) host.permissions.reviewReload(rev,approved.concat(value.permissions))
+            else if (value.rev) {
+                host.canvas.keepCamera = true
+                saved(value)
+            }
+        })
+    }
     function show(title,body) {
         heading = title
         content = body
@@ -65,19 +106,19 @@ Item {
     }
     function atRevision(next) {
         saving = true
-        if (session.revision) next(session.revision)
-        else request("inspect",{sections:["run"]},snapshot => next(snapshot.rev))
+        if (session.revision) next(Number(session.revision))
+        else request("inspect",{sections:["run"]},snapshot => next(Number(snapshot.rev)))
     }
     function duplicate() {
         if (!host.editable || !host.chosen) return
-        const source = host.selectedPath, card = host.chosen, path = scopePath
+        const source = host.selectedPath, card = host.chosen, path = scopePath, prefix = scopePrefix
         atRevision(rev => request("versions",{limit:1},tree => {
             if (!tree.head || tree.dirty) {
                 saving = false
                 show(l("Card を複製"),l("現在の内容が版に保存されているときに複製できます。"))
                 return
             }
-            request("id",{name:card.key,project_path:path},name => {
+            request("id",{name:card.key,project_path:prefix},name => {
                 request("copy",{source:"version",base_rev:rev,from_commit:tree.head,project_path:path,
                     card:source,id:name.id,x:card.left+card.w+40,y:card.top},saved)
             })
@@ -94,7 +135,8 @@ Item {
         entry.clear(); prompt.open(); entry.forceActiveFocus()
     }
     function remove() {
-        target = host.selectedPath
+        targets = host.canvas.selection.map(id => (session.scope ? session.scope+"/" : "") + id)
+        target = targets.join(", ")
         mode = "delete"; heading = l("選択対象を削除")
         prompt.open()
     }
@@ -106,13 +148,39 @@ Item {
             saving = true
             request("note",{card:card,text:text},saved)
         } else if (mode === "delete") {
-            atRevision(rev => request("delete",{base_rev:rev,cards:[card]},saved))
-        } else if (!session.scope) {
-            atRevision(rev => request("id",{name:"draft"},id => {
-                request("read",{path:"tsugumi.json"},source => {
-                    request("draft",{base_rev:rev,id:id.id,description:text,document:source.content},saved)
-                })
-            }))
+            atRevision(rev => request("delete",{base_rev:rev,cards:targets},saved))
+        } else {
+            const path = scopePath
+            saving = true
+            request("id",{name:"draft",project_path:scopePrefix},result => {
+                request("draft",{op_id:session.newId(),project_path:path,id:result.id,description:text},saved)
+            })
+        }
+    }
+    Dialog {
+        id: trustDialog
+        property var next: null
+        parent: Overlay.overlay; anchors.centerIn: parent; modal: true; focus: true; width: Math.min(440,actions.host.width-60)
+        closePolicy: Popup.NoAutoClose; padding: 20
+        function decide(trusted) {
+            const done = next
+            next = null
+            close()
+            actions.projectTrust({trusted:trusted}, done)
+        }
+        background: Rectangle { color: actions.host.panel; radius: 14; border.color: actions.host.stroke }
+        ColumnLayout {
+            width: parent.width; spacing: 12
+            Label { text: actions.l("このプロジェクトを信頼しますか？"); font.pixelSize: 17; font.weight: Font.DemiBold }
+            Label { text: actions.directory; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText }
+            Label { text: actions.trustInfo; Layout.fillWidth: true; wrapMode: Text.Wrap; color: actions.host.muted }
+            RowLayout {
+                Item { Layout.fillWidth: true }
+                ActionButton { id: untrusted; objectName: "declineTrust"; text: actions.l("信頼しない")
+                    onClicked: trustDialog.decide(false); Keys.onEscapePressed: trustDialog.decide(false) }
+                ActionButton { text: actions.l("信頼する"); primary: true
+                    onClicked: trustDialog.decide(true); Keys.onEscapePressed: trustDialog.decide(false) }
+            }
         }
     }
     Dialog {

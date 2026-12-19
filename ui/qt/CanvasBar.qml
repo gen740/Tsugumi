@@ -50,8 +50,19 @@ Item {
                 objectName: "connectRun"; symbol: "revision"; height: 21; iconSize: 12; rounding: 5
                 enabled: bar.session.canConnect && !bar.host.locked
                 text: bar.width < 445 ? "" : bar.host.connected ? "rev " + bar.session.revision + " " + bar.l("保存済み") : bar.l("未接続")
-                hint: bar.host.connected ? bar.l("版の履歴…") + " · rev " + bar.session.revision : bar.l("接続")
-                onClicked: bar.host.connected ? bar.host.actions.versions() : bar.session.inspect()
+                hint: bar.host.connected ? bar.l("保存・同期の詳細") : bar.l("接続")
+                onClicked: {
+                    if (bar.host.connected) sync.popup()
+                    else bar.host.actions.projectTrust({}, () => bar.session.inspect())
+                }
+                Menu {
+                    id: sync
+                    MenuItem { text: bar.l("確定 revision") + "   " + bar.session.revision; enabled: false }
+                    MenuSeparator {}
+                    MenuItem { objectName: "reloadExternal"; text: bar.l("外部の変更を再読込")
+                        onTriggered: bar.host.actions.reloadExternal(bar.session.revision,[]) }
+                    MenuItem { text: bar.l("版の履歴…"); onTriggered: bar.host.actions.versions() }
+                }
             }
             Rectangle { width: 1; height: 16; color: bar.host.stroke; anchors.verticalCenter: parent.verticalCenter }
             Repeater {

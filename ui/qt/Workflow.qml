@@ -7,7 +7,33 @@ Rectangle {
     objectName: "workflow"
     required property var host
     readonly property var graph: host.graph
-    property var selected: null
+    property var selection: []
+    readonly property var selected: selection.length ?
+        graph.cards?.find(card => card.key === selection[selection.length-1]) ?? null : null
+    property alias groups: groupEditor
+    readonly property var drafts: (graph.cards ?? []).filter(c => c.kind === "draft").map(c => c.key)
+    readonly property var requested: (graph.cards ?? []).filter(c => c.requests > 0)
+    readonly property var chosenRequests: requested.filter(c => selection.includes(c.key))
+    readonly property var comments: chosenRequests.length ? chosenRequests : requested
+    readonly property bool canAsk: host.editable && !host.editing && !host.actions.checkingTrust &&
+        !host.conversation.busy && !host.conversation.pending
+    readonly property bool canGenerate: !!drafts.length && canAsk
+    function generate(preferSelected) {
+        if (!canGenerate) return
+        const selectedDrafts = preferSelected ? drafts.filter(id => selection.includes(id)) : []
+        const keys = selectedDrafts.length ? selectedDrafts : drafts
+        ask(keys,false)
+    }
+    function ask(keys, fromComments) {
+        if (!keys.length || !canAsk) return
+        const path = host.session.scope ? host.session.scope + "/" : ""
+        host.showChat = true
+        host.conversation.send(host.session.generationRequest(keys.map(id => path+id),fromComments),
+            fromComments ? host.l("選択した Card のコメントに従って生成します") :
+            host.l("Draft {0} 枚から Card を生成します").replace("{0}",String(keys.length)))
+    }
+    function selectAllCards() { wiring.reset(); selection = graph.cards.map(card => card.key) }
+    GroupEditor { id: groupEditor; viewport: view }
     property bool keepCamera: false
     property alias wiring: wiring
     property real zoom: 1
@@ -39,6 +65,7 @@ Rectangle {
         MenuItem { text: view.host.l("入力を切断"); enabled: view.host.editable && wiring.wires.some(w => w.to === view.selected?.key); onTriggered: view.host.actions.edit("disconnectInputs",{card:view.selected.key}) }
         MenuItem { text: view.host.l("出力を切断"); enabled: view.host.editable && wiring.wires.some(w => w.from === view.selected?.key); onTriggered: view.host.actions.edit("disconnectOutputs",{card:view.selected.key}) }
         MenuSeparator {}
+        MenuItem { text: view.host.l("グループ化（見た目だけ）"); enabled: view.host.editable; onTriggered: groupEditor.present(null) }
         MenuItem { text: view.host.l("複製"); enabled: view.host.editable; onTriggered: view.host.actions.duplicate() }
         MenuItem { text: view.host.l("付箋を追加"); enabled: view.host.editable; onTriggered: view.host.actions.note() }
         MenuItem { text: view.host.l("選択対象を削除"); enabled: view.host.editable; onTriggered: view.host.actions.remove() }
@@ -106,7 +133,7 @@ Rectangle {
             previous = Qt.point(event.x, event.y)
         }
         onClicked: event => {
-            view.host.choose(null,false)
+            if (event.button !== Qt.RightButton) view.host.choose(null,false)
             const index = view.host.editable && event.button !== Qt.MiddleButton ?
                 view.host.session.hitWire(mapToItem(world,event.x,event.y),6/view.zoom) : -1
             if (index >= 0) {
@@ -116,7 +143,8 @@ Rectangle {
         }
         Menu {
             id: canvasMenu
-            MenuItem { text: view.host.l("Draft Card を追加"); enabled: view.host.editable && !view.host.session.scope; onTriggered: view.host.actions.draft() }
+            MenuItem { text: view.host.l("Draft Card を追加"); enabled: view.host.editable; onTriggered: view.host.actions.draft() }
+            MenuItem { text: view.host.l("選択をグループ化"); enabled: view.host.editable && !!view.selection.length; onTriggered: groupEditor.present(null) }
             MenuItem { text: view.host.l("接続"); enabled: view.host.editable; onTriggered: wiring.choose(null) }
             MenuItem { text: view.host.l("整列"); enabled: view.host.editable; onTriggered: view.host.actions.arrange() }
             MenuItem { text: view.host.l("全体表示"); onTriggered: view.fit() }
@@ -150,8 +178,53 @@ Rectangle {
             delegate: Rectangle {
                 required property var modelData
                 x: modelData.left; y: modelData.top; width: modelData.w; height: modelData.h
-                color: Qt.alpha(view.host.accent,.05); border.color: Qt.alpha(view.host.accent,.4); radius: 14
-                Text { x: 8; y: 3; text: parent.modelData.name; textFormat: Text.PlainText; color: view.host.muted; font.pixelSize: 11 }
+                id: frame
+                objectName: "frame:" + modelData.document.id
+                readonly property color tint: groupEditor.shade(modelData.color)
+                color: Qt.alpha(tint,.065); border.color: Qt.alpha(tint,.6); radius: 14
+                Text {
+                    x: 10; y: 5; width: parent.width-20; elide: Text.ElideRight
+                    text: frame.modelData.name || view.host.l("グループ"); textFormat: Text.PlainText
+                    color: frame.tint; font.pixelSize: 12; font.weight: Font.DemiBold
+                }
+                Column {
+                    anchors { right: parent.right; bottom: parent.bottom; margins: 6 }
+                    spacing: 2
+                    Repeater {
+                        model: frame.modelData.outputs
+                        delegate: Rectangle {
+                            required property var modelData
+                            anchors.right: parent.right; radius: 8; height: 16
+                            width: Math.min(frame.width-12,caption.implicitWidth+12)
+                            color: Qt.alpha(frame.tint,.15)
+                            Text {
+                                id: caption; anchors.centerIn: parent; width: parent.width-12; font.pixelSize: 10
+                                color: frame.tint; textFormat: Text.PlainText; elide: Text.ElideRight
+                                text: "→  " + (view.graph.cards.find(c => c.key === parent.modelData.card)?.title ?? parent.modelData.card) + "." + parent.modelData.port
+                            }
+                        }
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    onPressed: event => {
+                        // Let the canvas handle wires inside a group.
+                        if (view.host.editable && view.host.session.hitWire(
+                                mapToItem(world,event.x,event.y),6/view.zoom) >= 0) event.accepted = false
+                    }
+                    onClicked: event => {
+                        view.forceActiveFocus()
+                        wiring.reset()
+                        view.selection = frame.modelData.cards.slice()
+                        if (event.button === Qt.RightButton) menu.popup()
+                    }
+                    onDoubleClicked: if (view.host.editable) groupEditor.present(frame.modelData)
+                    Menu {
+                        id: menu
+                        MenuItem { text: view.host.l("グループを編集…"); enabled: view.host.editable; onTriggered: groupEditor.present(frame.modelData) }
+                        MenuItem { text: view.host.l("グループを解除（Card は残ります）"); enabled: view.host.editable; onTriggered: groupEditor.remove(frame.modelData) }
+                    }
+                }
             }
         }
         Repeater {
@@ -256,6 +329,30 @@ Rectangle {
 
     Wiring { id: wiring; anchors.fill: parent; view: view; enabled: view.host.editable }
     CanvasBar { viewport: view; anchors.fill: parent }
+    Flow {
+        anchors.horizontalCenter: parent.horizontalCenter; y: view.host.stripHeight + 6
+        spacing: 6
+        width: Math.min(view.width-12,(draftsButton.visible ? draftsButton.width+spacing : 0) +
+                        (commentsButton.visible ? commentsButton.width : 0))
+        ActionButton {
+            id: draftsButton
+            objectName: "generateDrafts"; visible: !!view.drafts.length
+            text: "✧  " + view.host.l("Card を生成"); rounding: 15; height: 30; surface: view.host.material
+            enabled: view.canGenerate
+            hint: view.host.l("この階層の Draft をチャットで実装します。進捗はチャットに表示されます。")
+            onClicked: view.generate(false)
+        }
+        ActionButton {
+            id: commentsButton
+            objectName: "generateComments"; visible: !!view.comments.length
+            symbol: "chat"; rounding: 15; height: 30; surface: view.host.material; enabled: view.canAsk
+            text: view.host.l("コメントから生成（{0}）").replace("{0}",String(view.comments.reduce((sum,c) => sum+c.requests,0)))
+            hint: view.host.l(view.chosenRequests.length ?
+                "選択した Card の未解決のコメントに従って、チャットで Card を書き換えます（コメントが求めれば Card を足します）。進捗はチャットに表示されます。" :
+                "この階層の Card の未解決のコメントに従って、チャットで Card を書き換えます（コメントが求めれば Card を足します）。進捗はチャットに表示されます。")
+            onClicked: view.ask(view.comments.map(c => c.key),true)
+        }
+    }
     Rectangle {
         visible: view.findOpen; radius: 13; color: view.host.material; border.color: view.host.stroke
         width: Math.min(parent.width-32,350); height: 44; y: 55; anchors.horizontalCenter: parent.horizontalCenter

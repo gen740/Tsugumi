@@ -22,8 +22,33 @@ void InstallReportPreview();
 
 class ArtifactZip;
 
+// One request in flight and one coalesced invalidation per screen.
+class DesktopChannel final : public QObject {
+  Q_OBJECT
+ public:
+  explicit DesktopChannel(QObject* parent = nullptr);
+  ~DesktopChannel() override;
+  void open(const QString& cli, const QStringList& args);
+  Q_INVOKABLE void close();
+  Q_INVOKABLE void send(const QVariantMap& data);
+ signals:
+  void received(const QVariantMap& value);
+  void failed();
+
+ private:
+  void read(QProcess* child);
+  void fail();
+  QProcess* process_ = nullptr;
+  QTimer refresh_;
+  QVariantMap queued_;
+  bool pending_ = false, changed_ = false, browser_ = false;
+};
+
 class Session : public QObject {
   Q_OBJECT
+  Q_PROPERTY(DesktopChannel* accounts READ accounts CONSTANT)
+  Q_PROPERTY(DesktopChannel* decisions READ decisions CONSTANT)
+  Q_PROPERTY(QUrl reportView READ reportView CONSTANT)
   Q_PROPERTY(QVariantMap graph READ graph NOTIFY graphChanged)
   Q_PROPERTY(QString scope READ scope NOTIFY graphChanged)
   Q_PROPERTY(QString project READ project NOTIFY graphChanged)
@@ -50,8 +75,17 @@ class Session : public QObject {
   Q_PROPERTY(QVariantMap activity READ activity NOTIFY runChanged)
 
  public:
-  explicit Session(bool english, bool remember = false);
+  enum class Mode { Interactive, Snapshot, Test };
+  explicit Session(bool english, Mode mode = Mode::Test);
   static QString preferredLanguage();
+  QUrl reportView() const;
+  DesktopChannel* accounts() { return &accounts_; }
+  DesktopChannel* decisions() { return &decisions_; }
+  Q_INVOKABLE void observeAccounts();
+  Q_INVOKABLE void observeDecisions();
+  Q_INVOKABLE QString generationRequest(const QStringList& ids,
+                                        bool comments) const;
+  Q_INVOKABLE QStringList groupIds() const;
   auto preferences() const -> QVariantMap { return preferences_; }
   Q_INVOKABLE QString shortcut(int key, int modifiers) const;
   Q_INVOKABLE void prefer(const QString& name, const QVariant& value);
@@ -139,6 +173,7 @@ class Session : public QObject {
   void status();
   void updateRun(const QJsonObject& run, const QJsonObject& reply);
 
+  DesktopChannel accounts_, decisions_;
   QJsonObject translations_;
   QDir root_;
   QStringList path_;

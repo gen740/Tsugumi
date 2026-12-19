@@ -12,7 +12,7 @@ Item {
     readonly property bool trigger: kind === "trigger"
     readonly property bool merge: kind === "merge"
     readonly property bool compact: trigger || merge || kind === "checkpoint" || kind === "collect"
-    readonly property bool picked: viewport.selected?.key === modelData.key
+    readonly property bool picked: viewport.selection.includes(modelData.key)
     readonly property string status: host.activity(modelData.key)
     readonly property string stage: session.activity[(session.scope ? session.scope + "/" : "") + modelData.key] ?? ""
     readonly property int step: ({prepare:1, evaluate:1, build:1, execute:2, validate:3, save:3, succeeded:4})[stage] ?? 0
@@ -104,7 +104,10 @@ Item {
         anchors.fill: parent; hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onClicked: event => {
-            node.host.choose(node.modelData,false)
+            const context = event.button === Qt.RightButton
+            if (!context || !node.picked) node.host.choose(node.modelData,false,
+                !context && !!(event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier)))
+            else node.viewport.selection = node.viewport.selection.filter(key => key !== node.modelData.key).concat(node.modelData.key)
             if (event.button === Qt.RightButton) node.viewport.contextMenu()
         }
         onDoubleClicked: event => {

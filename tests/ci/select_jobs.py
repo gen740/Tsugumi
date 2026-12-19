@@ -159,7 +159,7 @@ def path_consumers(path):
             if asset in WEB_AGENT_ASSETS:
                 jobs.add("web-contracts")
             if asset == "agent.json":
-                jobs.add("web-typecheck")
+                jobs.update({"web-typecheck", "qt"})
             if asset == "helpers-skill.md":
                 jobs.add("prompt")
         return jobs
@@ -172,6 +172,8 @@ def path_consumers(path):
         return {"agent-rpc", "rpc", "host", "remote-execution", "adapters", "swift", "web-contracts"}
     if path.startswith(("tsugumid/", "workerd/")):
         return CORE | PACK
+    if path.startswith("cli/src/desktop"):
+        return {"adapters", "swift", "qt"}
     if path.startswith("cli/"):
         return {"adapters", "swift"}
     if path.startswith("plugins/") or path in ADAPTER_TESTS:

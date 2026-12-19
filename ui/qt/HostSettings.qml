@@ -14,7 +14,7 @@ ColumnLayout {
     readonly property bool services: page === "services"
     readonly property bool api: page === "api"
     readonly property bool caches: page === "binaryCaches"
-    readonly property bool modal: edit.visible || removal.visible
+    readonly property bool modal: edit.visible || removal.visible || auth.modal
     property var entries: []
     property string publicKey: ""
     property string message: ""
@@ -188,6 +188,7 @@ ColumnLayout {
         }
         ActionButton { visible: pane.services; text: pane.l("すべて測り直す"); onClicked: pane.measure("") }
     }
+    ChatGPTConnection { id: auth; Layout.fillWidth: true; pane: parent; visible: parent.api && parent.visible }
     Note { text: pane.failure || pane.message }
     Dialog {
         id: edit

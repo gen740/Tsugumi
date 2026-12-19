@@ -27,7 +27,9 @@ Dialog {
     readonly property double size: Number(current?.file.size_bytes ?? 0)
     readonly property bool html: !!current && /\.html?$/i.test(current.file.path) && size <= 32*1024*1024
     property bool sourceMode: false
-    readonly property bool rendered: html && preview.text !== undefined && !sourceMode
+    property bool basic: false
+    readonly property bool rendered: html && preview.text !== undefined && !preview.binary && !sourceMode
+    readonly property bool full: rendered && !basic && !!session.reportView.toString()
     readonly property int limit: html || (current && size <= 32*1024*1024 && /\.(png|jpeg|jpg|gif|tiff?|webp|heic)$/i.test(current.file.path)) ? 32*1024*1024 : 64*1024
     readonly property bool blocked: !!current?.artifact.broken && !approved
     readonly property string query: search.text.trim().toLowerCase()
@@ -48,7 +50,7 @@ Dialog {
     function clearFile() {
         session.cancelMember()
         current = null
-        sourceMode = false
+        sourceMode = basic = false
         htmlScroll.contentY = 0
         error = ""
         preview = ({})
@@ -297,7 +299,7 @@ Dialog {
                         text: (browser.current?.artifact.outputs ?? []).map(v => v.port + (v.value_path ?? "")).join(", ")
                     }
                     ActionButton {
-                        objectName: "htmlToggle"; visible: browser.html && browser.preview.text !== undefined
+                        objectName: "htmlToggle"; visible: browser.html && browser.preview.text !== undefined && !browser.preview.binary
                         text: browser.l(browser.rendered ? "ソース" : "プレビュー")
                         onClicked: browser.sourceMode = !browser.sourceMode
                     }
@@ -309,9 +311,21 @@ Dialog {
                 Item {
                     Layout.fillHeight: true; Layout.fillWidth: true; Layout.leftMargin: 12
                     Rectangle { anchors.fill: parent; color: browser.host.field; border.color: browser.host.stroke; radius: 7 }
+                    Loader {
+                        id: renderer
+                        anchors.fill: parent; anchors.margins: 4
+                        active: browser.visible && browser.full && !browser.host.approving
+                        source: browser.session.reportView
+                        onLoaded: item.html = Qt.binding(() => browser.full ? browser.preview.text : "")
+                        onStatusChanged: if (status === Loader.Error) browser.basic = true
+                        Connections {
+                            target: renderer.item
+                            function onFailed() { Qt.callLater(() => { if (renderer.item) browser.basic = true }) }
+                        }
+                    }
                     Flickable {
                         id: htmlScroll
-                        anchors.fill: parent; anchors.margins: 4; visible: browser.rendered; clip: true
+                        anchors.fill: parent; anchors.margins: 4; visible: browser.rendered && !browser.full; clip: true
                         contentWidth: width; contentHeight: Math.max(height,report.documentHeight)
                         boundsBehavior: Flickable.StopAtBounds
                         ScrollBar.vertical: ScrollBar {}
@@ -319,7 +333,7 @@ Dialog {
                             id: report; objectName: "reportPreview"
                             width: htmlScroll.width; height: htmlScroll.height
                             y: htmlScroll.contentY; scrollOffset: htmlScroll.contentY
-                            html: browser.rendered ? browser.preview.text : ""
+                            html: htmlScroll.visible ? browser.preview.text : ""
                         }
                     }
                     ScrollView {

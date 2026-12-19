@@ -25,6 +25,7 @@ Rectangle {
     clip: true
     onDirectoryChanged: { projectId = ""; conversations = []; reset() }
     function reset() {
+        reloadLater.stop()
         ++generation
         busy = pending = false
         conversation = title = error = reference = modelName = ""
@@ -60,16 +61,26 @@ Rectangle {
         busy = !!value.busy
         Qt.callLater(messages.positionViewAtEnd)
     }
-    function send(text) {
+    function send(text, display = "") {
         if (!text.trim() || busy || pending) return
-        editor.text = text
+        if (!guide && (!host.actions.trust || host.actions.trust.decision === "Unknown")) {
+            const token = generation
+            host.actions.projectTrust({},() => {
+                if (token === generation && (display || editor.text === text)) send(text,display)
+            })
+            return
+        }
         const submit = () => {
             const data = {conversation_id:conversation, turn_id:session.newId(), text:text.trim()}
-            if (reference) data.selected_cards = [reference]
+            if (display) data.display = display
+            else if (reference) data.selected_cards = [reference]
             request("ConversationSendRequest",data,value => {
-                if (editor.text === text) editor.clear()
-                reference = ""
+                if (!display) {
+                    if (editor.text === text) editor.clear()
+                    reference = ""
+                }
                 update(value)
+                if (!busy) refreshProject()
             })
         }
         withProject(() => {
@@ -80,10 +91,23 @@ Rectangle {
             })
         })
     }
-    function read(id) { request("ConversationGetRequest",{conversation_id:id},update) }
+    function refreshProject() {
+        if (guide || !directory) return
+        if (host.locked || host.editing) { reloadLater.restart(); return }
+        host.canvas.keepCamera = true
+        session.inspect()
+    }
+    Timer { id: reloadLater; interval: 600; onTriggered: chat.refreshProject() }
+    function read(id) {
+        const running = busy
+        request("ConversationGetRequest",{conversation_id:id},value => {
+            update(value)
+            if (running && !busy) refreshProject()
+        })
+    }
     Timer {
         interval: 1000; repeat: true
-        running: chat.visible && chat.busy && !chat.pending && !chat.error
+        running: (chat.visible || !chat.guide) && chat.busy && !chat.pending && !chat.error
         onTriggered: chat.read(chat.conversation)
     }
     component Icon: ActionButton {
@@ -204,7 +228,7 @@ Rectangle {
                 }
                 ActionButton {
                     width: 23; height: 23; rounding: 12; symbol: chat.busy ? "stop" : "arrow"; iconSize: 13
-                    enabled: !chat.pending && (chat.busy || !!editor.text.trim())
+                    enabled: !chat.pending && !chat.host.actions.checkingTrust && (chat.busy || !!editor.text.trim())
                     primary: enabled; hint: chat.l(chat.busy ? "停止" : "送信")
                     onClicked: chat.busy ? chat.request("ConversationCancelRequest",{conversation_id:chat.conversation},chat.update) : chat.send(editor.text)
                 }

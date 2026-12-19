@@ -530,6 +530,18 @@ Dialog {
                         }
                         Paths { field: "trackedPaths"; label: sheet.l("Tsugumi の版に含める追加パス") }
                         Paths { field: "agentExclude"; label: sheet.l("Agent から除外するパス") }
+                        Setting {
+                            label: sheet.l("このプロジェクトを信頼する")
+                            onVisibleChanged: if (visible) sheet.host.actions.projectTrust({})
+                            Toggle {
+                                objectName: "projectTrust"
+                                checked: sheet.host.actions.trust?.decision === "Trusted"
+                                enabled: !!sheet.host.actions.trust && !sheet.host.actions.trust.folder && !sheet.host.actions.checkingTrust
+                                onToggled: sheet.host.actions.projectTrust({trusted:checked})
+                                ToolTip.visible: hovered
+                                ToolTip.text: sheet.host.actions.trust?.folder || sheet.host.actions.trustInfo
+                            }
+                        }
                         Numeric { field: "maxConcurrency"; label: sheet.l("並列実行数"); min: 1; max: 64 }
                         Numeric { field: "runWorkerLimit"; label: sheet.l("実行ごとのワーカー呼び出し上限") }
                         Numeric { field: "nixJobs"; label: sheet.l("Nix のジョブ数") }

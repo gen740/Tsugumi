@@ -10,14 +10,15 @@
 
 namespace tsugumi::qt {
 
-Session::Session(bool english, bool remember)
-    : remember_(remember), english_(english) {
-  if (remember) preferences_ = loadPreferences();
+Session::Session(bool english, Mode mode)
+    : remember_(mode == Mode::Interactive), english_(english) {
+  if (remember_) preferences_ = loadPreferences();
   if (english) {
     QFile file(":/en.json");
     if (file.open(QIODevice::ReadOnly))
       translations_ = QJsonDocument::fromJson(file.readAll()).object();
   }
+  if (mode == Mode::Snapshot) return;
   cli_ = qEnvironmentVariable("TSUGUMI_CLI");
   if (cli_.isEmpty()) cli_ = QStandardPaths::findExecutable("tsugumi");
 #ifdef Q_OS_MACOS

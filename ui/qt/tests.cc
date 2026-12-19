@@ -5,11 +5,13 @@
 #include <io.h>
 #endif
 
+#include <QDesktopServices>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -18,10 +20,23 @@
 #include <QTest>
 #include <cstdio>
 
+#include "report.hh"
 #include "session.hh"
 
 namespace {
 using tsugumi::qt::Session;
+
+class BrowserCapture final : public QObject {
+  Q_OBJECT
+ public:
+  int launches = 0;
+ public slots:
+  void open(const QUrl& url) {
+    if (url.host() == "auth.openai.com" &&
+        url.path() == "/api/accounts/authorize" && url.hasQuery())
+      ++launches;
+  }
+};
 
 bool CheckDemos(Session& session, const QString& demos) {
   int count = 0;
@@ -84,7 +99,73 @@ auto Find(QQuickItem* root, const QString& name) -> QQuickItem* {
 // Stand in for the CLI in the Nix build sandbox. Use the same argument
 // boundaries as a real project, including a folder with spaces in its name.
 int Reply(const QStringList& args) {
-  if (args.size() == 2 && args.first() == "desktop") {
+  if (args.size() >= 2 && args[0] == "desktop" &&
+      (args[1] == "decisions" || args[1] == "chatgpt")) {
+    QFile input;
+    if (!input.open(stdin, QIODevice::ReadOnly | QIODevice::Unbuffered))
+      return 2;
+    int turn = 0;
+    while (true) {
+      const auto line = input.readLine();
+      if (line.isEmpty()) break;
+      const auto data = QJsonDocument::fromJson(line).object();
+      if (args[1] == "decisions") {
+        if (!qEnvironmentVariableIsSet("QT_TEST_DECISION") || turn >= 3)
+          puts(R"({"decision":{}})");
+        else {
+          if (data.contains("allow")) {
+            if (data["id"] != QString::number(turn + 1) ||
+                data["allow"].toBool() != (turn == 1))
+              return 2;
+            ++turn;
+          }
+          if (turn == 3)
+            puts(R"({"decision":{}})");
+          else if (turn == 2)
+            puts(
+                R"({"decision":{"id":"3","asked":["operation_approval\nproject.save\n{}"]}})");
+          else {
+            const QJsonObject request{
+                {"id", QString::number(turn + 1)},
+                {"call_id", "call-47"},
+                {"conversation_id", turn ? "external-test" : "sample"},
+                {"asked",
+                 QJsonArray{
+                     "operation_approval\nproject.save\n{\"permissions\":["
+                     "\"network report\",\"host_folder_read generate "
+                     "Inputs\"]}"}}};
+            puts(QJsonDocument(QJsonObject{{"decision", request}})
+                     .toJson(QJsonDocument::Compact)
+                     .constData());
+          }
+        }
+      } else if (data["action"] == "begin") {
+        puts(
+            R"({"url":"https://auth.openai.com/api/accounts/authorize?client_id=fixture"})");
+        if (!turn)
+          puts(R"({"state":"pending","provider":"anthropic","revision":"a"})");
+        else
+          puts(
+              R"({"state":"complete","provider":"anthropic","revision":"a","client_id":"test","plan_enabled":true,"accounts":[{"client_id":"test","email":"fixture@example.com","signed_in":true,"plan_enabled":true,"active":true}],"welcome":"test"})");
+      } else if (data["action"] == "welcomed" && data["client_id"] == "test") {
+        puts(
+            R"({"state":"complete","provider":"anthropic","revision":"a","accounts":[{"client_id":"test","email":"fixture@example.com","signed_in":true,"plan_enabled":true,"active":true}]})");
+      } else {
+        if (data["action"] == "cancel") ++turn;
+        puts(
+            R"({"provider":"anthropic","revision":"a","state":"idle","accounts":[],"revoked":true})");
+      }
+      fflush(stdout);
+    }
+    return 0;
+  }
+  if (args.size() == 2 && args.first() == "desktop" &&
+      args[1] == "ConversationCreateRequest") {
+    puts(R"({"conversation":{"id":"sample","rows":[]}})");
+    return 0;
+  }
+  if (args.size() == 2 && args.first() == "desktop" &&
+      !args.last().startsWith("Conversation")) {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
     const auto item = QJsonDocument::fromJson(input.readAll()).object();
@@ -102,10 +183,34 @@ int Reply(const QStringList& args) {
       return 2;
     return 0;
   }
-  if (args == QStringList{"call", "ConversationSendRequest", "-"}) {
+  if (args == QStringList{"desktop", "ConversationSendRequest"}) {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
     const auto msg = QJsonDocument::fromJson(input.readAll()).object();
+    if (msg.contains("display")) {
+      const auto prompt = msg["text"].toString();
+      if (!prompt.contains("the root workflow") ||
+          msg["display"].toString().isEmpty() ||
+          msg.contains("selected_cards") || msg["turn_id"].toString().isEmpty())
+        return 2;
+      QString title;
+      if (prompt.startsWith("Apply the user's comments") &&
+          prompt.endsWith("\n- second"))
+        title = "Comments";
+      else if (prompt.endsWith("\n- first\n- second"))
+        title = "Both";
+      else if (prompt.endsWith("\n- first"))
+        title = "One";
+      else
+        return 2;
+      QJsonObject row{{"role", "user"}, {"text", msg["display"]}};
+      const QJsonObject conversation{
+          {"id", "sample"}, {"title", title}, {"rows", QJsonArray{row}}};
+      puts(QJsonDocument(QJsonObject{{"conversation", conversation}})
+               .toJson(QJsonDocument::Compact)
+               .constData());
+      return 0;
+    }
     if (msg["text"] != "Qt test" || msg["conversation_id"] != "sample" ||
         msg["turn_id"].toString().isEmpty())
       return 2;
@@ -116,8 +221,6 @@ int Reply(const QStringList& args) {
   if (args.size() == 3 && args[0] == "call") {
     if (args[1] == "ShowRequest")
       puts(R"({"project_id":"sample-project"})");
-    else if (args[1] == "ConversationCreateRequest")
-      puts(R"({"conversation":{"id":"sample","rows":[]}})");
     else
       return 2;
     return 0;
@@ -130,6 +233,15 @@ int Reply(const QStringList& args) {
     QFile in;
     if (!in.open(stdin, QIODevice::ReadOnly)) return 2;
     const auto body = QJsonDocument::fromJson(in.readAll()).object();
+    if (command.last() == "trust") {
+      if (!body.contains("trusted"))
+        puts(R"({"decision":"Unknown"})");
+      else if (body["trusted"] == false)
+        puts(R"({"decision":"Untrusted"})");
+      else
+        return 2;
+      return 0;
+    }
     if (command.last() == "artifacts" && body["run_id"] == "123") {
       puts(
           R"({"artifacts":[{"artifact_id":"e215332b-509d-4961-a2f7-76809db2a2da","run_id":"123","card":{"segments":["generate"]},"invocation":1,"label":"1.1","members":[{"path":"sales.csv","hash":"h","size_bytes":27}],"outputs":[{"port":"csv"}]},{"artifact_id":"damaged","card":{"segments":["generate"]},"invocation":2,"broken":true,"members":[{"path":"other.txt","hash":"k","size_bytes":3}]},{"artifact_id":"45432e34-6b2d-4ef4-9f48-7f657702062b","run_id":"123","card":{"segments":["generate"]},"invocation":3,"members":[{"path":"utf8.txt","hash":"u","size_bytes":65540},{"path":"report.html","hash":"t","size_bytes":233}]}]})");
@@ -252,6 +364,15 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) args.append(QString::fromLocal8Bit(argv[i]));
     return Reply(args);
   }
+  const auto doctype = QStringLiteral("\ufeff <!--report--> <!DOCTYPE html>");
+  const auto html = tsugumi::qt::StaticHtml(doctype + "<img src='bad'>");
+  if (!html.startsWith(doctype + "<meta") ||
+      !html.contains("default-src 'none'") ||
+      !html.contains("form-action 'none'") ||
+      !tsugumi::qt::StaticHtml("<!--><img src='bad'>--><!DOCTYPE html>")
+           .startsWith("<meta"))
+    return 1;
+  tsugumi::qt::InitializeReportEngine();
   QGuiApplication app(argc, argv);
   QQuickStyle::setStyle("Basic");
   if (argc != 2) return 2;
@@ -266,6 +387,7 @@ int main(int argc, char** argv) {
   qputenv("TSUGUMI_PROJECTS_DIR", shelf.path().toUtf8());
   const bool japanese = qEnvironmentVariableIsSet("TSUGUMI_QT_TEST_JA");
   Session session(!japanese);
+  if (Session(!japanese, Session::Mode::Snapshot).canConnect()) return 1;
   if (session.label("開く") != (japanese ? "開く" : "Open") ||
       !CheckDemos(session, demos))
     return 1;
@@ -285,6 +407,13 @@ int main(int argc, char** argv) {
   bool warnings = false;
   tsugumi::qt::InstallReportPreview();
   QQmlApplicationEngine engine;
+  // Also compile the platform view in CI, without creating a browser
+  // process in a display-less build sandbox.
+  QQmlComponent preview(&engine, tsugumi::qt::ReportComponent());
+  if (!preview.isReady()) {
+    qCritical() << preview.errors();
+    return 1;
+  }
   tsugumi::qt::InstallArtwork(engine);
   QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app,
                    [&] { warnings = true; });
@@ -405,8 +534,30 @@ int main(int argc, char** argv) {
     qCritical() << "Card search failed";
     return 1;
   }
+  auto* side = find("side:collatz_r");
+  if (!side) return 1;
+  QTest::mouseClick(win, Qt::LeftButton, Qt::ShiftModifier,
+                    side->mapToScene(side->boundingRect().center()).toPoint());
+  if (!session.scope().isEmpty() || !record->property("picked").toBool() ||
+      !find("card:collatz_r")->property("picked").toBool()) {
+    qCritical()
+        << "Sidebar multi-selection opened a child or lost the active Card";
+    return 1;
+  }
   if (!session.open(url) || !click("connectRun") ||
-      !QTest::qWaitFor([&] { return !session.busy(); }, 10000) ||
+      !QTest::qWaitFor(
+          [&] {
+            return find("declineTrust") && find("declineTrust")->isVisible();
+          },
+          10000)) {
+    qCritical() << "Missing initial trust question";
+    return 1;
+  }
+  snap("trust");
+  if (!click("declineTrust") ||
+      !QTest::qWaitFor(
+          [&] { return !session.busy() && !session.revision().isEmpty(); },
+          10000) ||
       session.revision().isEmpty() || !click("trigger:start") ||
       !QTest::qWaitFor([&] { return !session.busy() && !session.active(); },
                        15000) ||
@@ -439,7 +590,11 @@ int main(int argc, char** argv) {
     find("chatText")->setProperty("text", "Qt test");
     QTest::keyClick(win, Qt::Key_Return);
     if (!QTest::qWaitFor(
-            [&] { return find("chat")->property("title") == "Sent"; }, 5000)) {
+            [&] {
+              return find("chat")->property("title") == "Sent" &&
+                     !session.busy() && session.revision() == "21";
+            },
+            5000)) {
       qCritical() << "Chat failed" << find("chat")->property("error")
                   << find("chat")->property("pending");
       return 1;
@@ -516,6 +671,31 @@ int main(int argc, char** argv) {
                   << endpoints->property("failure");
       return 1;
     }
+  }
+  if (!real || qEnvironmentVariableIsSet("TSUGUMI_QT_TEST_SIGNIN")) {
+    BrowserCapture browser;
+    QDesktopServices::setUrlHandler("https", &browser, "open");
+    if (!shown("signIn") || !click("signIn") || !shown("cancelSignIn") ||
+        !QTest::qWaitFor([&] { return browser.launches == 1; })) {
+      snap("auth-error");
+      qCritical() << "Browser sign-in did not start";
+      return 1;
+    }
+    snap("auth-wait");
+    if (!click("cancelSignIn") || !shown("signIn")) return 1;
+    if (!real) {
+      if (!click("signIn") || !shown("gotIt") || !click("gotIt") ||
+          !shown("signOut") || browser.launches != 2) {
+        snap("auth-error");
+        qCritical() << "Sign-in cancellation, retry or welcome failed";
+        return 1;
+      }
+      snap("auth-ready");
+      if (!click("signOut") ||
+          !QTest::qWaitFor([&] { return !find("signOut"); }))
+        return 1;
+    }
+    QDesktopServices::unsetUrlHandler("https");
   }
   auto* sheet = win->property("sheet").value<QObject*>();
   if (real) {
@@ -690,6 +870,38 @@ int main(int argc, char** argv) {
       return 1;
   }
   if (real) {
+    // Check the real desktop adapter without contacting a model provider.
+    const auto invoke = [&](const QStringList& args, const QJsonObject& data) {
+      QProcess cli;
+      cli.start(qEnvironmentVariable("TSUGUMI_QT_TEST_CLI"), args);
+      cli.write(QJsonDocument(data).toJson(QJsonDocument::Compact));
+      cli.closeWriteChannel();
+      if (!cli.waitForFinished(12000) || cli.exitCode()) return QJsonObject();
+      return QJsonDocument::fromJson(cli.readAllStandardOutput()).object();
+    };
+    const auto opened =
+        invoke({"call", "ShowRequest", "-"}, {{"path", session.directory()},
+                                              {"hold_only", true},
+                                              {"browser", false}});
+    const auto projectId = opened["project_id"].toString();
+    if (projectId.isEmpty()) return 1;
+    const auto conversation = invoke({"desktop", "ConversationCreateRequest"},
+                                     {{"project_id", projectId}});
+    const auto chatId = conversation["conversation"]["id"].toString();
+    if (chatId.isEmpty() ||
+        invoke({"desktop", "ConversationGetRequest"},
+               {{"conversation_id", chatId}})
+                .value("conversation")["id"] != chatId ||
+        invoke({"desktop", "ConversationListRequest"},
+               {{"project_id", projectId}})["conversations"]
+            .toArray()
+            .empty() ||
+        invoke({"desktop", "ConversationCancelRequest"},
+               {{"conversation_id", chatId}})
+                .value("conversation")["id"] != chatId) {
+      qCritical() << "Desktop chat creation, restore or cancel failed";
+      return 1;
+    }
     auto* commands = find("operations");
     const auto settled = [&] {
       return !session.busy() && !commands->property("saving").toBool();
@@ -698,6 +910,50 @@ int main(int argc, char** argv) {
         session.revision().isEmpty()) {
       qCritical() << "Host arrange failed" << commands->property("content")
                   << session.error();
+      return 1;
+    }
+    auto groups = [&] { return session.graph()["groups"].toList(); };
+    auto* work = find("workflow");
+    const auto previousCards = session.graph()["cards"].toList().size();
+    if (!click("card:generate")) return 1;
+    auto* extra = find("card:aggregate");
+    if (!extra) return 1;
+    QTest::mouseClick(
+        win, Qt::LeftButton, Qt::ShiftModifier,
+        extra->mapToScene(extra->boundingRect().center()).toPoint());
+    QTest::keyClick(win, Qt::Key_G);
+    if (!QTest::qWaitFor(settled, 15000) || groups().size() != 1 ||
+        groups()[0].toMap()["cards"].toStringList().size() != 2) {
+      qCritical() << "Group failed" << commands->property("content")
+                  << work->property("selection");
+      snap("group-error");
+      return 1;
+    }
+    auto* editor = work->property("groups").value<QObject*>();
+    if (!editor ||
+        !QMetaObject::invokeMethod(editor, "present",
+                                   Q_ARG(QVariant, groups()[0])) ||
+        !shown("groupName") || !click("groupColor:green") ||
+        !click("groupCard:render") || !click("groupPort:generate\tcsv"))
+      return 1;
+    find("groupName")->setProperty("text", "Report");
+    snap("groups");
+    if (!click("applyGroup") || !QTest::qWaitFor(settled, 15000) ||
+        groups().isEmpty() || groups()[0].toMap()["name"] != "Report" ||
+        groups()[0].toMap()["color"] != "green" ||
+        groups()[0].toMap()["cards"].toList().size() != 3 ||
+        groups()[0].toMap()["outputs"].toList().size() != 1) {
+      qCritical() << "Update group failed" << groups()
+                  << commands->property("content");
+      return 1;
+    }
+    snap("group-frame");
+    if (!QMetaObject::invokeMethod(editor, "present",
+                                   Q_ARG(QVariant, groups()[0])) ||
+        !click("ungroup") || !QTest::qWaitFor(settled, 15000) ||
+        !groups().isEmpty() ||
+        session.graph()["cards"].toList().size() != previousCards) {
+      qCritical() << "Ungroup failed" << commands->property("content");
       return 1;
     }
     if (!click("side:generate")) return 1;
@@ -916,6 +1172,94 @@ int main(int argc, char** argv) {
                   << commands->property("content");
       return 1;
     }
+    if (!session.enter("archive") || !click("card:copy")) return 1;
+    const auto childCount = session.graph()["cards"].toList().size();
+    QMetaObject::invokeMethod(commands, "draft");
+    if (!shown("actionText")) return 1;
+    find("actionText")->setProperty("text", "Child Draft");
+    if (!click("applyAction") || !QTest::qWaitFor(settled, 15000) ||
+        session.graph()["cards"].toList().size() != childCount + 1) {
+      qCritical() << "Nested draft failed" << commands->property("content");
+      return 1;
+    }
+    QString child;
+    for (const auto& c : session.graph()["cards"].toList())
+      if (c.toMap()["kind"] == "draft") child = c.toMap()["key"].toString();
+    const auto prompt = session.generationRequest({"archive/" + child}, false);
+    const auto childWires = wires();
+    if (child.isEmpty() || !prompt.contains("child workflow archive") ||
+        !prompt.endsWith("- archive/" + child) || !shown("generateDrafts") ||
+        !QMetaObject::invokeMethod(
+            commands, "edit", Q_ARG(QVariant, "connect"),
+            Q_ARG(QVariant, QVariant(QVariantMap{{"from_card", "copy"},
+                                                 {"from_port", "archive"},
+                                                 {"to_card", child},
+                                                 {"to_port", ""}})),
+            Q_ARG(QVariant, QVariant())) ||
+        !QTest::qWaitFor(settled, 15000) || wires() != childWires + 1) {
+      qCritical() << "Nested draft connection failed"
+                  << commands->property("content");
+      return 1;
+    }
+    if (!click("side:copy")) return 1;
+    QTest::keyClick(win, Qt::Key_G);
+    if (!QTest::qWaitFor(settled, 15000) || groups().size() != 1) {
+      qCritical() << "Nested group failed" << commands->property("content");
+      return 1;
+    }
+    snap("child-group");
+    if (!session.back() || !groups().empty() || wires() != beforeCut + 1 ||
+        session.graph()["cards"].toList().size() != count + 1) {
+      qCritical() << "Child edit crossed project scope";
+      return 1;
+    }
+    // Change a definition in the disposable demo, then review the exact
+    // widening twice. No Card is executed with the changed definition.
+    const auto base = session.revision();
+    if (base.isEmpty() || !session.directory().startsWith(
+                              QDir(shelf.path()).canonicalPath() + "/"))
+      return 1;
+    QFile changed(session.directory() + "/definitions/generate/_card.json");
+    if (!changed.open(QIODevice::ReadOnly)) return 1;
+    auto definition = QJsonDocument::fromJson(changed.readAll()).object();
+    changed.close();
+    auto grants = definition["grants"].toObject();
+    grants["network"] = true;
+    definition["grants"] = grants;
+    if (!changed.open(QIODevice::WriteOnly) ||
+        changed.write(QJsonDocument(definition).toJson()) < 0)
+      return 1;
+    changed.close();
+    const auto review = [&] {
+      return click("connectRun") && shown("reloadExternal") &&
+             click("reloadExternal") &&
+             QTest::qWaitFor(
+                 [&] {
+                   return find("grant:network generate") &&
+                          find("grant:network generate")->isVisible();
+                 },
+                 9000);
+    };
+    if (!review() || !click("grant:network generate") ||
+        find("allowDecision")->isEnabled() || !click("denyDecision") ||
+        session.revision() != base || !review()) {
+      qCritical() << "External reload permission check failed"
+                  << commands->property("content") << session.revision();
+      snap("reload-error");
+      return 1;
+    }
+    snap("reload-approval");
+    if (!click("allowDecision") || !QTest::qWaitFor(
+                                       [&] {
+                                         return settled() &&
+                                                !session.revision().isEmpty() &&
+                                                session.revision() != base;
+                                       },
+                                       10000)) {
+      qCritical() << "External reload save failed"
+                  << commands->property("content");
+      return 1;
+    }
     QTemporaryDir alerts;
     if (!alerts.isValid() || !Trigger(demos, alerts.path(), true) ||
         !session.open(QUrl::fromLocalFile(alerts.path())) ||
@@ -1000,6 +1344,87 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+  if (!real) {
+    QTemporaryDir drafts;
+    QDir root(drafts.path());
+    const auto write = [&](const QString& path, const QByteArray& bytes) {
+      QFile file(root.filePath(path));
+      return file.open(QIODevice::WriteOnly) &&
+             file.write(bytes) == bytes.size();
+    };
+    for (QString id : {"first", "second"}) {
+      auto folder = "definitions/" + id + "/";
+      if (!root.mkpath(folder) ||
+          !write(folder + "_card.json",
+                 R"({"type":"draft","symbol":"pencil.and.outline"})"))
+        return 1;
+    }
+    if (!write(
+            "definitions/first/_comments.json",
+            R"({"comments":[{"id":"done","text":"OK","resolved":true},{"id":"info","text":"Note","finding":true}]})") ||
+        !write("definitions/second/_comments.json",
+               R"({"comments":[{"id":"change","text":"Please add a chart"}]})"))
+      return 1;
+    qputenv("QT_TEST_DECISION", "1");
+    QSignalSpy failure(session.decisions(),
+                       &tsugumi::qt::DesktopChannel::failed);
+    if (!write(
+            "tsugumi.json",
+            R"({"name":"Report","canvas":{"cards":[{"id":"first"},{"id":"second"}],"connections":[]}})") ||
+        !session.open(QUrl::fromLocalFile(drafts.path())) ||
+        !shown("permissionDetails") || !click("permissionDetails")) {
+      qCritical() << "Missing decisions";
+      return 1;
+    }
+    snap("approval");
+    if (!click("denyDecision") || !QTest::qWaitFor([&] {
+          return find("allowDecision") && find("allowDecision")->isEnabled();
+        }) ||
+        !click("allowDecision") || !QTest::qWaitFor([&] {
+          return find("allowDecision") && !find("allowDecision")->isEnabled() &&
+                 find("denyDecision") && find("denyDecision")->isEnabled();
+        })) {
+      qCritical() << "Decision order, resolution or invalid preview failed";
+      return 1;
+    }
+    QTest::keyClick(win, Qt::Key_Escape);
+    if (!QTest::qWaitFor([&] {
+          return !find("allowDecision") || !find("allowDecision")->isVisible();
+        }) ||
+        !failure.isEmpty()) {
+      qCritical() << "Escape did not decline the displayed decision";
+      return 1;
+    }
+    qunsetenv("QT_TEST_DECISION");
+    win->setProperty("showChat", true);
+    if (!click("chatText")) return 1;
+    find("chatText")->setProperty("text", "Unsent");
+    if (!click("card:first")) return 1;
+    QTest::keyClick(win, Qt::Key_D, Qt::ShiftModifier);
+    if (!shown("declineTrust") || !click("declineTrust") ||
+        !QTest::qWaitFor([&] {
+          return find("chat")->property("title") == "One" && !session.busy();
+        }) ||
+        !click("generateDrafts") || !QTest::qWaitFor([&] {
+          return find("chat")->property("title") == "Both" && !session.busy();
+        }) ||
+        find("chatText")->property("text") != "Unsent") {
+      qCritical() << "Draft requests failed" << find("chat")->property("error")
+                  << find("chat")->property("title");
+      snap("draft-error");
+      return 1;
+    }
+    snap("generate");
+    if (!click("generateComments") || !QTest::qWaitFor([&] {
+          return find("chat")->property("title") == "Comments" &&
+                 !session.busy();
+        }) ||
+        find("chatText")->property("text") != "Unsent") {
+      qCritical()
+          << "Comment generation included resolved comments or findings";
+      return 1;
+    }
+  }
   // Offscreen also exercises the in-window menu on machines with Cocoa.
   if (!session.nativeMenus()) {
     QSignalSpy quit(&engine, &QQmlEngine::quit);
@@ -1010,7 +1435,9 @@ int main(int argc, char** argv) {
     }
   }
   qInfo() << "Home, navigation, frame controls, run, timeline, settings, "
-             "shortcuts and artifacts passed"
+             "shortcuts, groups, Drafts, chat and artifacts passed"
           << (real ? "with host" : "with CLI fixture");
   return warnings ? 1 : 0;
 }
+
+#include "tests.moc"

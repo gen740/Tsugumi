@@ -18,6 +18,7 @@ stdenv.mkDerivation {
     root = ../.;
     fileset = lib.fileset.unions [
       ../ui/qt
+      ../hostd/agent/Shared/agent.json
       ../util/src/wire_geometry.cc
       ../util/include/tsugumi/util/wire_geometry.hh
       ../ui/shared/i18n/en.json
@@ -42,7 +43,7 @@ stdenv.mkDerivation {
     qt6.qtimageformats
     flatbuffers
     libarchive
-  ];
+  ] ++ lib.optional stdenv.hostPlatform.isLinux qt6.qtwebengine;
   postInstall = lib.optionalString stdenv.hostPlatform.isDarwin ''
     mkdir -p "$out/bin"
     ln -s ../Applications/tsugumi-qt.app/Contents/MacOS/tsugumi-qt "$out/bin/tsugumi-qt"

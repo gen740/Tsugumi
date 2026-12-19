@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "commands.hh"
+#include "desktop_events.hh"
 #include "launch.hh"
 #include "rpc.hh"
 #include "tsugumi/util/json_object.hh"
@@ -77,12 +78,105 @@ auto Wire(const json::Members& data) -> std::unique_ptr<H::StructuredValueT> {
   return wire;
 }
 
+auto Entity(H::ProjectFieldEditT edit, std::initializer_list<const char*> path,
+            const std::string& id) -> H::ProjectEditsT {
+  for (const auto* step : path) {
+    auto field = std::make_unique<H::ProjectSelectorT>();
+    field->field = step;
+    edit.selector.push_back(std::move(field));
+  }
+  auto entity = std::make_unique<H::ProjectSelectorT>();
+  entity->match = std::make_unique<H::StructuredValueT>();
+  entity->match->kind = H::ValueKind::Object;
+  auto member = std::make_unique<H::StructuredValueT>();
+  member->kind = H::ValueKind::String;
+  member->key = "id";
+  member->text = id;
+  entity->match->children.push_back(std::move(member));
+  edit.selector.push_back(std::move(entity));
+  H::ProjectEditsT edits;
+  auto entry = std::make_unique<H::ProjectEditT>();
+  entry->value.Set(std::move(edit));
+  edits.edits.push_back(std::move(entry));
+  return edits;
+}
+
+// Match a group by id and compare the full previous value. A concurrent
+// edit of another frame, note or Card does not invalidate this one.
+auto Group(C::Connection& host, const std::string& project,
+           const json::Members& data) -> H::ProjectEditsT {
+  std::string id;
+  H::ProjectFieldEditT edit;
+  auto prefix = json::Text(data, "project_path");
+  edit.file_path = prefix.empty() ? "layout.bin" : prefix + "/layout.bin";
+  edit.old_value = std::make_unique<H::ProjectValueT>();
+  edit.new_value = std::make_unique<H::ProjectValueT>();
+  if (data.contains("before")) {
+    edit.old_value->present = true;
+    edit.old_value->json = data.at("before");
+    id = json::String(json::Object(edit.old_value->json).at("id"));
+  } else {
+    H::IdentifierReserveRequestT reserve;
+    reserve.project_id = project;
+    reserve.kind = H::IdentifierKind::group;
+    for (const auto& value : json::Array(json::Get(data, "occupied", "[]")))
+      reserve.occupied.push_back(json::String(value));
+    id = HostCall<H::Identifier>(host, std::move(reserve)).view->id()->str();
+  }
+  if (data.contains("after")) {
+    auto group = json::Object(data.at("after"));
+    group["id"] = json::Quote(id);
+    group["scope"] = json::Quote("");
+    edit.new_value->present = true;
+    edit.new_value->json = json::Encode(group);
+  }
+  return Entity(std::move(edit), {"groups"}, id);
+}
+
+auto Draft(const json::Members& data) -> H::ProjectEditsT {
+  auto prefix = json::Text(data, "project_path");
+  if (!prefix.empty()) prefix += "/";
+  const auto id = json::String(data.at("id"));
+  H::ProjectFieldEditT edit;
+  edit.file_path = prefix + "tsugumi.json";
+  edit.old_value = std::make_unique<H::ProjectValueT>();
+  edit.new_value = std::make_unique<H::ProjectValueT>();
+  edit.new_value->present = true;
+  edit.new_value->json = json::Encode(json::Members{{"id", json::Quote(id)}});
+  auto changes = Entity(std::move(edit), {"canvas", "cards"}, id);
+  H::ProjectTreeEditT tree;
+  tree.prefix = prefix + "definitions/" + id + "/";
+  const auto add = [&](const std::string& path, const std::string& bytes) {
+    auto file = std::make_unique<H::ProjectFileT>();
+    file->path = tree.prefix + path;
+    file->bytes.assign(bytes.begin(), bytes.end());
+    tree.files.push_back(std::move(file));
+  };
+  add("_card.json", R"({"type":"draft","symbol":"pencil.and.outline"})");
+  add("README.md", "---\ntitle: " + id + "\ndescription:\n---\n\n" +
+                       json::String(data.at("description")) + "\n");
+  auto entry = std::make_unique<H::ProjectEditT>();
+  entry->value.Set(std::move(tree));
+  changes.edits.push_back(std::move(entry));
+  return changes;
+}
+
 void Change(C::Connection& host, const std::string& project,
             const std::string& action, const json::Members& data) {
   H::ProjectOperateRequestT op;
   op.project_id = project;
   op.op_id = json::String(data.at("op_id"));
-  if (action == "replace") {
+  if (action == "group") {
+    op.body.Set(Group(host, project, data));
+  } else if (action == "draft") {
+    op.body.Set(Draft(data));
+  } else if (action == "reload") {
+    H::ProjectReloadT reload;
+    reload.expected_rev = json::UInt(data.at("revision"));
+    for (const auto& permission : json::Array(data.at("approved")))
+      reload.approved_permissions.push_back(json::String(permission));
+    op.body.Set(std::move(reload));
+  } else if (action == "replace") {
     H::ProjectReplaceDocumentsT replace;
     replace.expected_rev = json::UInt(data.at("revision"));
     for (const auto& raw : json::Array(data.at("documents"))) {
@@ -118,6 +212,23 @@ void Change(C::Connection& host, const std::string& project,
   }
   const auto result = HostCall<H::ProjectOperationResult>(host, std::move(op));
   const auto* reply = result.view->reply();
+  if (action == "reload" && reply) {
+    const auto* failure = reply->value_as_Failure();
+    if (failure &&
+        failure->kind() == Tsugumi::Data::FailureKind::approval_required &&
+        failure->args()) {
+      std::vector<std::string> missing;
+      for (const auto* arg : *failure->args())
+        if (arg->key()->string_view() == "permission")
+          missing.push_back(json::Quote(arg->value()->string_view()));
+      if (!missing.empty()) {
+        std::cout << json::Encode(
+                         json::Members{{"permissions", json::Encode(missing)}})
+                  << '\n';
+        return;
+      }
+    }
+  }
   Check(reply);
   const auto* saved = reply->value_as_SaveResult();
   if (!saved || !saved->rev())
@@ -286,6 +397,93 @@ void Member(C::Connection& project, const json::Members& data) {
   } while (remaining);
 }
 
+// Desktop conversations belong to the person, including a Draft request.
+// Don't expose arbitrary user-principal RPC or relay the model transcript.
+void Conversation(const Ready& ready, const std::string& action,
+                  const json::Members& data) {
+  namespace A = Tsugumi::Agent;
+  auto agent = ConnectAgent(ready, true);
+  auto id = json::Text(data, "conversation_id");
+  if (action == "ConversationListRequest") {
+    A::ConversationListRequestT list;
+    list.project_id = json::String(data.at("project_id"));
+    auto page = AgentCall<A::ConversationList>(*agent, std::move(list));
+    std::vector<std::string> entries;
+    if (auto* conversations = page.view->conversations())
+      for (auto* item : *conversations)
+        entries.push_back(json::Encode(json::Members{
+            {"id", json::Quote(flatbuffers::GetString(item->id()))},
+            {"title", json::Quote(flatbuffers::GetString(item->title()))}}));
+    std::cout << json::Encode(
+                     json::Members{{"conversations", json::Encode(entries)}})
+              << '\n';
+    return;
+  }
+  auto read = [&]() -> Reply<A::ConversationResult> {
+    if (action == "ConversationCreateRequest") {
+      A::ConversationCreateRequestT create;
+      if (json::Text(data, "role") == "guide")
+        create.role = A::ConversationRole::guide;
+      else
+        create.project_id = json::String(data.at("project_id"));
+      return AgentCall<A::ConversationResult>(*agent, std::move(create));
+    }
+    if (action == "ConversationSendRequest") {
+      A::ConversationSendRequestT send;
+      send.conversation_id = id;
+      send.text = json::String(data.at("text"));
+      send.display = json::Text(data, "display");
+      send.turn_id = json::String(data.at("turn_id"));
+      for (const auto& card :
+           json::Array(json::Get(data, "selected_cards", "[]")))
+        send.selected_cards.push_back(json::String(card));
+      AgentCall<Tsugumi::Service::Acknowledgement>(*agent, std::move(send));
+    } else if (action == "ConversationCancelRequest") {
+      A::ConversationCancelRequestT stop;
+      stop.conversation_id = id;
+      AgentCall<Tsugumi::Service::Acknowledgement>(*agent, std::move(stop));
+    } else if (action != "ConversationGetRequest") {
+      throw std::runtime_error("Unknown desktop conversation action");
+    }
+    // Send and Cancel acknowledge the command. Read the accepted state,
+    // including a turn that finished before this second call.
+    A::ConversationGetRequestT get;
+    get.conversation_id = id;
+    return AgentCall<A::ConversationResult>(*agent, std::move(get));
+  };
+  const auto state = read();
+  const auto* chat = state.view->conversation();
+  std::vector<std::string> rows;
+  if (auto* visible = chat->rows()) {
+    for (auto* row : *visible) {
+      if (row->archived()) continue;
+      rows.push_back(json::Encode(json::Members{
+          {"role", json::Quote(A::EnumNameRole(row->role()))},
+          {"text", json::Quote(flatbuffers::GetString(row->text()))},
+          {"name", json::Quote(flatbuffers::GetString(row->name()))},
+          {"summary_ja",
+           json::Quote(flatbuffers::GetString(row->summary_ja()))},
+          {"summary_en",
+           json::Quote(flatbuffers::GetString(row->summary_en()))}}));
+    }
+  }
+  const auto* model = state.view->model_binding();
+  std::cout
+      << json::Encode(json::Members{
+             {"busy", state.view->busy() ? "true" : "false"},
+             {"model_binding",
+              json::Encode(json::Members{
+                  {"model",
+                   json::Quote(model ? flatbuffers::GetString(model->model())
+                                     : "")}})},
+             {"conversation",
+              json::Encode(json::Members{
+                  {"id", json::Quote(chat->id()->string_view())},
+                  {"title", json::Quote(flatbuffers::GetString(chat->title()))},
+                  {"rows", json::Encode(rows)}})}})
+      << '\n';
+}
+
 void Documents(C::Connection& project, const json::Members& data) {
   // Pin every file to the same revision, including the Markdown metadata.
   const auto rev = json::UInt(data.at("revision"));
@@ -318,23 +516,55 @@ auto RunDesktop(const std::filesystem::path& executable,
     throw std::runtime_error(
         "Usage: tsugumi desktop <operation> [--project <folder>]");
   const auto& action = args[1];
+  if ((action == "chatgpt" && args.size() == 2) ||
+      (action == "decisions" && args.size() == 4)) {
+    DesktopEvents(LaunchFromEnvironment(executable, "tsugumi desktop"),
+                  action == "decisions"
+                      ? std::filesystem::canonical(args[3]).string()
+                      : "");
+    return 0;
+  }
   const bool write = action == "connect" || action == "disconnect" ||
                      action == "disconnectInputs" ||
-                     action == "disconnectOutputs" || action == "replace";
+                     action == "disconnectOutputs" || action == "replace" ||
+                     action == "group" || action == "draft" ||
+                     action == "reload";
   if (args.size() == 4 && !write && action != "artifacts" &&
-      action != "member" && action != "documents" && action != "sources" &&
-      action != "dependencies" && action != "cache" && action != "clearCache")
+      action != "trust" && action != "member" && action != "documents" &&
+      action != "sources" && action != "dependencies" && action != "cache" &&
+      action != "clearCache")
     throw std::runtime_error("Unknown desktop operation");
   const auto data =
       json::Object(std::string(std::istreambuf_iterator<char>(std::cin), {}));
-  auto host = ConnectUserHost(
-      EnsureHost(LaunchFromEnvironment(executable, "tsugumi desktop")));
+  auto readyHost =
+      EnsureHost(LaunchFromEnvironment(executable, "tsugumi desktop"));
+  if (args.size() == 2 && action.starts_with("Conversation")) {
+    Conversation(readyHost, action, data);
+    return 0;
+  }
+  auto host = ConnectUserHost(readyHost);
   if (args.size() == 2) {
     Settings(*host, action, data);
     return 0;
   }
   H::EnvironmentRequestT start;
   start.project = std::filesystem::canonical(args[3]).string();
+  if (action == "trust") {
+    H::ProjectTrustRequestT trust;
+    trust.path = start.project;
+    if (data.contains("trusted"))
+      trust.decision = data.at("trusted") == "true"
+                           ? H::ProjectTrustDecision::Trusted
+                           : H::ProjectTrustDecision::Untrusted;
+    const auto result = HostCall<H::ProjectTrust>(*host, std::move(trust));
+    std::cout << json::Encode(json::Members{
+                     {"decision", json::Quote(H::EnumNameProjectTrustDecision(
+                                      result.view->decision()))},
+                     {"folder", json::Quote(flatbuffers::GetString(
+                                    result.view->trusted_folder()))}})
+              << '\n';
+    return 0;
+  }
   start.action = H::EnvironmentAction::Start;
   const auto state = HostCall<H::EnvironmentState>(*host, std::move(start));
   const auto& ready = *state.view;

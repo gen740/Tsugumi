@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "report.hh"
 #include "session.hh"
 
 namespace tsugumi::qt {
@@ -215,6 +216,7 @@ class HtmlPreview : public QQuickPaintedItem {
 };
 
 void InstallReportPreview() {
+  RegisterReportEngine();
   qmlRegisterType<HtmlPreview>("Tsugumi.Desktop", 1, 0, "HtmlPreview");
 }
 

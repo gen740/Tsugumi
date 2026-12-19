@@ -79,6 +79,7 @@ def test_changed_paths_produce_only_selected_matrix_entries():
         assert checks([path]) == {"x86_64-linux": {"qt"}}
     for path in (
         "docs/assets/tsugumi-icon.svg", "ui/shared/i18n/en.json", "protocol/layout_document.fbs",
+        "hostd/agent/Shared/agent.json", "cli/src/desktop.cc", "cli/src/desktop_events.cc",
         "util/src/wire_geometry.cc", "util/include/tsugumi/util/wire_geometry.hh",
     ):
         assert "qt" in checks([path])["x86_64-linux"]

@@ -147,11 +147,16 @@ Rectangle {
                 delegate: Entry {
                     required property var modelData
                     objectName: "side:" + modelData.key
-                    current: pane.host.chosen?.key === modelData.key
+                    current: pane.host.canvas.selection.includes(modelData.key)
                     caption: modelData.title; iconName: modelData.kind === "subgraph" ? "link" : modelData.kind
                     readonly property string invocation: pane.host.count(modelData.key)
                     detail: modelData.kind === "subgraph" ? pane.l("開く") : invocation ? "#" + invocation : pane.host.activity(modelData.key)
                     dot: !!pane.host.activity(modelData.key)
+                    MouseArea {
+                        anchors.fill: parent
+                        onPressed: event => event.accepted = !!(event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier))
+                        onClicked: pane.host.choose(parent.modelData,false,true)
+                    }
                     onClicked: {
                         if (modelData.kind === "subgraph") pane.session.enter(modelData.key)
                         else pane.host.choose(modelData,true)

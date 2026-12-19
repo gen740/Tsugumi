@@ -15,7 +15,9 @@ ApplicationWindow {
     readonly property var prefs: session.preferences
     property bool dark: prefs.appearance ? prefs.appearance === "dark" : Qt.styleHints.colorScheme === Qt.Dark
     readonly property int editorSize: prefs.editorSize ?? 13
-    readonly property bool editing: settingsDialog.visible || artifactsDialog.visible
+    property alias permissions: approval
+    readonly property bool approving: approval.visible || operations.trustPrompt
+    readonly property bool editing: settingsDialog.visible || artifactsDialog.visible || view.groups.visible || approving
     property alias sheet: settingsDialog
     readonly property bool mac: session.nativeMenus
     flags: Qt.Window | (mac ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.FramelessWindowHint)
@@ -93,9 +95,11 @@ ApplicationWindow {
         const value = session.activity[path]
         return states[value] || value || ""
     }
-    function choose(card, reveal) {
+    function choose(card, reveal, toggle = false) {
         view.wiring.reset()
-        view.selected = card
+        const ids = view.selection
+        view.selection = !card ? [] : !toggle ? [card.key] : ids.includes(card.key) ?
+            ids.filter(key => key !== card.key) : ids.concat(card.key)
         if (card && reveal) view.reveal(card)
         view.forceActiveFocus()
     }
@@ -160,6 +164,7 @@ ApplicationWindow {
         onAccepted: { creation.close(); session.create(selectedFile) }
     }
     SettingsSheet { id: settingsDialog; host: window }
+    PermissionPrompt { id: approval; host: window }
     Dialog {
         id: guideChat
         anchors.centerIn: parent; width: 440; height: Math.min(520,window.height-40); padding: 0
@@ -167,11 +172,13 @@ ApplicationWindow {
     }
     Connections {
         target: session
+        function onRunChanged() { if (!session.busy) view.keepCamera = false }
         function onGraphChanged() {
             if (view.keepCamera && window.loaded) {
                 view.keepCamera = false
-                const key = view.selected?.key
-                window.choose(window.graph.cards.find(c => c.key === key) ?? null, false)
+                view.wiring.reset()
+                const keys = new Set(window.graph.cards.map(c => c.key))
+                view.selection = view.selection.filter(key => keys.has(key))
                 return
             }
             window.choose(null, false)

@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "layout_document_generated.h"
+#include "session.hh"
 #include "tsugumi/util/wire_geometry.hh"
 
 namespace tsugumi::qt {
@@ -336,6 +337,30 @@ auto ChildFolder(const QDir& folder, const QString& id) -> QDir {
   return QDir(DocumentPath(folder, "externals/" + id));
 }
 
+QStringList Session::groupIds() const {
+  QStringList ids;
+  // Reservations span sibling scopes too. Walk their layouts only when
+  // creating a frame, without laying out the other canvases.
+  try {
+    for (const auto& row : hierarchy_) {
+      auto child = root_;
+      const auto path = row.toMap()["scope"].toString();
+      for (const auto& part : path.split('/', Qt::SkipEmptyParts))
+        child = ChildFolder(child, part);
+      const auto bytes = Read(child, "layout.bin", true);
+      if (bytes.isEmpty()) continue;
+      flatbuffers::Verifier verifier(
+          reinterpret_cast<const uint8_t*>(bytes.constData()), bytes.size());
+      if (!L::VerifyLayoutBuffer(verifier)) continue;
+      if (auto groups = L::GetLayout(bytes.constData())->groups())
+        for (auto* group : *groups) ids << String(group->id());
+    }
+  } catch (const std::exception&) {
+    // A removed child does not invalidate known reservations in this scope.
+  }
+  return ids;
+}
+
 // Keep sibling workflows in the sidebar. The breadcrumb uses the title of
 // the containing Card, while the window title is always the root project.
 auto ReadOutline(const QDir& folder, const QVariantMap& graph) -> QVariantList {
@@ -533,9 +558,21 @@ auto ReadWorkflow(const QDir& folder, QList<QPainterPath>& routes)
     const auto& c = cards[id];
     auto node = Frame(c.box);
     obstacle(c.box);
+    int requests = 0;
+    const auto notes =
+        Read(folder, "definitions/" + id + "/_comments.json", true);
+    if (!notes.isEmpty()) {
+      const auto comments =
+          QJsonDocument::fromJson(notes).object()["comments"].toArray();
+      for (const QJsonValue comment : comments)
+        if (!comment["id"].toString().isEmpty() && comment["text"].isString() &&
+            !comment["resolved"].toBool() && !comment["finding"].toBool())
+          ++requests;
+    }
     node.insert({{"key", id},
                  {"title", c.title},
                  {"kind", c.kind},
+                 {"requests", requests},
                  {"description", c.description},
                  {"inputPitch", c.Pitch(c.inputs.size())},
                  {"outputPitch", c.Pitch(c.outputs.size())},
@@ -592,18 +629,33 @@ auto ReadWorkflow(const QDir& folder, QList<QPainterPath>& routes)
   if (layout && layout->groups()) {
     for (const auto* group : *layout->groups()) {
       if (!String(group->scope()).isEmpty() || !group->cards()) continue;
-      QStringList ids;
+      QStringList ids, stored;
       QRectF box;
       for (const auto* item : *group->cards()) {
         const auto id = String(item);
+        stored << id;
         if (!cards.contains(id)) continue;
         box |= cards[id].box;
         ids << id;
       }
       if (ids.isEmpty()) continue;
-      box.adjust(-16, -31, 16, 16);
+      QVariantMap document{{"id", String(group->id())}, {"cards", stored}};
+      if (group->scope()) document["scope"] = String(group->scope());
+      if (group->color()) document["color"] = String(group->color());
+      if (group->name()) document["name"] = String(group->name());
+      QVariantList outputs;
+      if (group->outputs()) {
+        for (auto* port : *group->outputs()) {
+          outputs << QVariantMap{{"card", String(port->card())},
+                                 {"port", String(port->port())}};
+        }
+        document["outputs"] = outputs;
+      }
+      box.adjust(-16, -31, 16, 16 + 18 * outputs.size());
       auto entry = Frame(box);
-      entry.insert({{"name", String(group->name())},
+      entry.insert({{"document", document},
+                    {"outputs", outputs},
+                    {"name", String(group->name())},
                     {"color", String(group->color())},
                     {"cards", ids}});
       groups.append(entry);

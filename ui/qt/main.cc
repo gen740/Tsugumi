@@ -6,6 +6,7 @@
 #include <QQuickStyle>
 #include <QQuickWindow>
 
+#include "report.hh"
 #include "session.hh"
 
 using tsugumi::qt::Session;
@@ -14,6 +15,7 @@ void ConfigureTitleBar(QWindow* window);
 #endif
 
 int main(int argc, char** argv) {
+  tsugumi::qt::InitializeReportEngine();
   QGuiApplication app(argc, argv);
   QQuickStyle::setStyle("Basic");
   app.setWindowIcon(QIcon(":/tsugumi-icon.svg"));
@@ -39,7 +41,8 @@ int main(int argc, char** argv) {
   Session session(language.isEmpty()
                       ? QLocale::system().language() != QLocale::Japanese
                       : language == "en",
-                  image.isEmpty());
+                  image.isEmpty() ? Session::Mode::Interactive
+                                  : Session::Mode::Snapshot);
   if (!parser.positionalArguments().isEmpty()) {
     if (!session.open(
             QUrl::fromLocalFile(QFileInfo(parser.positionalArguments().first())

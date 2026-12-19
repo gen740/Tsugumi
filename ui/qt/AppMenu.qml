@@ -110,7 +110,7 @@ MenuBar {
         Command { label: "カット"; keys: "Ctrl+X"; available: !!bar.editor?.selectedText && !bar.editor.readOnly; onInvoke: bar.editor.cut() }
         Command { label: "コピー"; keys: "Ctrl+C"; available: !!bar.editor?.selectedText; onInvoke: bar.editor.copy() }
         Command { label: "ペースト"; keys: "Ctrl+V"; available: !!bar.editor?.canPaste; onInvoke: bar.editor.paste() }
-        Command { label: "すべてを選択"; keys: "Ctrl+A"; available: !!bar.editor?.selectAll; onInvoke: bar.editor.selectAll() }
+        Command { label: "すべてを選択"; keys: "Ctrl+A"; available: !!bar.editor?.selectAll || bar.canvasFocus; onInvoke: bar.canvasFocus ? bar.host.canvas.selectAllCards() : bar.editor.selectAll() }
         MenuSeparator {}
         Command { label: "テキスト検索…"; keys: "Ctrl+F"; available: bar.project; onInvoke: bar.host.canvas.find() }
     }
@@ -120,7 +120,8 @@ MenuBar {
             label: bar.host.showSidebar ? "サイドバーを隠す" : "サイドバーを表示"
             keys: "Ctrl+Meta+S"; available: bar.project; onInvoke: bar.host.showSidebar = !bar.host.showSidebar
         }
-        Command { label: "再読み込み"; keys: "Ctrl+Shift+R"; available: bar.project && !bar.host.locked; onInvoke: bar.session.reload() }
+        Command { label: "再読み込み"; keys: "Ctrl+Shift+R"; available: bar.project && !bar.host.locked
+            onInvoke: bar.host.connected ? bar.host.actions.reloadExternal(bar.session.revision,[]) : bar.session.reload() }
     }
     Menu {
         title: "Workflow"
@@ -145,10 +146,10 @@ MenuBar {
         Command { label: "拡大"; keys: "+"; available: bar.canvasFocus; onInvoke: bar.host.canvas.zoomBy(1.2) }
         Command { label: "縮小"; keys: "-"; available: bar.canvasFocus; onInvoke: bar.host.canvas.zoomBy(1/1.2) }
         Command { label: "整列"; keys: "Shift+A"; available: bar.canvasFocus && bar.host.editable; onInvoke: bar.host.actions.arrange() }
-        Command { label: "グループ操作"; keys: "G"; available: false }
+        Command { label: "グループ操作"; keys: "G"; available: bar.canvasFocus && bar.host.editable && !!bar.host.chosen; onInvoke: bar.host.canvas.groups.toggleGroup() }
         MenuSeparator {}
-        Command { label: "Draft Card を追加"; keys: "E"; available: bar.canvasFocus && bar.host.editable && !bar.session.scope; onInvoke: bar.host.actions.draft() }
-        Command { label: "Draft から Card を生成"; keys: "Shift+D"; available: false }
+        Command { label: "Draft Card を追加"; keys: "E"; available: bar.canvasFocus && bar.host.editable; onInvoke: bar.host.actions.draft() }
+        Command { label: "Draft から Card を生成"; keys: "Shift+D"; available: bar.host.canvas.canGenerate; onInvoke: bar.host.canvas.generate(true) }
         MenuSeparator {}
         Command { label: "付箋を追加"; keys: "Ctrl+Alt+N"; available: bar.host.editable && !!bar.host.chosen; onInvoke: bar.host.actions.note() }
         Command { label: "チャットの表示切替"; keys: "Ctrl+Alt+J"; available: bar.project; onInvoke: bar.host.showChat = !bar.host.showChat }
