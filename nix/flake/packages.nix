@@ -36,6 +36,7 @@ in
     {
       pkgs,
       lib,
+      config,
       ...
     }:
     let
@@ -77,6 +78,10 @@ in
           web
           ;
         ci-vm-tests = ci-core.override { target = "tsugumi_vm_lifetime_tests"; };
+        qt = pkgs.callPackage ../qt.nix {
+          inherit demos;
+          cli = if pkgs.stdenv.hostPlatform.isLinux then config.packages.cli else null;
+        };
         # Current native sources plus the guest definition; no app/site assets.
         guest-source = pkgs.runCommand "tsugumi-guest-source" { } ''
           mkdir -p $out

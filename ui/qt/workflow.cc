@@ -1,0 +1,354 @@
+#include "workflow.hh"
+
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineF>
+#include <QRectF>
+#include <QRegularExpression>
+#include <QTextDocument>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+#include "layout_document_generated.h"
+
+namespace tsugumi::qt {
+namespace {
+namespace L = Tsugumi::Layout;
+
+[[noreturn]] void Invalid(const QString& path) {
+  throw std::runtime_error(path.toStdString());
+}
+
+// A project may be opened before it is trusted by the host. Follow only
+// document paths below its folder, including when entering a child.
+auto DocumentPath(const QDir& folder, const QString& relative) -> QString {
+  const QFileInfo file(folder.filePath(relative));
+  const auto path = file.canonicalFilePath();
+  const auto local = folder.relativeFilePath(path);
+  if (path.isEmpty() || QDir::isAbsolutePath(local) || local == ".." ||
+      local.startsWith("../"))
+    Invalid(file.filePath());
+  return path;
+}
+
+auto Read(const QDir& folder, const QString& relative, bool optional = false)
+    -> QByteArray {
+  if (optional && !folder.exists(relative)) return {};
+  QFile file(DocumentPath(folder, relative));
+  if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly))
+    Invalid(relative);
+  const auto bytes = file.readAll();
+  if (file.error() != QFile::NoError) Invalid(relative);
+  return bytes;
+}
+
+auto Object(const QDir& folder, const QString& name) -> QJsonObject {
+  const auto doc = QJsonDocument::fromJson(Read(folder, name));
+  if (!doc.isObject()) Invalid(name);
+  return doc.object();
+}
+
+auto String(const flatbuffers::String* s) -> QString {
+  return s ? QString::fromUtf8(s->c_str(), s->size()) : QString();
+}
+
+struct Card {
+  QString id, kind, title, description;
+  QStringList inputs, outputs;
+  QRectF box;
+  QHash<QString, QPointF> junctions;
+
+  auto Port(bool output, const QString& port) const -> QPointF {
+    const auto& ports = output ? outputs : inputs;
+    return {box.left() +
+                box.width() * (ports.indexOf(port) + 1) / (ports.size() + 1),
+            output ? box.bottom() : box.top()};
+  }
+};
+
+void AddPort(QStringList& ports, const QString& name) {
+  if (!ports.contains(name)) ports.append(name);
+}
+
+auto ReadCard(const QDir& dir, const QString& id, const L::CardPlace* place)
+    -> Card {
+  static const QRegularExpression valid("^[a-z][a-z0-9_]{0,63}$");
+  if (!valid.match(id).hasMatch()) Invalid("tsugumi.json");
+  const auto prefix = "definitions/" + id + "/";
+  const auto def = Object(dir, prefix + "_card.json");
+  Card c;
+  c.id = c.title = id;
+  c.kind = def["type"].toString();
+  const auto readme = QString::fromUtf8(Read(dir, prefix + "README.md"));
+  if (readme.startsWith("---")) {
+    for (auto line : QStringView(readme).sliced(3).tokenize(u'\n')) {
+      line = line.trimmed();
+      if (line == u"---") break;
+      if (line.startsWith(u"title:"))
+        c.title = line.sliced(6).trimmed().toString();
+      if (line.startsWith(u"description:"))
+        c.description = line.sliced(12).trimmed().toString();
+    }
+  }
+  if (c.title.isEmpty()) c.title = id;
+  if (place) {
+    if (auto order = place->inputOrder())
+      for (auto p : *order) AddPort(c.inputs, String(p));
+    if (auto order = place->outputOrder())
+      for (auto p : *order) AddPort(c.outputs, String(p));
+    if (auto forks = place->junctions())
+      for (auto j : *forks)
+        if (j->x() && j->y())
+          c.junctions.insert(String(j->port()), {*j->x(), *j->y()});
+  }
+  for (const QJsonValue p : def["inputs"].toArray())
+    AddPort(c.inputs, p["name"].toString());
+  return c;
+}
+
+struct Wire {
+  QString from, output, to, input;
+};
+
+auto Point(QPointF p) -> QString {
+  return QString::number(p.x()) + " " + QString::number(p.y());
+}
+
+// Cache the route in workflow coordinates. Only a long forward connection
+// needs an obstacle check. Short links are single cubic curves.
+auto Route(QPointF a, QPointF b, const QHash<QString, Card>& cards,
+           QRectF& bounds, double& left, double& right) -> QString {
+  const auto start = "M" + Point(a);
+  const auto forward = b.y() > a.y();
+  bool blocked = false, clear_source = true, clear_target = true;
+  if (b.y() - a.y() > 64) {
+    const auto span = QRectF(a, b).normalized().adjusted(-8, 0, 8, 0);
+    for (const auto& card : cards) {
+      if (!card.box.intersects(span)) continue;
+      blocked = true;
+      const auto crosses = [&](double x) {
+        return x > card.box.left() - 8 && x < card.box.right() + 8;
+      };
+      clear_source &= !crosses(a.x());
+      clear_target &= !crosses(b.x());
+    }
+  }
+  if (forward && !blocked) {
+    const auto mid = (a.y() + b.y()) / 2;
+    return start + " C" + Point({a.x(), mid}) + " " + Point({b.x(), mid}) +
+           " " + Point(b);
+  }
+  double lane;
+  if (forward && clear_source)
+    lane = a.x();
+  else if (forward && clear_target)
+    lane = b.x();
+  else
+    lane = a.x() < b.x() ? (left -= 24) : (right += 24);
+
+  const double exit = a.y() + 18, entry = b.y() - 18;
+  QList<QPointF> points{a};
+  if (lane != a.x()) points << QPointF(a.x(), exit) << QPointF(lane, exit);
+  if (lane != b.x()) points << QPointF(lane, entry) << QPointF(b.x(), entry);
+  points << b;
+  QString path = start;
+  for (qsizetype i = 1; i + 1 < points.size(); ++i) {
+    const auto p = points[i];
+    bounds |= QRectF(p, QSizeF(1, 1));
+    const QLineF before(p, points[i - 1]), after(p, points[i + 1]);
+    const auto radius =
+        std::min({10., before.length() / 2, after.length() / 2});
+    path += " L" + Point(before.pointAt(radius / before.length())) + " Q" +
+            Point(p) + " " + Point(after.pointAt(radius / after.length()));
+  }
+  return path + " L" + Point(b);
+}
+
+auto Frame(QRectF r) -> QVariantMap {
+  if (!std::isfinite(r.x()) || !std::isfinite(r.y()) ||
+      !std::isfinite(r.width()) || !std::isfinite(r.height()))
+    Invalid("layout.bin");
+  return {{"left", r.x()}, {"top", r.y()}, {"w", r.width()}, {"h", r.height()}};
+}
+}  // namespace
+
+auto ChildFolder(const QDir& folder, const QString& id) -> QDir {
+  return QDir(DocumentPath(folder, "externals/" + id));
+}
+
+auto ReadWorkflow(const QDir& folder) -> QVariantMap {
+  const auto project = Object(folder, "tsugumi.json");
+  const auto graph = project["canvas"].toObject();
+  if (!graph["cards"].isArray() || !graph["connections"].isArray())
+    Invalid("tsugumi.json");
+  const auto bytes = Read(folder, "layout.bin", true);
+  const L::Layout* layout = nullptr;
+  QHash<QString, const L::CardPlace*> places;
+  if (!bytes.isEmpty()) {
+    flatbuffers::Verifier verifier(
+        reinterpret_cast<const uint8_t*>(bytes.constData()), bytes.size());
+    if (!L::VerifyLayoutBuffer(verifier)) Invalid("layout.bin");
+    layout = L::GetLayout(bytes.constData());
+    if (auto list = layout->cards())
+      for (const auto* p : *list) places.insert(String(p->key()), p);
+  }
+
+  QHash<QString, Card> cards;
+  QStringList order;
+  QList<Wire> wires;
+  for (const QJsonValue value : graph["cards"].toArray()) {
+    auto id = value["id"].toString();
+    if (cards.contains(id)) Invalid("tsugumi.json");
+    cards.insert(id, ReadCard(folder, id, places.value(id)));
+    order.append(id);
+  }
+  const auto connect = [&](const Wire& wire) {
+    if (!cards.contains(wire.from) || !cards.contains(wire.to))
+      Invalid("tsugumi.json");
+    AddPort(cards[wire.from].outputs, wire.output);
+    AddPort(cards[wire.to].inputs, wire.input);
+    wires.append(wire);
+  };
+  for (const QJsonValue value : graph["connections"].toArray()) {
+    const auto from = value["from"].toObject(), to = value["to"].toObject();
+    connect({from["card"].toString(), from["port"].toString(),
+             to["card"].toString(), to["port"].toString()});
+  }
+  const auto boundary = project["boundary"].toObject();
+  for (bool input : {true, false}) {
+    const auto ports = boundary[input ? "inputs" : "outputs"].toArray();
+    if (ports.empty()) continue;
+    Card bar;
+    bar.id = bar.kind = input ? "@in" : "@out";
+    cards.insert(bar.id, bar);
+    for (const QJsonValue p : ports) {
+      auto id = p["card"].toString(), port = p["port"].toString(),
+           name = p["name"].toString();
+      connect(input ? Wire{bar.id, name, id, port}
+                    : Wire{id, port, bar.id, name});
+    }
+  }
+
+  QRectF bounds;
+  // Keep saved coordinates and put any as-yet unplaced Cards below them.
+  int missing = 0;
+  for (bool saved : {true, false}) {
+    const auto start = bounds.isNull() ? 0 : bounds.bottom() + 60;
+    for (const auto& id : order) {
+      auto p = places.value(id);
+      const bool positioned = p && p->x() && p->y();
+      if (saved != positioned) continue;
+      auto& c = cards[id];
+      double w = 240, h = 76;
+      if (c.kind == "trigger") {
+        w = 120;
+        h = 34;
+      }
+      if (c.kind == "merge" || c.kind == "collect") {
+        w = 80;
+        h = 44;
+      }
+      if (c.kind == "checkpoint") {
+        w = 160;
+        h = 34;
+      }
+      c.box = positioned ? QRectF(*p->x(), *p->y(), w, h)
+                         : QRectF((missing % 4) * 280,
+                                  start + (missing / 4) * 120, w, h);
+      if (!saved) ++missing;
+      bounds |= c.box;
+    }
+  }
+  const auto area = bounds;
+  for (const auto& id : {QString("@in"), QString("@out")}) {
+    if (!cards.contains(id)) continue;
+    const bool input = id == "@in";
+    auto& c = cards[id];
+    c.box = {area.left(), input ? area.top() - 100 : area.bottom() + 60,
+             area.width(), 40};
+    if (layout && layout->boundary()) {
+      const auto p =
+          input ? layout->boundary()->inputs() : layout->boundary()->outputs();
+      if (p && p->x() && p->y()) c.box.moveTopLeft({*p->x(), *p->y()});
+    }
+    bounds |= c.box;
+  }
+
+  QVariantList nodes, bars, notes, links, forks;
+  double left = area.left(), right = area.right();
+  const auto route = [&](QPointF a, QPointF b) {
+    return Route(a, b, cards, bounds, left, right);
+  };
+  for (const auto& id : order) {
+    const auto& c = cards[id];
+    auto node = Frame(c.box);
+    node.insert({{"key", id},
+                 {"title", c.title},
+                 {"kind", c.kind},
+                 {"description", c.description},
+                 {"inputs", c.inputs},
+                 {"outputs", c.outputs}});
+    nodes.append(node);
+    for (auto j = c.junctions.cbegin(); j != c.junctions.cend(); ++j) {
+      if (!c.outputs.contains(j.key())) continue;
+      bounds |= QRectF(j.value(), QSizeF(1, 1));
+      forks.append(QVariantMap{{"left", j->x()}, {"top", j->y()}});
+      links.append(
+          QVariantMap{{"from", id},
+                      {"to", ""},
+                      {"path", route(c.Port(true, j.key()), j.value())}});
+    }
+  }
+  for (const auto& c : std::as_const(cards)) {
+    if (!c.id.startsWith('@')) continue;
+    auto bar = Frame(c.box);
+    bar.insert({{"key", c.id}, {"inputs", c.inputs}, {"outputs", c.outputs}});
+    bars.append(bar);
+  }
+  for (const auto& w : wires) {
+    const auto& source = cards[w.from];
+    const auto a =
+        source.junctions.value(w.output, source.Port(true, w.output));
+    const auto b = cards[w.to].Port(false, w.input);
+    links.append(QVariantMap{{"from", w.from},
+                             {"to", w.to},
+                             {"output", w.output},
+                             {"input", w.input},
+                             {"path", route(a, b)}});
+  }
+  if (layout && layout->notes()) {
+    for (const auto* n : *layout->notes()) {
+      if (!String(n->scope()).isEmpty()) continue;
+      const QRectF box(n->x().value_or(0), n->y().value_or(0),
+                       n->width().value_or(240), n->height().value_or(120));
+      auto note = Frame(box);
+      const auto id = String(n->id());
+      if (id.contains('/') || id.contains('\\')) Invalid("layout.bin");
+      // Display local Markdown as plain text. The scene does not fetch
+      // images or open links while previewing an untrusted project.
+      QTextDocument markdown;
+      markdown.setMarkdown(
+          QString::fromUtf8(Read(folder, "notes/" + id + ".md", true)),
+          QTextDocument::MarkdownFeatures(
+              QTextDocument::MarkdownDialectGitHub) |
+              QTextDocument::MarkdownNoHTML);
+      note.insert("body", markdown.toPlainText());
+      note.insert("size", n->fontSize().value_or(13));
+      note.insert("color", String(n->color()));
+      notes.append(note);
+      bounds |= box;
+    }
+  }
+  if (bounds.isNull()) bounds = QRectF(0, 0, 320, 180);
+  return {{"name", project["name"].toString()},
+          {"cards", nodes},
+          {"bars", bars},
+          {"notes", notes},
+          {"wires", links},
+          {"forks", forks},
+          {"bounds", Frame(bounds)}};
+}
+}  // namespace tsugumi::qt

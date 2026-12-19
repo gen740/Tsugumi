@@ -59,6 +59,11 @@ def test_changed_paths_produce_only_selected_matrix_entries():
     assert not selection.select(["pack/build.sh"])["vm"]
     assert checks(["tests/core/agent/project_rpc_test.cc"])["aarch64-linux"] == {"vm"}
 
+    for path in ("ui/qt/Workflow.qml", "ui/qt/CMakeLists.txt"):
+        assert checks([path]) == {"x86_64-linux": {"qt"}}
+    for path in ("docs/assets/tsugumi-icon.svg", "ui/shared/i18n/en.json", "protocol/layout_document.fbs"):
+        assert "qt" in checks([path])["x86_64-linux"]
+
     boundary = selection.select(["ui/web/scripts/check-boundaries.mjs"])
     assert boundary["web-typecheck"] and not boundary["platform"]
     web = selection.select(["ui/web/src/App.tsx"])
@@ -181,7 +186,7 @@ def test_demos_pin_selects_demo_consumers_without_unrelated_jobs(tmp_path, monke
     assert paths == [selection.DEMOS_PIN]
     assert selection.select(paths)["docs"]
     assert checks(paths) == {
-        "x86_64-linux": {"agent-rpc", "rpc", "adapters", "web-contracts", "demos"},
+        "x86_64-linux": {"agent-rpc", "rpc", "adapters", "web-contracts", "demos", "qt"},
         "aarch64-darwin": {"demos"},
     }
 

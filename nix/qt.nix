@@ -1,0 +1,63 @@
+{
+  lib,
+  stdenv,
+  qt6,
+  cmake,
+  ninja,
+  flatbuffers,
+  demos,
+  makeFontsConf,
+  dejavu_fonts,
+  cli ? null,
+}:
+stdenv.mkDerivation {
+  pname = "tsugumi-qt";
+  version = lib.fileContents ../VERSION;
+  src = lib.fileset.toSource {
+    root = ../.;
+    fileset = lib.fileset.unions [
+      ../ui/qt
+      ../ui/shared/i18n/en.json
+      ../protocol/layout_document.fbs
+      ../docs/assets/tsugumi-icon.svg
+    ];
+  };
+  cmakeDir = "../ui/qt";
+  cmakeFlags = [
+    "-DBUILD_TESTING=ON"
+  ]
+  ++ lib.optional stdenv.hostPlatform.isDarwin "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.4";
+  nativeBuildInputs = [
+    cmake
+    ninja
+    qt6.wrapQtAppsHook
+  ];
+  buildInputs = [
+    qt6.qtbase
+    qt6.qtdeclarative
+    qt6.qtsvg
+    flatbuffers
+  ];
+  preFixup = lib.optionalString (cli != null) ''
+    qtWrapperArgs+=(--set-default TSUGUMI_CLI ${cli}/bin/tsugumi)
+  '';
+  doInstallCheck = true;
+  installCheckPhase = ''
+    runHook preInstallCheck
+    export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+    export LC_ALL=${if stdenv.hostPlatform.isDarwin then "en_US.UTF-8" else "C.UTF-8"}
+    ${lib.optionalString stdenv.hostPlatform.isLinux ''
+      export FONTCONFIG_FILE=${makeFontsConf { fontDirectories = [ dejavu_fonts ]; }}
+    ''}
+    export HOME=$TMPDIR XDG_RUNTIME_DIR=$TMPDIR/runtime
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    makeQtWrapper "$PWD/tsugumi-qt-check" "$TMPDIR/check"
+    "$TMPDIR/check" ${demos}
+    "$out/bin/tsugumi-qt" --language en --snapshot "$TMPDIR/report.png" ${demos}/en/report
+    runHook postInstallCheck
+  '';
+  meta = {
+    description = "Qt Quick desktop client for Tsugumi";
+    mainProgram = "tsugumi-qt";
+  };
+}

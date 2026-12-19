@@ -35,6 +35,7 @@
           inputs.tsugumi-kit.checks.${system} // { card-abi = abi; }
         );
         web-typecheck = web.override { typecheckOnly = true; };
+        qt = config.packages.qt;
         web = pkgs.callPackage ../web-checks.nix {
           inherit demos web operationDriver;
         };
