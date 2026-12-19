@@ -32,8 +32,10 @@ int main(int argc, char** argv) {
   parser.addPositionalArgument("project", "Tsugumi project folder",
                                "[project]");
   parser.process(app);
-  const auto language = parser.value("language");
   const auto image = parser.value("snapshot");
+  auto language = parser.value("language");
+  if (language.isEmpty() && image.isEmpty())
+    language = Session::preferredLanguage();
   Session session(language.isEmpty()
                       ? QLocale::system().language() != QLocale::Japanese
                       : language == "en",
@@ -48,6 +50,7 @@ int main(int argc, char** argv) {
     }
   }
 
+  tsugumi::qt::InstallReportPreview();
   QQmlApplicationEngine engine;
   tsugumi::qt::InstallArtwork(engine);
   bool warnings = false;

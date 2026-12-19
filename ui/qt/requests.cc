@@ -50,9 +50,17 @@ void Session::query(const QString& operation, const QVariantMap& data,
               {"changes", QJsonArray{graph, definition}}};
   }
   const auto json = QJsonDocument(object).toJson(QJsonDocument::Compact);
-  const bool input = operation == "ConversationSendRequest" ||
-                     operation == "shell" || operation == "note" ||
-                     operation == "draft";
+  static const QSet<QString> desktop{
+      "connect",      "disconnect", "disconnectInputs", "disconnectOutputs",
+      "documents",    "replace",    "artifacts",        "sources",
+      "dependencies", "cache",      "clearCache"};
+  static const QSet<QString> settings{
+      "services",     "putService", "removeService",  "measureService",
+      "binaryCaches", "putCaches",  "providerStatus", "putProvider"};
+  const bool input =
+      settings.contains(operation) || desktop.contains(operation) ||
+      operation == "ConversationSendRequest" || operation == "shell" ||
+      operation == "note" || operation == "draft";
   const auto payload = input ? QStringLiteral("-") : QString::fromUtf8(json);
   static const QHash<QString, QStringList> commands{
       {"latest", {"runs", "latest"}},
@@ -70,7 +78,11 @@ void Session::query(const QString& operation, const QVariantMap& data,
       {"inspect", {"project", "inspect"}},
       {"read", {"read"}}};
   auto args = commands.value(operation);
-  if (!args.isEmpty() && !project.isEmpty()) {
+  if (settings.contains(operation)) {
+    args = {"desktop", operation};
+  } else if (desktop.contains(operation) && !project.isEmpty()) {
+    args = {"desktop", operation, "--project", project};
+  } else if (!args.isEmpty() && !project.isEmpty()) {
     args << "--json" << payload << "--project" << project;
   } else if (operation == "ShowRequest" ||
              operation == "ConversationCreateRequest" ||
@@ -92,10 +104,20 @@ void Session::query(const QString& operation, const QVariantMap& data,
     task->deleteLater();
     const auto out = task->readAllStandardOutput();
     const auto err = task->readAllStandardError();
-    auto reply = QJsonDocument::fromJson(out).object();
+    const auto decoded = QJsonDocument::fromJson(out);
+    auto reply = decoded.object();
+    if (decoded.isObject() &&
+        (operation == "binaryCaches" || operation == "putCaches") &&
+        !reply.contains("caches"))
+      reply["caches"] = QJsonArray{};
     QString error;
     if (operation == "read" && code == 0) {
       reply = QJsonObject{{"content", QString::fromUtf8(out)}};
+    } else if ((operation == "putProvider" || operation == "putCaches") &&
+               (code != 0 || reply.isEmpty())) {
+      // Never show the raw input or child process diagnostics for secret
+      // writes.
+      error = label("保存できませんでした。設定を確認してください。");
     } else if (code != 0 || reply["reply"] == "Failure" || reply.isEmpty()) {
       error = reply["message"].toString(
           reply.value("value")["diagnostic"].toString());

@@ -197,7 +197,8 @@ def path_consumers(path):
     return ALL
 
 
-STANDALONE = {"darwin-kit", "docs", "prompt", "web-typecheck", "vm"} | PACK
+# The Windows UI check shares the Linux Qt selection and runs without a native host.
+STANDALONE = {"darwin-kit", "docs", "prompt", "web-typecheck", "vm", "qt"} | PACK
 
 
 def select(paths=None):

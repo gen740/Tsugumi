@@ -3,6 +3,7 @@
 #include <QDirIterator>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeySequence>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -46,6 +47,32 @@ auto Preferences() -> QSettings {
       QSettings::IniFormat);
 }
 }  // namespace
+
+auto Session::loadPreferences() -> QVariantMap {
+  return Preferences().value("interface").toMap();
+}
+
+auto Session::preferredLanguage() -> QString {
+  return loadPreferences().value("language").toString();
+}
+
+QString Session::shortcut(int key, int modifiers) const {
+  if (key == Qt::Key_unknown || (key >= Qt::Key_Shift && key <= Qt::Key_Alt))
+    return {};
+  auto combo = QKeyCombination::fromCombined(key | modifiers);
+  return QKeySequence(combo).toString(QKeySequence::PortableText);
+}
+
+void Session::prefer(const QString& name, const QVariant& value) {
+  preferences_.insert(name, value);
+  if (remember_) {
+    auto settings = Preferences();
+    auto updated = settings.value("interface").toMap();
+    updated.insert(name, value);
+    settings.setValue("interface", updated);
+  }
+  emit preferencesChanged();
+}
 
 auto Session::recents() const -> QVariantList {
   return remember_ ? Preferences().value("recents").toList() : QVariantList{};
@@ -156,6 +183,7 @@ void Session::openFolder(const QString& path) {
 auto Session::home() -> bool {
   if (busy() || active()) return false;
   graph_.clear();
+  routes_.clear();
   library_.clear();
   path_.clear();
   hierarchy_.clear();

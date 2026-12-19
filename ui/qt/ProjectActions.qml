@@ -29,10 +29,19 @@ Item {
             next(value.value ?? value)
         })
     }
+    function edit(operation,data,done) {
+        if (!host.editable) return
+        saving = true
+        request(operation,Object.assign({op_id:session.newId(),project_path:scopePath},data),value => {
+            host.canvas.keepCamera = true
+            saved(value)
+            host.canvas.keepCamera = false
+            if (done) done()
+        })
+    }
     function saved(value) {
         saving = false
-        session.reload()
-        if (value.rev) session.inspect()
+        session.reload(String(value.rev ?? ""))
     }
     function arrange() {
         if (!host.editable) return

@@ -5,10 +5,11 @@
   cmake,
   ninja,
   flatbuffers,
+  libarchive,
   demos,
   makeFontsConf,
   dejavu_fonts,
-  cli ? null,
+  cli,
 }:
 stdenv.mkDerivation {
   pname = "tsugumi-qt";
@@ -37,6 +38,7 @@ stdenv.mkDerivation {
     qt6.qtdeclarative
     qt6.qtsvg
     flatbuffers
+    libarchive
   ];
   postInstall = lib.optionalString stdenv.hostPlatform.isDarwin ''
     mkdir -p "$out/bin"
@@ -44,7 +46,6 @@ stdenv.mkDerivation {
   '';
   preFixup = ''
     qtWrapperArgs+=(--set-default TSUGUMI_DEMOS_DIR ${demos})
-  '' + lib.optionalString (cli != null) ''
     qtWrapperArgs+=(--set-default TSUGUMI_CLI ${cli}/bin/tsugumi)
   '';
   doInstallCheck = true;

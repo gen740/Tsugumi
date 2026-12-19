@@ -190,12 +190,12 @@ Rectangle {
                     Layout.fillWidth: true; implicitHeight: Math.min(128,Math.max(26,editor.implicitHeight))
                     TextArea {
                         id: editor; objectName: chat.guide ? "guideText" : "chatText"
-                        wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; font.pixelSize: 12
+                        wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText; font.pixelSize: chat.host.editorSize
                         color: chat.host.ink; placeholderTextColor: chat.host.muted
-                        placeholderText: chat.l("メッセージ（{0} で送信）").replace("{0}","Return")
+                        placeholderText: chat.l("メッセージ（{0} で送信）").replace("{0}",chat.host.prefs.modifiedSend ? (chat.host.mac ? "⌘Return" : "Ctrl+Return") : "Return")
                         background: Item {}
                         Keys.onPressed: event => {
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !event.modifiers && !inputMethodComposing) {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && event.modifiers === (chat.host.prefs.modifiedSend ? Qt.ControlModifier : Qt.NoModifier) && !inputMethodComposing) {
                                 event.accepted = true
                                 chat.send(text)
                             }

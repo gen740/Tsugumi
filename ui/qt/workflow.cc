@@ -96,7 +96,7 @@ auto ReadCard(const QDir& dir, const QString& id, const L::CardPlace* place)
   c.kind = def["type"].toString();
   c.recording = def["recordIO"].toString();
   c.resident = def["reuseWorker"].toBool();
-  const auto readme = QString::fromUtf8(Read(dir, prefix + "README.md"));
+  const auto readme = QString::fromUtf8(Read(dir, prefix + "README.md", true));
   if (readme.startsWith("---")) {
     for (auto line : QStringView(readme).sliced(3).tokenize(u'\n')) {
       line = line.trimmed();
@@ -125,6 +125,36 @@ auto ReadCard(const QDir& dir, const QString& id, const L::CardPlace* place)
   }
   for (const QJsonValue p : def["inputs"].toArray())
     AddPort(c.inputs, p["name"].toString());
+  // Layout only stores the user's order. Unwired ports still exist when
+  // the last connection has been removed, including on a fresh layout.
+  if (c.kind == "trigger" || c.kind == "merge" || c.kind == "collect" ||
+      c.kind == "checkpoint") {
+    if (c.kind == "collect" || c.kind == "checkpoint") AddPort(c.inputs, "in");
+    AddPort(c.outputs, "out");
+  } else if (c.kind == "draft") {
+    AddPort(c.inputs, {});
+    AddPort(c.outputs, {});
+  } else if (c.kind == "subgraph") {
+    const auto file = "externals/" + id + "/tsugumi.json";
+    if (dir.exists(file)) {
+      const auto boundary = Object(dir, file)["boundary"].toObject();
+      for (const QJsonValue p : boundary["inputs"].toArray())
+        AddPort(c.inputs, p["name"].toString());
+      for (const QJsonValue p : boundary["outputs"].toArray())
+        AddPort(c.outputs, p["name"].toString());
+    }
+  } else if (c.kind == "code") {
+    // Only discover labels here. Schema resolution and type checking belong
+    // to the project daemon, including includes and partially written Cards.
+    auto text = QString::fromUtf8(Read(dir, prefix + "_outputs.fbs", true));
+    static const QRegularExpression comment(R"(//[^\n]*|/\*[\s\S]*?\*/)");
+    static const QRegularExpression table(
+        R"(\btable\s+Outputs\b[^{]*\{([^}]*)\})");
+    static const QRegularExpression field(R"((?:^|;)\s*(\w+)\s*:)");
+    const auto fields = table.match(text.remove(comment)).captured(1);
+    auto matches = field.globalMatch(fields);
+    while (matches.hasNext()) AddPort(c.outputs, matches.next().captured(1));
+  }
   return c;
 }
 
@@ -132,15 +162,24 @@ struct Wire {
   QString from, output, to, input;
 };
 
-auto Point(QPointF p) -> QString {
-  return QString::number(p.x()) + " " + QString::number(p.y());
+// Derive SVG and hit testing from one path, including loops and forks.
+auto Svg(const QPainterPath& path) -> QString {
+  QString svg;
+  for (int i = 0; i < path.elementCount(); ++i) {
+    const auto e = path.elementAt(i);
+    if (e.isMoveTo()) svg += 'M';
+    if (e.isLineTo()) svg += 'L';
+    if (e.isCurveTo()) svg += 'C';
+    svg += QString::number(e.x) + " " + QString::number(e.y) + " ";
+  }
+  return svg;
 }
 
 // Cache the route in workflow coordinates. Only a long forward connection
 // needs an obstacle check. Short links are single cubic curves.
 auto Route(QPointF a, QPointF b, const QHash<QString, Card>& cards,
-           QRectF& bounds, double& left, double& right) -> QString {
-  const auto start = "M" + Point(a);
+           QRectF& bounds, double& left, double& right) -> QPainterPath {
+  QPainterPath path(a);
   const auto forward = b.y() > a.y();
   bool blocked = false, clear_source = true, clear_target = true;
   if (b.y() - a.y() > 64) {
@@ -157,8 +196,8 @@ auto Route(QPointF a, QPointF b, const QHash<QString, Card>& cards,
   }
   if (forward && !blocked) {
     const auto mid = (a.y() + b.y()) / 2;
-    return start + " C" + Point({a.x(), mid}) + " " + Point({b.x(), mid}) +
-           " " + Point(b);
+    path.cubicTo({a.x(), mid}, {b.x(), mid}, b);
+    return path;
   }
   double lane;
   if (forward && clear_source)
@@ -173,17 +212,18 @@ auto Route(QPointF a, QPointF b, const QHash<QString, Card>& cards,
   if (lane != a.x()) points << QPointF(a.x(), exit) << QPointF(lane, exit);
   if (lane != b.x()) points << QPointF(lane, entry) << QPointF(b.x(), entry);
   points << b;
-  QString path = start;
   for (qsizetype i = 1; i + 1 < points.size(); ++i) {
     const auto p = points[i];
     bounds |= QRectF(p, QSizeF(1, 1));
     const QLineF before(p, points[i - 1]), after(p, points[i + 1]);
     const auto radius =
         std::min({10., before.length() / 2, after.length() / 2});
-    path += " L" + Point(before.pointAt(radius / before.length())) + " Q" +
-            Point(p) + " " + Point(after.pointAt(radius / after.length()));
+    if (!radius) continue;
+    path.lineTo(before.pointAt(radius / before.length()));
+    path.quadTo(p, after.pointAt(radius / after.length()));
   }
-  return path + " L" + Point(b);
+  path.lineTo(b);
+  return path;
 }
 
 auto Frame(QRectF r) -> QVariantMap {
@@ -270,7 +310,8 @@ auto ReadLibrary(const QDir& folder) -> QVariantList {
   return library;
 }
 
-auto ReadWorkflow(const QDir& folder) -> QVariantMap {
+auto ReadWorkflow(const QDir& folder, QList<QPainterPath>& routes)
+    -> QVariantMap {
   const auto project = Object(folder, "tsugumi.json");
   const auto graph = project["canvas"].toObject();
   if (!graph["cards"].isArray() || !graph["connections"].isArray())
@@ -385,10 +426,12 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
     bounds |= c.box;
   }
 
-  QVariantList nodes, bars, notes, links, forks;
+  QVariantList nodes, bars, notes, links, forks, ports;
   double left = area.left(), right = area.right();
   const auto route = [&](QPointF a, QPointF b) {
-    return Route(a, b, cards, bounds, left, right);
+    auto path = Route(a, b, cards, bounds, left, right);
+    routes.append(path);
+    return Svg(path);
   };
   for (const auto& id : order) {
     const auto& c = cards[id];
@@ -403,6 +446,18 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
                  {"inputs", c.inputs},
                  {"outputs", c.outputs}});
     nodes.append(node);
+    for (bool output : {false, true}) {
+      for (const auto& name : output ? c.outputs : c.inputs) {
+        const auto point = c.Port(output, name);
+        ports.append(QVariantMap{
+            {"card", id},
+            {"port", name},
+            {"output", output},
+            {"x", point.x()},
+            {"y", point.y()},
+            {"label", c.title + (name.isEmpty() ? "" : "  ·  " + name)}});
+      }
+    }
     for (auto j = c.junctions.cbegin(); j != c.junctions.cend(); ++j) {
       if (!c.outputs.contains(j.key())) continue;
       bounds |= QRectF(j.value(), QSizeF(1, 1));
@@ -411,6 +466,7 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
           QVariantMap{{"from", id},
                       {"to", ""},
                       {"path", route(c.Port(true, j.key()), j.value())}});
+      routes.last() = {};
     }
   }
   for (const auto& c : std::as_const(cards)) {
@@ -424,11 +480,15 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
     const auto a =
         source.junctions.value(w.output, source.Port(true, w.output));
     const auto b = cards[w.to].Port(false, w.input);
+    const auto svg = route(a, b);
+    const auto middle = routes.last().pointAtPercent(.5);
     links.append(QVariantMap{{"from", w.from},
                              {"to", w.to},
                              {"output", w.output},
                              {"input", w.input},
-                             {"path", route(a, b)}});
+                             {"middle", middle},
+                             {"path", svg}});
+    if (w.from == "@in" || w.to == "@out") routes.last() = {};
   }
   if (layout && layout->notes()) {
     for (const auto* n : *layout->notes()) {
@@ -481,6 +541,7 @@ auto ReadWorkflow(const QDir& folder) -> QVariantMap {
           {"groups", groups},
           {"bars", bars},
           {"notes", notes},
+          {"ports", ports},
           {"wires", links},
           {"forks", forks},
           {"bounds", Frame(bounds)}};

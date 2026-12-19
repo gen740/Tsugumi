@@ -13,5 +13,6 @@ namespace tsugumi::cli {
 auto PrintTools(const std::filesystem::path& executable) -> void;
 /** Runs the tool the arguments name; nullopt when they name none. */
 auto RunTool(const std::filesystem::path& executable, std::vector<std::string> args) -> std::optional<int>;
+auto RunDesktop(const std::filesystem::path& executable, const std::vector<std::string>& args) -> int;
 auto RunCall(const std::filesystem::path& executable, const std::vector<std::string>& args) -> int;
 }  // namespace tsugumi::cli

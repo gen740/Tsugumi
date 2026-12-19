@@ -1,6 +1,6 @@
 # Tsugumi Qt
 
-The experimental Qt Quick client follows the SwiftUI desktop interface in [ui/macos](../macos). Use it on macOS or Linux with Qt 6.9 or later. The macOS build uses a transparent AppKit title bar and native menus. Other platforms keep their standard window frame and an in-window menu bar.
+The experimental Qt Quick client follows the SwiftUI desktop interface in [ui/macos](../macos). Use it on macOS or Linux with Qt 6.9 or later. On macOS, the canvas extends under the native window buttons and the system owns the menus. On Linux and Windows, Qt removes the title bar. Drag the free space beside the menus, double-click it to maximize or restore, and resize from an edge or corner. The three controls on the right minimize, maximize or restore, and close the window.
 
 ## Open a project
 
@@ -22,15 +22,24 @@ Opening a folder reads its definitions and layout locally. It does not start a h
 - Use the bottom strip to validate the project, inspect its revision and toggle the log, timeline and terminal. The timeline shows the latest invocation per Card for the selected run.
 - Use the View menu to reload a project after an external change.
 
+## Settings, connections and artifacts
+
+- Open Settings with Ctrl+, (Command+, on macOS). Language takes effect at the next start. Appearance, grid, text, send key and shortcut changes take effect in this window. Select a command's key to record a replacement. Esc cancels recording.
+- The API, Binary Caches and Execution Service panes use the desktop Host, even with no project open. Save an OpenAI or Anthropic key, manage pull caches, register a worker with its public key, verify it or measure its capacity. Changes in these panes apply to the host. The client receives only the configured status for stored credentials.
+- The project section controls concurrency, Nix parallelism, log and output limits, and build cache usage. The JSON editor addresses the root project.
+- Select a Card and press S. Edit its name, summary, definition, README, comments and text sources together. The source list stages file creation, renaming and removal. Switching files keeps unsaved edits. The editor reads at one revision and saves through a single guarded Host operation. A conflict keeps the unsaved buffer open. A single source document is limited to 1 MiB. Generated input schemas are read-only.
+- Drag between an input and an output in either direction. Click a port to use the connection list. Replacing an occupied input requires confirmation. Select a wire and click its midpoint button or use Delete (Backspace on macOS). A Card's context menu also disconnects all its inputs or outputs. Boundary bars describe the enclosing Card and are separate from editable wires.
+- Press A to browse artifacts, optionally scoped to the selected Card. Choose a run, search for a file and preview text, static HTML, raster images or a binary prefix. HTML uses the Qt rich text subset and a source toggle. The preview accepts embedded raster data and blocks external resources. Broken files require a separate Open action. Save a Copy downloads one file. Download All saves all available runs of the selected Card to a ZIP under `run ID/artifact ID/`. It skips broken artifacts and reports the count. Both exports stream to a temporary file on the destination volume. Closing the browser cancels the transfer.
+
 ## Host operations
 
-The Linux package includes the CLI. On macOS the client looks for `tsugumi` on `PATH` and then in `/Applications/Tsugumi.app/Contents/Helpers`. Set `TSUGUMI_CLI` to choose a matching build. Chat, terminal input, Draft creation and note creation require a CLI that accepts JSON on standard input (`--json -` and `call RequestName -`). An older CLI can still browse and run.
+The Nix packages for Linux and macOS select the matching CLI. Set `TSUGUMI_CLI` to override it. Standalone builds look on `PATH` and then in the installed Mac app. Browsing a workflow works without a CLI. Editing and artifact previews require the matching `tsugumi desktop` adapter. It uses the local user's Host connection for saves and opens a Project connection for reads. The adapter accepts JSON over standard input and streams artifact bytes over standard output.
 
 The start Card and Workflow menu inspect the project if needed, then run against the inspected revision. Experiment mode may reuse recorded outputs. Stop asks the host to cancel. Closing the window leaves the host in charge of an active run.
 
 Sending a message uses the host Agent and its configured provider. The terminal submits one command at a time to the project's shell. A successful command can save changes to project files. Host access policy applies to all operations.
 
-Qt has a limited settings view and read-only Card details. Full source editing, drag wiring, group editing, artifact browsing, Draft generation, provider configuration and permission decisions remain in the other clients. Native materials, icons, fonts, Markdown and wire routing can render differently.
+CI builds the Windows UI with MSYS2 UCRT64 and runs the offscreen interaction checks against the pinned demos and a CLI fixture. A native Windows host distribution is still pending. The other desktop clients have additional surfaces for browser sign-in, permission decisions, group editing, Draft generation and full WebKit HTML layout. Native materials, icons, fonts, Markdown and wire routing can render differently.
 
 ## Build and check
 
@@ -42,11 +51,11 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   --snapshot /tmp/workflow.png /path/to/project
 ```
 
-Snapshots skip recent folders. For a standalone build, install CMake 3.22 or later, a C++20 compiler, Qt Quick, Quick Controls, Quick Dialogs, SVG and FlatBuffers with `flatc`. macOS also needs an Objective-C++ compiler and the macOS SDK.
+Snapshots skip recent folders. For a standalone build, install CMake 3.22 or later, a C++20 compiler, Qt Quick, Quick Controls, Quick Dialogs, SVG, libarchive and FlatBuffers with `flatc`. macOS also needs an Objective-C++ compiler and the macOS SDK.
 
 ```sh
 cmake -S ui/qt -B build/qt
 cmake --build build/qt
 ```
 
-Enable `-DBUILD_TESTING=ON` with Qt Test to build `tsugumi-qt-check`. Its argument is the demos directory containing `ja` and `en`. Set `TSUGUMI_QT_TEST_CLI` only with an isolated host. The live check runs a single trigger and edits a disposable copy of a demo. Chat delivery uses a fixture only.
+Enable `-DBUILD_TESTING=ON` with Qt Test to build `tsugumi-qt-check`. Its argument is the demos directory containing `ja` and `en`. Set `TSUGUMI_QT_TEST_CLI` only with an isolated host. The live check runs a single trigger and edits a disposable copy of a demo. Chat delivery and provider writes use a fixture only. For a live artifact and log check set `TSUGUMI_QT_TEST_REPORT` to an isolated copy of the report demo that has already run successfully. Set `TSUGUMI_QT_TEST_JA=1` for the Japanese controls or `TSUGUMI_QT_TEST_IMAGES` to an existing folder to capture screenshots.

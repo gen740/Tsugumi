@@ -2,19 +2,25 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QJSValue>
 #include <QJsonObject>
+#include <QPainterPath>
 #include <QProcess>
 #include <QQmlEngine>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
 #include <QWindow>
+#include <memory>
 
 namespace tsugumi::qt {
 
 void InstallArtwork(QQmlEngine& engine);
+void InstallReportPreview();
+
+class ArtifactZip;
 
 class Session : public QObject {
   Q_OBJECT
@@ -27,7 +33,9 @@ class Session : public QObject {
   Q_PROPERTY(QVariantList recents READ recents NOTIFY recentsChanged)
   Q_PROPERTY(QVariantList demos READ demos CONSTANT)
   Q_PROPERTY(QUrl projectsFolder READ projectsFolder CONSTANT)
+  Q_PROPERTY(QString fixedFont READ fixedFont CONSTANT)
   Q_PROPERTY(bool nativeMenus READ nativeMenus CONSTANT)
+  Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY preferencesChanged)
   Q_PROPERTY(bool english READ english CONSTANT)
   Q_PROPERTY(QString error READ error NOTIFY errorChanged)
   Q_PROPERTY(bool canConnect READ canConnect CONSTANT)
@@ -43,7 +51,14 @@ class Session : public QObject {
 
  public:
   explicit Session(bool english, bool remember = false);
+  static QString preferredLanguage();
+  auto preferences() const -> QVariantMap { return preferences_; }
+  Q_INVOKABLE QString shortcut(int key, int modifiers) const;
+  Q_INVOKABLE void prefer(const QString& name, const QVariant& value);
   auto english() const -> bool { return english_; }
+  auto fixedFont() const -> QString {
+    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+  }
   auto nativeMenus() const -> bool {
     return QGuiApplication::platformName() == "cocoa";
   }
@@ -57,7 +72,13 @@ class Session : public QObject {
   auto projectsFolder() const -> QUrl;
   Q_INVOKABLE void query(const QString& operation, const QVariantMap& data,
                          QJSValue callback);
+  Q_INVOKABLE void member(QVariantMap data, const QUrl& destination,
+                          QJSValue callback);
+  Q_INVOKABLE void cancelMember();
+  Q_INVOKABLE QString beginArchive(const QUrl& destination);
+  Q_INVOKABLE QString finishArchive(bool publish);
   Q_INVOKABLE QString newId() const;
+  Q_INVOKABLE int hitWire(QPointF world, double tolerance) const;
   Q_INVOKABLE bool home();
   Q_INVOKABLE void forget(const QStringList& paths);
   Q_INVOKABLE void copyDemo(const QString& id);
@@ -88,7 +109,7 @@ class Session : public QObject {
   Q_INVOKABLE bool open(const QUrl& folder);
   Q_INVOKABLE bool enter(const QString& id);
   Q_INVOKABLE bool back();
-  Q_INVOKABLE void reload();
+  Q_INVOKABLE void reload(const QString& revision = {});
   Q_INVOKABLE void dismiss();
   Q_INVOKABLE void inspect();
   Q_INVOKABLE void startRun();
@@ -97,14 +118,20 @@ class Session : public QObject {
  signals:
   void graphChanged();
   void recentsChanged();
+  void preferencesChanged();
   void errorChanged();
   void runChanged();
 
  private:
   enum class Request { None, Create, Inspect, Start, Status, Cancel };
+  static QVariantMap loadPreferences();
+  QProcess* member_ = nullptr;
+  std::shared_ptr<ArtifactZip> archive_;
   void remember();
   bool remember_, english_, runAfterInspect_ = false, experiment_ = false;
+  QList<QPainterPath> routes_;
   QVariantList library_, hierarchy_;
+  QVariantMap preferences_;
   bool load(const QDir& root, const QStringList& path);
   void fail(const QString& message);
   void call(Request request, QStringList args);

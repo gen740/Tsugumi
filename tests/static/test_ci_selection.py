@@ -59,7 +59,10 @@ def test_changed_paths_produce_only_selected_matrix_entries():
     assert not selection.select(["pack/build.sh"])["vm"]
     assert checks(["tests/core/agent/project_rpc_test.cc"])["aarch64-linux"] == {"vm"}
 
+    assert selection.select()["qt"]
+    assert not selection.select(["ui/macos/Package.swift"])["qt"]
     for path in ("ui/qt/Workflow.qml", "ui/qt/CMakeLists.txt"):
+        assert selection.select([path])["qt"]
         assert checks([path]) == {"x86_64-linux": {"qt"}}
     for path in ("docs/assets/tsugumi-icon.svg", "ui/shared/i18n/en.json", "protocol/layout_document.fbs"):
         assert "qt" in checks([path])["x86_64-linux"]

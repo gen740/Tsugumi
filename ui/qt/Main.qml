@@ -12,9 +12,13 @@ ApplicationWindow {
     height: 712
     minimumWidth: Math.min(1100,Screen.width)
     minimumHeight: Math.min(680,Screen.height)
-    property bool dark: Qt.styleHints.colorScheme === Qt.Dark
-    readonly property bool mac: Qt.platform.os === "osx"
-    flags: Qt.Window | (mac ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : 0)
+    readonly property var prefs: session.preferences
+    property bool dark: prefs.appearance ? prefs.appearance === "dark" : Qt.styleHints.colorScheme === Qt.Dark
+    readonly property int editorSize: prefs.editorSize ?? 13
+    readonly property bool editing: settingsDialog.visible || artifactsDialog.visible
+    property alias sheet: settingsDialog
+    readonly property bool mac: session.nativeMenus
+    flags: Qt.Window | (mac ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.FramelessWindowHint)
     Binding on topPadding { when: window.mac; value: 0 }
     bottomPadding: 0
     leftPadding: 0
@@ -55,6 +59,12 @@ ApplicationWindow {
     readonly property bool editable: loaded && session.canConnect && !locked
     property alias chooser: home
     property alias conversation: chat
+    onClosing: event => {
+        if (settingsDialog.visible && (settingsDialog.dirty || operations.saving)) {
+            event.accepted = false
+            settingsDialog.dismiss()
+        }
+    }
     color: paper
     palette.windowText: ink
     palette.text: ink
@@ -84,6 +94,7 @@ ApplicationWindow {
         return states[value] || value || ""
     }
     function choose(card, reveal) {
+        view.wiring.reset()
         view.selected = card
         if (card && reveal) view.reveal(card)
         view.forceActiveFocus()
@@ -93,9 +104,23 @@ ApplicationWindow {
     function newProject() { newName.clear(); creation.open(); newName.forceActiveFocus() }
     function help() { Qt.openUrlExternally("https://gen740.github.io/Tsugumi/") }
     function askGuide(text) { guideChat.open(); guide.send(text) }
-    function settings() { settingsDialog.open() }
+    function artifacts(card) { artifactsDialog.present(card) }
+    property alias browser: artifactsDialog
+    Artifacts { id: artifactsDialog; host: window }
+    function settings() { settingsDialog.present(null) }
 
-    menuBar: AppMenu { host: window; visible: !window.mac || window.session.nativeMenus }
+    function toggleZoom() {
+        if (visibility === Window.Maximized) showNormal()
+        else showMaximized()
+    }
+    menuBar: AppMenu { host: window }
+    ResizeHandles {
+        parent: window.contentItem.parent
+        anchors.fill: parent
+        host: window
+        visible: !window.mac && window.visibility === Window.Windowed
+        z: 100
+    }
     ProjectActions { id: operations; objectName: "operations"; host: window }
     FolderDialog {
         id: folder
@@ -134,20 +159,7 @@ ApplicationWindow {
         title: window.l("プロジェクトのフォルダを作成する場所を選んでください")
         onAccepted: { creation.close(); session.create(selectedFile) }
     }
-    Dialog {
-        id: settingsDialog
-        modal: true; anchors.centerIn: parent; width: 420
-        title: window.l("プロジェクトの設定")
-        standardButtons: Dialog.Close
-        ColumnLayout {
-            width: parent.width
-            Label { text: session.project; textFormat: Text.PlainText; font.bold: true }
-            Label { Layout.fillWidth: true; text: session.directory; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; color: window.muted }
-            ActionButton { text: window.l("フォルダを開く"); enabled: window.loaded; onClicked: session.openFolder(session.directory) }
-            CheckBox { text: window.l("サイドバーを表示"); checked: window.showSidebar; onToggled: window.showSidebar = checked }
-            CheckBox { text: window.l("チャットを開く"); checked: window.showChat; onToggled: window.showChat = checked }
-        }
-    }
+    SettingsSheet { id: settingsDialog; host: window }
     Dialog {
         id: guideChat
         anchors.centerIn: parent; width: 440; height: Math.min(520,window.height-40); padding: 0
@@ -156,6 +168,12 @@ ApplicationWindow {
     Connections {
         target: session
         function onGraphChanged() {
+            if (view.keepCamera && window.loaded) {
+                view.keepCamera = false
+                const key = view.selected?.key
+                window.choose(window.graph.cards.find(c => c.key === key) ?? null, false)
+                return
+            }
             window.choose(null, false)
             view.findOpen = false
             if (!window.loaded) {
@@ -209,7 +227,7 @@ ApplicationWindow {
         width: parent.width - (window.loaded ? window.chatSize : 0)
         height: window.loaded ? window.stripHeight : 40
         onPressed: window.startSystemMove()
-        onDoubleClicked: window.visibility === Window.Maximized ? window.showNormal() : window.showMaximized()
+        onDoubleClicked: window.toggleZoom()
     }
     Strip { host: window; visible: window.loaded; height: window.stripHeight; width: parent.width }
     Rectangle {

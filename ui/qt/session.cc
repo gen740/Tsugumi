@@ -12,6 +12,7 @@ namespace tsugumi::qt {
 
 Session::Session(bool english, bool remember)
     : remember_(remember), english_(english) {
+  if (remember) preferences_ = loadPreferences();
   if (english) {
     QFile file(":/en.json");
     if (file.open(QIODevice::ReadOnly))
@@ -61,11 +62,25 @@ void Session::fail(const QString& message) {
 
 void Session::dismiss() { fail({}); }
 
+int Session::hitWire(QPointF world, double tolerance) const {
+  QPainterPathStroker stroke;
+  stroke.setWidth(2 * tolerance);
+  const QMarginsF halo(tolerance, tolerance, tolerance, tolerance);
+  for (int i = routes_.size() - 1; i >= 0; --i) {
+    const auto& path = routes_.at(i);
+    if (!path.isEmpty() && (path.controlPointRect() + halo).contains(world) &&
+        stroke.createStroke(path).contains(world))
+      return i;
+  }
+  return -1;
+}
+
 auto Session::load(const QDir& root, const QStringList& path) -> bool {
   try {
     QDir dir = root;
     for (const auto& id : path) dir = ChildFolder(dir, id);
-    auto next = ReadWorkflow(dir);
+    QList<QPainterPath> routes;
+    auto next = ReadWorkflow(dir, routes);
     if (path.isEmpty()) {
       hierarchy_ = ReadOutline(root, next);
       library_ = ReadLibrary(root);
@@ -73,6 +88,7 @@ auto Session::load(const QDir& root, const QStringList& path) -> bool {
     root_ = root;
     path_ = path;
     graph_ = std::move(next);
+    routes_ = std::move(routes);
     if (path.isEmpty()) project_ = graph_.value("name").toString();
     dismiss();
     emit graphChanged();
@@ -114,11 +130,13 @@ auto Session::back() -> bool {
   return !path_.isEmpty() && load(root_, path_.mid(0, path_.size() - 1));
 }
 
-void Session::reload() {
+void Session::reload(const QString& revision) {
   if (!graph_.empty() && !busy() && !active()) {
-    revision_.clear();
+    // A completed save returns the new revision. Reload its documents once
+    // without a second inspect resetting the camera and selection.
+    revision_ = revision;
+    if (!load(root_, path_)) revision_.clear();
     updateRun({}, {});
-    load(root_, path_);
   }
 }
 

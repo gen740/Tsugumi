@@ -1,0 +1,378 @@
+// Local desktop adapter. Keep the Host and Project handshakes here so
+// neither the project token nor the endpoint crosses into QML or argv.
+#include <flatbuffers/idl.h>
+
+#include <algorithm>
+#include <iostream>
+#include <iterator>
+#include <type_traits>
+
+#include "commands.hh"
+#include "launch.hh"
+#include "rpc.hh"
+#include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/text.hh"
+
+extern const unsigned char tsugumi_host_bfbs[];
+extern const unsigned long tsugumi_host_bfbs_size;
+extern const unsigned char tsugumi_rpc_bfbs[];
+extern const unsigned long tsugumi_rpc_bfbs_size;
+
+namespace tsugumi::cli {
+namespace {
+namespace C = tsugumi::client;
+namespace H = Tsugumi::Host;
+namespace R = Tsugumi::RPC;
+
+void Check(const R::Reply* reply) {
+  if (!reply) throw std::runtime_error("Missing project reply");
+  if (auto failure = reply->value_as_Failure()) {
+    auto text = flatbuffers::GetString(failure->diagnostic());
+    if (text.empty())
+      text = Tsugumi::Data::EnumNameFailureKind(failure->kind());
+    throw std::runtime_error(text);
+  }
+}
+
+template <class T, class Value>
+auto Read(C::Connection& connection, Value value) -> Reply<T> {
+  Reply<T> result;
+  result.bytes = detail::Call<R::MessageT, R::RequestT>(
+      connection, std::move(value),
+      [](auto& b, const R::MessageT& message) {
+        R::FinishMessageBuffer(b, R::Message::Pack(b, &message));
+      },
+      [](const C::Bytes& bytes) {
+        flatbuffers::Verifier verifier(bytes.data(), bytes.size());
+        if (!R::VerifyMessageBuffer(verifier))
+          throw std::runtime_error("Invalid project reply");
+      },
+      {});
+  const auto* reply = R::GetMessage(result.bytes.data())->payload_as_Reply();
+  Check(reply);
+  result.view = reply->template value_as<T>();
+  if (!result.view) throw std::runtime_error("Unexpected project reply");
+  return result;
+}
+
+auto Wire(const json::Members& data) -> std::unique_ptr<H::StructuredValueT> {
+  auto wire = std::make_unique<H::StructuredValueT>();
+  wire->kind = H::ValueKind::Object;
+  for (const auto* side : {"from", "to"}) {
+    auto end = std::make_unique<H::StructuredValueT>();
+    end->key = side;
+    end->kind = H::ValueKind::Object;
+    for (const auto* key : {"card", "port"}) {
+      auto field = std::make_unique<H::StructuredValueT>();
+      field->kind = H::ValueKind::String;
+      field->key = key;
+      field->text = json::String(data.at(end->key + "_" + key));
+      end->children.push_back(std::move(field));
+    }
+    wire->children.push_back(std::move(end));
+  }
+  return wire;
+}
+
+void Change(C::Connection& host, const std::string& project,
+            const std::string& action, const json::Members& data) {
+  H::ProjectOperateRequestT op;
+  op.project_id = project;
+  op.op_id = json::String(data.at("op_id"));
+  if (action == "replace") {
+    H::ProjectReplaceDocumentsT replace;
+    replace.expected_rev = json::UInt(data.at("revision"));
+    for (const auto& raw : json::Array(data.at("documents"))) {
+      auto item = json::Object(raw);
+      auto doc = std::make_unique<H::ProjectDocumentT>();
+      doc->path = json::String(item.at("path"));
+      doc->present = json::Bool(json::Get(item, "present"), true);
+      if (doc->present) doc->json = json::String(item.at("json"));
+      replace.documents.push_back(std::move(doc));
+    }
+    op.body.Set(std::move(replace));
+  } else if (action == "connect") {
+    H::ProjectConnectT connect;
+    connect.project_path = json::Text(data, "project_path");
+    connect.from_card = json::String(data.at("from_card"));
+    connect.from_port = json::String(data.at("from_port"));
+    connect.to_card = json::String(data.at("to_card"));
+    connect.to_port = json::String(data.at("to_port"));
+    op.body.Set(std::move(connect));
+  } else {
+    H::ProjectSelectionT selection;
+    selection.project_path = json::Text(data, "project_path");
+    if (action == "disconnect") {
+      selection.action = H::ProjectSelectionAction::RemoveConnections;
+      selection.connections.push_back(Wire(data));
+    } else {
+      selection.action = action == "disconnectInputs"
+                             ? H::ProjectSelectionAction::DisconnectInputs
+                             : H::ProjectSelectionAction::DisconnectOutputs;
+      selection.cards.push_back(json::String(data.at("card")));
+    }
+    op.body.Set(std::move(selection));
+  }
+  const auto result = HostCall<H::ProjectOperationResult>(host, std::move(op));
+  const auto* reply = result.view->reply();
+  Check(reply);
+  const auto* saved = reply->value_as_SaveResult();
+  if (!saved || !saved->rev())
+    throw std::runtime_error("Missing save revision");
+  std::cout << "{\"rev\":" << *saved->rev() << "}\n";
+}
+
+// Small, typed read results share the client schema. Bytes and credentials
+// never go through this JSON representation.
+template <class T>
+void PrintValue(const Reply<T>& result) {
+  flatbuffers::Parser parser;
+  parser.opts.strict_json = true;
+  parser.opts.indent_step = -1;
+  parser.opts.output_default_scalars_in_json = true;
+  std::string text;
+  constexpr bool host = std::is_same_v<T, H::ExecutionServices> ||
+                        std::is_same_v<T, H::BinaryCaches> ||
+                        std::is_same_v<T, H::ProviderStatus>;
+  if (!parser.Deserialize(
+          host ? tsugumi_host_bfbs : tsugumi_rpc_bfbs,
+          host ? tsugumi_host_bfbs_size : tsugumi_rpc_bfbs_size) ||
+      flatbuffers::GenerateText(parser, result.bytes.data(), &text))
+    throw std::runtime_error("Cannot decode desktop reply");
+  std::cout << json::Object(json::Object(text).at("payload")).at("value")
+            << '\n';
+}
+
+// Desktop-only settings go to the human Host connection. Never return a
+// stored credential or add one to the command line or project documents.
+void Settings(C::Connection& host, const std::string& action,
+              const json::Members& data) {
+  using Provider = Tsugumi::Service::ProviderId;
+  if (action == "services") {
+    PrintValue(
+        HostCall<H::ExecutionServices>(host, H::ExecutionServicesRequestT{}));
+  } else if (action == "putService") {
+    H::ExecutionServicePutRequestT request;
+    request.id = json::String(data.at("id"));
+    request.name = json::String(data.at("name"));
+    request.endpoint = json::Text(data, "endpoint");
+    request.worker_public_key = json::Text(data, "worker_public_key");
+    request.verify = json::Bool(json::Get(data, "verify"));
+    PrintValue(HostCall<H::ExecutionServices>(host, std::move(request)));
+  } else if (action == "removeService") {
+    H::ExecutionServiceRemoveRequestT request;
+    request.id = json::String(data.at("id"));
+    PrintValue(HostCall<H::ExecutionServices>(host, std::move(request)));
+  } else if (action == "measureService") {
+    H::ExecutionProbeRemeasureRequestT request;
+    request.id = json::Text(data, "id");
+    PrintValue(HostCall<H::ExecutionServices>(host, std::move(request)));
+  } else if (action == "binaryCaches") {
+    PrintValue(HostCall<H::BinaryCaches>(host, H::BinaryCachesGetRequestT{}));
+  } else if (action == "putCaches") {
+    H::BinaryCachesPutRequestT request;
+    for (const auto& raw : json::Array(data.at("caches"))) {
+      const auto item = json::Object(raw);
+      auto cache = std::make_unique<H::BinaryCacheEditT>();
+      cache->id = json::String(item.at("id"));
+      cache->name = json::String(item.at("name"));
+      cache->url = json::String(item.at("url"));
+      cache->public_key = json::String(item.at("public_key"));
+      cache->username = json::Text(item, "username");
+      cache->password = json::Text(item, "password");
+      request.caches.push_back(std::move(cache));
+    }
+    PrintValue(HostCall<H::BinaryCaches>(host, std::move(request)));
+  } else if (action == "providerStatus" || action == "putProvider") {
+    const auto id = json::String(data.at("id"));
+    if (id != "openai" && id != "anthropic")
+      throw std::runtime_error("Unknown provider");
+    const auto provider =
+        id == "openai" ? Provider::openai : Provider::anthropic;
+    if (action == "providerStatus") {
+      H::ProviderStatusRequestT request;
+      request.profile = "desktop";
+      request.id = provider;
+      PrintValue(HostCall<H::ProviderStatus>(host, std::move(request)));
+    } else {
+      H::ProviderSetRequestT request;
+      request.profile = "desktop";
+      request.id = provider;
+      request.remove = json::Bool(json::Get(data, "remove"));
+      if (!request.remove) {
+        request.provider = std::make_unique<H::ProviderInputT>();
+        request.provider->api_key = json::String(data.at("api_key"));
+      }
+      PrintValue(HostCall<H::ProviderStatus>(host, std::move(request)));
+    }
+  } else
+    throw std::runtime_error("Unknown desktop setting");
+}
+
+auto CardPath(const json::Members& data)
+    -> std::unique_ptr<Tsugumi::Data::CardPathT> {
+  auto path = std::make_unique<Tsugumi::Data::CardPathT>();
+  for (const auto& id : json::Array(data.at("card")))
+    path->segments.push_back(json::String(id));
+  return path;
+}
+
+void List(C::Connection& project, const json::Members& data) {
+  R::ArtifactListRequestT list;
+  list.run_id = json::String(data.at("run_id"));
+  list.cursor = json::Text(data, "cursor");
+  list.limit = 100;
+  if (data.contains("card")) list.card = CardPath(data);
+  if (data.contains("invocation"))
+    list.invocation = json::UInt(data.at("invocation"));
+  PrintValue(Read<R::ArtifactPage>(project, std::move(list)));
+}
+
+void Sources(C::Connection& project, const json::Members& data) {
+  R::ProjectFileListRequestT list;
+  list.path = json::String(data.at("folder"));
+  list.at_rev = json::UInt(data.at("revision"));
+  list.depth = 8;
+  list.limit = 500;
+  list.cursor = json::Text(data, "cursor");
+  const auto result = Read<R::SourcePage>(project, std::move(list));
+  std::vector<std::string> paths;
+  for (auto* entry : *result.view->entries())
+    paths.push_back(json::Quote(entry->path()->string_view()));
+  std::cout << json::Encode(
+                   json::Members{{"paths", json::Encode(paths)},
+                                 {"next", json::Quote(flatbuffers::GetString(
+                                              result.view->next_cursor()))}})
+            << '\n';
+}
+
+// Stream a bounded preview or a complete download. The caller commits
+// its temporary file only after a successful exit, including the last page.
+void Member(C::Connection& project, const json::Members& data) {
+  const auto id = json::String(data.at("artifact_id"));
+  const auto member = json::String(data.at("member"));
+  const auto hash = json::String(data.at("hash"));
+  const auto size = json::UInt(data.at("size_bytes"));
+  const bool broken = json::Bool(json::Get(data, "open_anyway"));
+  auto offset = json::UInt(json::Get(data, "offset"));
+  auto remaining = json::UInt(json::Get(data, "limit"), size);
+  do {
+    R::ArtifactReadRequestT read;
+    read.artifact_id = id;
+    read.member = member;
+    read.open_anyway = broken;
+    read.offset = offset;
+    read.limit_bytes =
+        std::max<uint64_t>(1, std::min<uint64_t>(1 << 20, remaining));
+    const auto page = Read<R::FileContent>(project, std::move(read));
+    const auto& file = *page.view;
+    const auto* bytes = file.bytes();
+    if (file.hash()->string_view() != hash || file.size_bytes() != size ||
+        file.offset() != offset || bytes->size() > remaining ||
+        file.next_offset() != offset + bytes->size() ||
+        !file.eof().has_value() ||
+        *file.eof() != (offset + bytes->size() == size) ||
+        (!bytes->size() && !*file.eof()))
+      throw std::runtime_error("Artifact changed while reading");
+    std::cout.write(reinterpret_cast<const char*>(bytes->Data()),
+                    bytes->size());
+    if (!std::cout) throw std::runtime_error("Cannot write artifact data");
+    if (*file.eof()) break;
+    offset += bytes->size();
+    remaining -= bytes->size();
+  } while (remaining);
+}
+
+void Documents(C::Connection& project, const json::Members& data) {
+  // Pin every file to the same revision, including the Markdown metadata.
+  const auto rev = json::UInt(data.at("revision"));
+  json::Members docs;
+  for (const auto& file : json::Array(data.at("paths"))) {
+    R::ProjectFileReadRequestT read;
+    read.path = json::String(file);
+    read.at_rev = rev;
+    read.limit_bytes = 1 << 20;
+    const auto page = Read<R::FileContent>(project, std::move(read));
+    if (!page.view->eof().value_or(false))
+      throw std::runtime_error("Settings document exceeds 1 MiB");
+    const auto* bytes = page.view->bytes();
+    const std::string_view text(reinterpret_cast<const char*>(bytes->Data()),
+                                bytes->size());
+    if (!tsugumi::text::valid_utf8(text) ||
+        std::ranges::any_of(text, [](unsigned char c) {
+          return (c < 32 && c != '\t' && c != '\n' && c != '\r') || c == 127;
+        }))
+      throw std::runtime_error("Cannot edit binary data");
+    docs[json::String(file)] = json::Quote(text);
+  }
+  std::cout << json::Encode(docs) << '\n';
+}
+}  // namespace
+
+auto RunDesktop(const std::filesystem::path& executable,
+                const std::vector<std::string>& args) -> int {
+  if (args.size() != 2 && (args.size() != 4 || args[2] != "--project"))
+    throw std::runtime_error(
+        "Usage: tsugumi desktop <operation> [--project <folder>]");
+  const auto& action = args[1];
+  const bool write = action == "connect" || action == "disconnect" ||
+                     action == "disconnectInputs" ||
+                     action == "disconnectOutputs" || action == "replace";
+  if (args.size() == 4 && !write && action != "artifacts" &&
+      action != "member" && action != "documents" && action != "sources" &&
+      action != "dependencies" && action != "cache" && action != "clearCache")
+    throw std::runtime_error("Unknown desktop operation");
+  const auto data =
+      json::Object(std::string(std::istreambuf_iterator<char>(std::cin), {}));
+  auto host = ConnectUserHost(
+      EnsureHost(LaunchFromEnvironment(executable, "tsugumi desktop")));
+  if (args.size() == 2) {
+    Settings(*host, action, data);
+    return 0;
+  }
+  H::EnvironmentRequestT start;
+  start.project = std::filesystem::canonical(args[3]).string();
+  start.action = H::EnvironmentAction::Start;
+  const auto state = HostCall<H::EnvironmentState>(*host, std::move(start));
+  const auto& ready = *state.view;
+  if (ready.phase() != H::EnvironmentPhase::Ready || !ready.project_id())
+    throw std::runtime_error(ready.message() ? ready.message()->str()
+                                             : "Project failed to open");
+  if (write) {
+    Change(*host, ready.project_id()->str(), action, data);
+  } else {
+    C::Options options;
+    const auto socket = flatbuffers::GetString(ready.unix_socket());
+    options.endpoint = socket.empty() ? flatbuffers::GetString(ready.endpoint())
+                                      : "unix:" + socket;
+    C::Connection project(options);
+    if (auto error = project.Start().get())
+      throw std::runtime_error(error.message);
+    R::SessionHelloRequestT hello;
+    hello.expected_project_id = ready.project_id()->str();
+    hello.token = flatbuffers::GetString(ready.token());
+    Read<R::HelloResult>(project, std::move(hello));
+    if (action == "artifacts")
+      List(project, data);
+    else if (action == "member")
+      Member(project, data);
+    else if (action == "sources")
+      Sources(project, data);
+    else if (action == "dependencies") {
+      R::CardDependenciesRequestT request;
+      request.card = CardPath(data);
+      request.at_rev = json::UInt(data.at("revision"));
+      PrintValue(Read<R::CardDependenciesResult>(project, std::move(request)));
+    } else if (action == "cache") {
+      PrintValue(Read<R::ProjectCacheUsageResult>(
+          project, R::ProjectCacheUsageRequestT{}));
+    } else if (action == "clearCache") {
+      R::ProjectCacheClearRequestT request;
+      request.op_id = json::String(data.at("op_id"));
+      PrintValue(Read<R::ProjectCacheClearResult>(project, std::move(request)));
+    } else
+      Documents(project, data);
+  }
+  return 0;
+}
+}  // namespace tsugumi::cli

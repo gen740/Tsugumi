@@ -1,3 +1,10 @@
+#include <archive.h>
+#include <archive_entry.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -60,6 +67,24 @@ auto Find(QQuickItem* root, const QString& name) -> QQuickItem* {
 // Stand in for the CLI in the Nix build sandbox. Use the same argument
 // boundaries as a real project, including a folder with spaces in its name.
 int Reply(const QStringList& args) {
+  if (args.size() == 2 && args.first() == "desktop") {
+    QFile input;
+    if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
+    const auto item = QJsonDocument::fromJson(input.readAll()).object();
+    if (args.last() == "services")
+      puts(
+          R"({"host_public_key":"test","services":[{"id":"local","name":"Local","capabilities":{"native_system":"test"}}]})");
+    else if (args.last() == "binaryCaches")
+      puts("{}");
+    else if (args.last() == "providerStatus" || args.last() == "putProvider") {
+      if (args.last() == "putProvider" && item["api_key"] != "dummy") return 2;
+      const QJsonObject status{{"id", item["id"]},
+                               {"configured", args.last() == "putProvider"}};
+      puts(QJsonDocument(status).toJson(QJsonDocument::Compact).constData());
+    } else
+      return 2;
+    return 0;
+  }
   if (args == QStringList{"call", "ConversationSendRequest", "-"}) {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
@@ -84,6 +109,42 @@ int Reply(const QStringList& args) {
       !QFile::exists(args.last() + "/tsugumi.json"))
     return 2;
   auto command = args.mid(0, args.size() - 2);
+  if (command.first() == "desktop") {
+    QFile in;
+    if (!in.open(stdin, QIODevice::ReadOnly)) return 2;
+    const auto body = QJsonDocument::fromJson(in.readAll()).object();
+    if (command.last() == "artifacts" && body["run_id"] == "123") {
+      puts(
+          R"({"artifacts":[{"artifact_id":"e215332b-509d-4961-a2f7-76809db2a2da","run_id":"123","card":{"segments":["generate"]},"invocation":1,"label":"1.1","members":[{"path":"sales.csv","hash":"h","size_bytes":27}],"outputs":[{"port":"csv"}]},{"artifact_id":"damaged","card":{"segments":["generate"]},"invocation":2,"broken":true,"members":[{"path":"other.txt","hash":"k","size_bytes":3}]},{"artifact_id":"45432e34-6b2d-4ef4-9f48-7f657702062b","run_id":"123","card":{"segments":["generate"]},"invocation":3,"members":[{"path":"utf8.txt","hash":"u","size_bytes":65540},{"path":"report.html","hash":"t","size_bytes":233}]}]})");
+      return 0;
+    }
+    if (command.last() == "member") {
+      if (body["member"] == "report.html") {
+        fputs(
+            R"(<h1>Quarterly report</h1><p>Amounts by region</p><table cellspacing='2' cellpadding='10'><tr><th>Region</th><th>Sales</th></tr><tr><td>North</td><td>1234</td></tr><tr><td>South</td><td>576</td></tr></table><img src='unavailable.png'>)",
+            stdout);
+        return 0;
+      }
+      if (body["artifact_id"] == "e215332b-509d-4961-a2f7-76809db2a2da" &&
+          body["member"] == "sales.csv") {
+        fputs("date,total\n2026-01-01,1234\n", stdout);
+        return 0;
+      }
+      if (body["artifact_id"] == "45432e34-6b2d-4ef4-9f48-7f657702062b") {
+        const auto data =
+            QByteArray(65535, 'a') + QByteArray::fromHex("f09f8cb3") + "Z";
+        const auto chunk =
+            data.mid(body["offset"].toInt(), body["limit"].toInt(-1));
+        fwrite(chunk.constData(), 1, chunk.size(), stdout);
+        return 0;
+      }
+      if (body["artifact_id"] == "damaged" && body["open_anyway"].toBool()) {
+        fputs("old", stdout);
+        return 0;
+      }
+    }
+    return 2;
+  }
   if (command ==
       QStringList{"project", "inspect", "--json", R"({"sections":["run"]})"})
     puts(
@@ -100,7 +161,11 @@ int Reply(const QStringList& args) {
     puts(
         R"({"reply":"RunStatus","value":{"state":"succeeded","run_id":"123"},"finished_cards":[{"card":{"segments":["start"]},"state":"succeeded"}]})");
   else if (command ==
-           QStringList{"runs", "history", "--json", R"({"limit":40})"})
+               QStringList{"runs", "history", "--json", R"({"limit":40})"} ||
+           command ==
+               QStringList{
+                   "runs", "history", "--json",
+                   R"({"artifacts_only":true,"card":"generate","limit":40})"})
     puts(
         R"({"reply":"RunPage","value":{"runs":[{"status":{"run_id":"123","state":"succeeded","accepted_at":"500","ended_at":"700"}}]}})");
   else if (command ==
@@ -135,6 +200,10 @@ bool Trigger(const QDir& demos, const QDir& dir) {
 
 int main(int argc, char** argv) {
   if (argc > 2) {
+#ifdef _WIN32
+    // Artifact members are binary. The Windows CRT otherwise rewrites LF.
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     QStringList args;
     for (int i = 1; i < argc; ++i) args.append(QString::fromLocal8Bit(argv[i]));
     return Reply(args);
@@ -143,6 +212,7 @@ int main(int argc, char** argv) {
   QQuickStyle::setStyle("Basic");
   if (argc != 2) return 2;
   const auto demos = app.arguments().at(1);
+  const auto snapshots = qEnvironmentVariable("TSUGUMI_QT_TEST_IMAGES");
   const bool real = qEnvironmentVariableIsSet("TSUGUMI_QT_TEST_CLI");
   qputenv("TSUGUMI_CLI", real ? qgetenv("TSUGUMI_QT_TEST_CLI")
                               : app.applicationFilePath().toUtf8());
@@ -150,8 +220,11 @@ int main(int argc, char** argv) {
   if (!shelf.isValid()) return 1;
   qputenv("TSUGUMI_DEMOS_DIR", demos.toUtf8());
   qputenv("TSUGUMI_PROJECTS_DIR", shelf.path().toUtf8());
-  Session session(true);
-  if (session.label("開く") != "Open" || !CheckDemos(session, demos)) return 1;
+  const bool japanese = qEnvironmentVariableIsSet("TSUGUMI_QT_TEST_JA");
+  Session session(!japanese);
+  if (session.label("開く") != (japanese ? "開く" : "Open") ||
+      !CheckDemos(session, demos))
+    return 1;
   QTemporaryDir project(QDir::tempPath() + "/Qt test XXXXXX");
   if (!project.isValid() || !Trigger(demos, project.path())) return 1;
   const auto url = QUrl::fromLocalFile(project.path());
@@ -166,6 +239,7 @@ int main(int argc, char** argv) {
   session.dismiss();
 
   bool warnings = false;
+  tsugumi::qt::InstallReportPreview();
   QQmlApplicationEngine engine;
   tsugumi::qt::InstallArtwork(engine);
   QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app,
@@ -179,13 +253,88 @@ int main(int argc, char** argv) {
     return Find(win->contentItem(), name);
   };
   auto click = [&](const QString& name) {
+    QTest::qWait(32);  // Settle layout after showing or switching a pane.
     auto* item = find(name);
-    if (!item || !item->isVisible() || !item->isEnabled()) return false;
+    if (!item || !item->isVisible() || !item->isEnabled()) {
+      qCritical() << "Missing or disabled" << name << item;
+      return false;
+    }
     QTest::mouseClick(
         win, Qt::LeftButton, {},
         item->mapToScene(item->boundingRect().center()).toPoint());
     return true;
   };
+  auto snap = [&](const QString& file) {
+    if (snapshots.isEmpty()) return;
+    QTest::qWait(160);
+    if (!win->grabWindow().save(QDir(snapshots).filePath(file + ".png")))
+      qCritical() << "Cannot save snapshot" << file;
+  };
+  auto download = [&](QObject* browser, bool live) {
+    const auto path = shelf.filePath("artifacts.zip");
+    if (!QMetaObject::invokeMethod(
+            browser, "downloadAll",
+            Q_ARG(QVariant, QUrl::fromLocalFile(path))) ||
+        !QTest::qWaitFor(
+            [&] { return !browser->property("archiving").toBool(); }, 15000) ||
+        !QFile::exists(path)) {
+      qCritical() << "ZIP export failed" << browser->property("error");
+      return false;
+    }
+    std::unique_ptr<struct archive, decltype(&archive_read_free)> zip(
+        archive_read_new(), archive_read_free);
+    archive_read_support_format_zip(zip.get());
+    if (archive_read_open_filename(zip.get(),
+                                   QFile::encodeName(path).constData(),
+                                   16384) != ARCHIVE_OK)
+      return false;
+    int count = 0;
+    bool csv = false;
+    archive_entry* entry;
+    int state;
+    while ((state = archive_read_next_header(zip.get(), &entry)) ==
+           ARCHIVE_OK) {
+      const auto name = QString::fromUtf8(archive_entry_pathname(entry));
+      if (!name.startsWith(live ? "1/" : "123/") || name.contains("other.txt"))
+        return false;
+      QByteArray contents(archive_entry_size(entry), Qt::Uninitialized);
+      if (archive_read_data(zip.get(), contents.data(), contents.size()) !=
+          contents.size())
+        return false;
+      if (name.endsWith("/sales.csv"))
+        csv = contents.contains(live ? "region,product" : "1234");
+      ++count;
+    }
+    return state == ARCHIVE_EOF && csv && count == (live ? 1 : 3) &&
+           (live || browser->property("error").toString().contains("1"));
+  };
+  auto shown = [&](const QString& name) {
+    return QTest::qWaitFor(
+        [&] { return find(name) && find(name)->isVisible(); }, 1500);
+  };
+  if (!session.nativeMenus() &&
+      (!(win->flags() & Qt::FramelessWindowHint) || !find("resize7") ||
+       !find("closeWindow") || !click("maximizeWindow") ||
+       !QTest::qWaitFor(
+           [&] { return win->visibility() == QWindow::Maximized; }) ||
+       !click("maximizeWindow") || !QTest::qWaitFor([&] {
+         return win->visibility() == QWindow::Windowed;
+       }))) {
+    qCritical() << "Window frame controls failed" << win->visibility();
+    return 1;
+  }
+  if (!session.nativeMenus()) {
+    QTest::mouseDClick(win, Qt::LeftButton, {},
+                       QPoint(win->width() * 2 / 3, 18));
+    if (!QTest::qWaitFor(
+            [&] { return win->visibility() == QWindow::Maximized; }, 1200) ||
+        !click("maximizeWindow") || !QTest::qWaitFor([&] {
+          return win->visibility() == QWindow::Windowed;
+        })) {
+      qCritical() << "Caption double-click failed";
+      return 1;
+    }
+  }
   if (win->grabWindow().isNull() || !click("closeChat") ||
       win->property("showChat").toBool() || !click("toggleSidebar") ||
       win->property("showSidebar").toBool() || !click("toggleSidebar") ||
@@ -265,6 +414,170 @@ int main(int argc, char** argv) {
                 << session.error();
     return 1;
   }
+  win->resize(1270, 814);
+  if (!snapshots.isEmpty()) session.prefer("appearance", "dark");
+  QTest::qWait(160);
+  if (!click("settings") || !shown("settings:appearance") ||
+      !click("settings:appearance") || !shown("gridSetting") ||
+      !click("gridSetting") ||
+      session.preferences().value("grid", true).toBool() ||
+      !click("gridSetting") || !click("settings:shortcuts")) {
+    qCritical() << "Preferences failed";
+    return 1;
+  }
+  snap("shortcuts");
+  if (!click("shortcut:Ctrl+Shift+N")) return 1;
+  QTest::keyClick(win, Qt::Key_F7);
+  if (session.preferences().value("key:Ctrl+Shift+N") != "F7") {
+    qCritical() << "Shortcut capture failed";
+    return 1;
+  }
+  if (!click("shortcut:Ctrl+Shift+N")) return 1;
+  QTest::keyClick(win, Qt::Key_N, Qt::ControlModifier);
+  if (session.preferences().value("key:Ctrl+Shift+N") != "F7") {
+    qCritical() << "Conflicting shortcut was accepted";
+    return 1;
+  }
+  auto* endpoints = find("hostSettings");
+  const auto ready = [&] {
+    return QTest::qWaitFor(
+        [&] {
+          return endpoints && endpoints->property("loaded").toBool() &&
+                 !endpoints->property("pending").toBool();
+        },
+        9000);
+  };
+  if (!click("settings:services") || !ready() || !shown("hostPublicKey") ||
+      !click("addHostEntry") || !shown("serviceId") ||
+      !click("cancelHostEntry") || !click("settings:binaryCaches") ||
+      !ready() || !click("addHostEntry") || !shown("hostEndpoint") ||
+      !click("cancelHostEntry") || !click("settings:api") || !ready() ||
+      !click("hostEdit:openai") || !shown("credentialInput")) {
+    qCritical() << "Host settings unavailable"
+                << endpoints->property("failure");
+    return 1;
+  }
+  // Never write a value into a real Host's secret store in the UI check.
+  if (real) {
+    if (!click("cancelHostEntry")) return 1;
+  } else {
+    auto* key = find("credentialInput");
+    key->setProperty("text", "dummy");
+    if (!click("saveHostEntry") || !ready() ||
+        !key->property("text").toString().isEmpty() ||
+        !find("hostStatus:openai") ||
+        find("hostStatus:openai")->property("text").toString() !=
+            session.label("設定済み")) {
+      qCritical() << "Provider status was not updated"
+                  << endpoints->property("failure");
+      return 1;
+    }
+  }
+  auto* sheet = win->property("sheet").value<QObject*>();
+  if (real) {
+    if (!click("settings:project") ||
+        !QTest::qWaitFor(
+            [&] { return !sheet->property("revision").toString().isEmpty(); },
+            12000)) {
+      qCritical() << "Project settings failed" << sheet->property("error");
+      return 1;
+    }
+    snap("project");
+    if (!click("settings:history")) return 1;
+    snap("history");
+    if (!click("settings:project") || !click("projectName")) return 1;
+    auto* name = find("projectName");
+    name->setProperty("cursorPosition",
+                      name->property("text").toString().size());
+    QTest::keyClick(win, Qt::Key_Space);
+    QTest::keyClick(win, Qt::Key_2);
+    const auto stale = sheet->property("revision").toString().toLongLong();
+    const auto newTitle = name->property("text").toString();
+    if (newTitle == session.project() || !click("saveSettings") ||
+        !QTest::qWaitFor(
+            [&] {
+              return !sheet->property("visible").toBool() &&
+                     session.project() == newTitle;
+            },
+            12000)) {
+      qCritical() << "Project settings save failed"
+                  << find("operations")->property("content")
+                  << sheet->property("error");
+      return 1;
+    }
+    // The host must reject the old form even if its fields are valid.
+    QProcess conflict;
+    conflict.start(qEnvironmentVariable("TSUGUMI_QT_TEST_CLI"),
+                   {"desktop", "replace", "--project", session.directory()});
+    const QJsonObject document{{"path", "tsugumi.json"}, {"json", "{}"}};
+    const QJsonObject request{{"revision", stale},
+                              {"op_id", session.newId()},
+                              {"documents", QJsonArray{document}}};
+    conflict.write(QJsonDocument(request).toJson());
+    conflict.closeWriteChannel();
+    if (!conflict.waitForFinished(10000) || conflict.exitCode() == 0 ||
+        !conflict.readAllStandardError().contains("revision changed")) {
+      qCritical() << "Missing revision conflict";
+      return 1;
+    }
+  } else if (!click("closeSettings"))
+    return 1;
+  if (!click("side:generate")) return 1;
+  if (!real) {
+    auto* browser = win->property("browser").value<QObject*>();
+    QTest::keyClick(win, Qt::Key_A);
+    if (!QTest::qWaitFor(
+            [&] {
+              return find("artifactText") && find("artifactText")
+                                                 ->property("text")
+                                                 .toString()
+                                                 .contains("1234");
+            },
+            6000)) {
+      qCritical() << "Artifact preview failed" << browser->property("error");
+      return 1;
+    }
+    snap("artifacts");
+    if (!download(browser, false)) {
+      qCritical() << "Failed to pack valid members";
+      return 1;
+    }
+    if (!click("artifact:1") || !shown("openBroken") ||
+        !find("artifactText")->property("text").toString().isEmpty() ||
+        !click("openBroken") || !QTest::qWaitFor([&] {
+          return find("artifactText")->property("text").toString() == "old";
+        })) {
+      qCritical() << "Broken artifact approval failed"
+                  << browser->property("error");
+      return 1;
+    }
+    if (!click("artifact:2") || !QTest::qWaitFor([&] {
+          return find("artifactText")
+              ->property("text")
+              .toString()
+              .endsWith(QString::fromUtf8("\xf0\x9f\x8c\xb3"));
+        }) ||
+        !click("nextMemberPage") || !QTest::qWaitFor([&] {
+          return find("artifactText")->property("text").toString() == "Z";
+        }) ||
+        !click("artifact:3") || !shown("reportPreview") ||
+        !QTest::qWaitFor([&] {
+          return find("reportPreview")->property("documentHeight").toDouble() >
+                 80;
+        })) {
+      qCritical() << "Artifact pagination or report preview failed"
+                  << browser->property("error");
+      return 1;
+    }
+    snap("html");
+    if (!click("htmlToggle") || !shown("artifactText") ||
+        !find("artifactText")
+             ->property("text")
+             .toString()
+             .contains("<h1>Quarterly") ||
+        !click("closeArtifacts"))
+      return 1;
+  }
   if (real) {
     auto* commands = find("operations");
     const auto settled = [&] {
@@ -276,6 +589,178 @@ int main(int argc, char** argv) {
                   << session.error();
       return 1;
     }
+    if (!click("side:generate")) return 1;
+    QTest::keyClick(win, Qt::Key_S);
+    if (!QTest::qWaitFor(
+            [&] {
+              return sheet->property("visible").toBool() &&
+                     !sheet->property("revision").toString().isEmpty();
+            },
+            12000) ||
+        !shown("reuseWorker")) {
+      qCritical() << "Card settings failed" << sheet->property("error");
+      return 1;
+    }
+    snap("card");
+    if (!click("cardName")) return 1;
+    auto* title = find("cardName");
+    title->setProperty("cursorPosition",
+                       title->property("text").toString().size());
+    QTest::keyClick(win, Qt::Key_Space);
+    QTest::keyClick(win, Qt::Key_2);
+    const auto editedTitle = title->property("text").toString();
+    if (!click("settings:comments") || !shown("comment")) return 1;
+    find("comment")->setProperty("text", "Output review");
+    if (!click("addComment")) return 1;
+    if (!click("settings:source") || !QTest::qWaitFor(
+                                         [&] {
+                                           return find("sourceText") &&
+                                                  find("sourceText")
+                                                      ->property("text")
+                                                      .toString()
+                                                      .contains("import csv");
+                                         },
+                                         8000)) {
+      qCritical() << "Card source missing" << sheet->property("error");
+      snap("source-error");
+      return 1;
+    }
+    snap("source");
+    auto* source = find("sourceText");
+    source->forceActiveFocus();
+    const auto python = source->property("text").toString();
+    source->setProperty("cursorPosition", python.size());
+    QTest::keyClick(win, Qt::Key_Return);
+    const auto edited = source->property("text").toString();
+    const auto sourcePath = [&](const QString& button, const QString& path) {
+      if (!click(button) || !shown("sourcePath")) return false;
+      auto* field = find("sourcePath");
+      for (const auto bad :
+           {"../outside.py", "src/main.py", "_card.json", "_inputs.fbs"}) {
+        field->setProperty("text", bad);
+        if (find("applySource")->isEnabled()) return false;
+      }
+      field->setProperty("text", path);
+      return click("applySource");
+    };
+    const QString srcDir = session.directory() + "/definitions/generate/src/";
+    if (!sourcePath("addSource", "src/extra.py")) return 1;
+    source->forceActiveFocus();
+    QTest::keyClick(win, Qt::Key_4);
+    QTest::keyClick(win, Qt::Key_2);
+    if (!sourcePath("renameSource", "src/rows.py") ||
+        source->property("text").toString() != "42" ||
+        QFile::exists(srcDir + "rows.py")) {
+      qCritical() << "Failed to stage a source rename"
+                  << source->property("text");
+      return 1;
+    }
+    if (edited == python || !sheet->property("dirty").toBool() ||
+        !click("settings:general") || !click("reuseWorker") ||
+        !click("saveSettings") || !QTest::qWaitFor(settled, 15000) ||
+        sheet->property("visible").toBool()) {
+      qCritical() << "Card save failed" << commands->property("content")
+                  << sheet->property("error");
+      return 1;
+    }
+    QFile saved(session.directory() + "/definitions/generate/_card.json");
+    if (!saved.open(QIODevice::ReadOnly) ||
+        !QJsonDocument::fromJson(saved.readAll())
+             .object()["reuseWorker"]
+             .toBool()) {
+      qCritical() << "Missing worker edit";
+      return 1;
+    }
+    QFile readme(session.directory() + "/definitions/generate/README.md");
+    QFile comments(session.directory() +
+                   "/definitions/generate/_comments.json");
+    if (editedTitle != "generate 2" || !readme.open(QIODevice::ReadOnly) ||
+        !readme.readAll().contains(editedTitle.toUtf8()) ||
+        !comments.open(QIODevice::ReadOnly) ||
+        !comments.readAll().contains("Output review")) {
+      qCritical() << "Card metadata was not saved";
+      return 1;
+    }
+    QFile modified(session.directory() + "/definitions/generate/src/main.py");
+    if (!modified.open(QIODevice::ReadOnly) ||
+        modified.readAll() != edited.toUtf8()) {
+      qCritical() << "Missing source edit" << python.size() << edited.size()
+                  << modified.size();
+      return 1;
+    }
+    QFile created(srcDir + "rows.py");
+    if (QFile::exists(srcDir + "extra.py") ||
+        !created.open(QIODevice::ReadOnly) || created.readAll() != "42" ||
+        !click("side:generate")) {
+      qCritical() << "Missing new source";
+      return 1;
+    }
+    created.close();
+    QTest::keyClick(win, Qt::Key_S);
+    if (!QTest::qWaitFor(
+            [&] { return !sheet->property("revision").toString().isEmpty(); },
+            12000) ||
+        !click("settings:source") || !click("source:src/rows.py") ||
+        !QTest::qWaitFor(
+            [&] { return source->property("text").toString() == "42"; },
+            7000) ||
+        !click("deleteSource") || !click("applySource") || !created.exists() ||
+        !click("saveSettings") || !QTest::qWaitFor(settled, 15000) ||
+        created.exists()) {
+      qCritical() << "Guarded source removal failed"
+                  << commands->property("content") << sheet->property("error");
+      return 1;
+    }
+    auto* canvas = find("workflow");
+    const auto zoom = canvas->property("zoom");
+    const auto wires = [&] { return session.graph()["wires"].toList().size(); };
+    const auto beforeCut = wires();
+    if (!click("port:generate:out:csv") || !shown("disconnectWire")) {
+      qCritical() << "Wire editor did not open";
+      return 1;
+    }
+    snap("connections");
+    if (!click("disconnectWire") || !QTest::qWaitFor(settled, 15000) ||
+        wires() != beforeCut - 1 || canvas->property("zoom") != zoom) {
+      qCritical() << "Wire removal failed" << commands->property("content")
+                  << wires() << beforeCut << zoom << canvas->property("zoom");
+      return 1;
+    }
+    const auto point = [&](const QString& name) {
+      auto* item = find(name);
+      return item ? item->mapToScene(item->boundingRect().center()).toPoint()
+                  : QPoint();
+    };
+    const auto from = point("port:generate:out:csv");
+    const auto to = point("port:aggregate:in:csv");
+    QTest::mousePress(win, Qt::LeftButton, {}, from);
+    QTest::mouseMove(win, to, 30);
+    snap("drag");
+    QTest::mouseRelease(win, Qt::LeftButton, {}, to);
+    if (!QTest::qWaitFor(settled, 15000) || wires() != beforeCut) {
+      qCritical() << "Wire reconnect failed" << from << to
+                  << commands->property("content");
+      return 1;
+    }
+    // Starting from the occupied input must ask before moving this wire.
+    const auto unchanged = session.revision();
+    const auto start = point("port:start:out:out");
+    QTest::mousePress(win, Qt::LeftButton, {}, to);
+    QTest::mouseMove(win, start, 30);
+    QTest::mouseRelease(win, Qt::LeftButton, {}, start);
+    if (start.isNull() || !shown("replaceWire") ||
+        !click("cancelWireReplacement") || session.revision() != unchanged ||
+        wires() != beforeCut || !settled()) {
+      qCritical() << "Occupied input did not preserve the old connection"
+                  << start;
+      return 1;
+    }
+    QTest::mouseClick(win, Qt::LeftButton, {}, (from + to) / 2);
+    if (!shown("cutWire")) {
+      qCritical() << "Cannot select a reconnected wire";
+      return 1;
+    }
+    QTest::keyClick(win, Qt::Key_Escape);
     const auto count = session.graph()["cards"].toList().size();
     QMetaObject::invokeMethod(commands, "draft");
     if (!QTest::qWaitFor([&] {
@@ -290,6 +775,61 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+  const auto report = qEnvironmentVariable("TSUGUMI_QT_TEST_REPORT");
+  if (real && !report.isEmpty()) {
+    auto* browser = win->property("browser").value<QObject*>();
+    if (!session.openRecent(report) || !click("side:generate")) return 1;
+    QTest::keyClick(win, Qt::Key_S);
+    if (!QTest::qWaitFor(
+            [&] { return !sheet->property("revision").toString().isEmpty(); },
+            12000))
+      return 1;
+    snap("report-settings");
+    if (!shown("settings:log") || !click("settings:log") ||
+        !QTest::qWaitFor(
+            [&] {
+              return find("cardLog") &&
+                     find("cardLog")->property("text").toString().contains(
+                         "wrote 500 rows");
+            },
+            10000)) {
+      snap("log-error");
+      qCritical() << "Recorded log missing" << sheet->property("error");
+      return 1;
+    }
+    snap("log");
+    if (!click("settings:artifacts")) return 1;
+    if (!QTest::qWaitFor(
+            [&] {
+              return find("artifactText") &&
+                     find("artifactText")->isVisible() &&
+                     find("artifactText")
+                         ->property("text")
+                         .toString()
+                         .contains("region,product");
+            },
+            10000)) {
+      qCritical() << "Host artifact missing" << browser->property("error");
+      return 1;
+    }
+    snap("report-artifacts");
+    if (!download(browser, true)) {
+      qCritical() << "Host ZIP failed";
+      return 1;
+    }
+    QFile csv(shelf.filePath("export.csv"));
+    if (!QMetaObject::invokeMethod(
+            browser, "read", Q_ARG(QVariant, 0),
+            Q_ARG(QVariant, QUrl::fromLocalFile(csv.fileName()))) ||
+        !QTest::qWaitFor([&] { return !browser->property("reading").toBool(); },
+                         10000) ||
+        !csv.open(QIODevice::ReadOnly) ||
+        csv.size() != browser->property("size").toLongLong() ||
+        !csv.readAll().contains("region,product") || !click("closeArtifacts")) {
+      qCritical() << "Export failed" << browser->property("error");
+      return 1;
+    }
+  }
   // Offscreen also exercises the in-window menu on machines with Cocoa.
   if (!session.nativeMenus()) {
     QSignalSpy quit(&engine, &QQmlEngine::quit);
@@ -299,8 +839,8 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  qInfo() << "Home, demos, sidebar, chat, navigation, search, run and timeline "
-             "passed"
+  qInfo() << "Home, navigation, frame controls, run, timeline, settings, "
+             "shortcuts and artifacts passed"
           << (real ? "with host" : "with CLI fixture");
   return warnings ? 1 : 0;
 }

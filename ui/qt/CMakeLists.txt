@@ -3,6 +3,7 @@ project(TsugumiQt LANGUAGES CXX)
 
 find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2 Svg)
 find_package(FlatBuffers CONFIG REQUIRED)
+find_package(LibArchive REQUIRED)
 qt_standard_project_setup(REQUIRES 6.9)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,11 +17,11 @@ add_custom_command(OUTPUT "${layout}"
   COMMAND flatbuffers::flatc --cpp --no-warnings -o "${CMAKE_CURRENT_BINARY_DIR}" "${schema}"
   DEPENDS "${schema}" VERBATIM)
 
-add_library(desktop OBJECT requests.cc art.cc library.cc session.cc session.hh workflow.cc workflow.hh "${layout}")
+add_library(desktop OBJECT requests.cc artifacts.cc art.cc library.cc session.cc session.hh workflow.cc workflow.hh "${layout}")
 target_include_directories(desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(desktop PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Svg flatbuffers::flatbuffers)
+target_link_libraries(desktop PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Svg flatbuffers::flatbuffers LibArchive::LibArchive)
 qt_add_resources(desktop screens PREFIX "/" FILES Main.qml Home.qml Sidebar.qml Strip.qml Workflow.qml Chat.qml Panels.qml
-    ProjectActions.qml CardNode.qml CanvasBar.qml Ports.qml ActionButton.qml KindIcon.qml AppMenu.qml grid.svg)
+    ProjectActions.qml CardNode.qml CanvasBar.qml Ports.qml ActionButton.qml KindIcon.qml AppMenu.qml ResizeHandles.qml Wiring.qml SettingsSheet.qml HostSettings.qml CardFiles.qml CardLog.qml Artifacts.qml grid.svg)
 qt_add_resources(desktop translation PREFIX "/" BASE "../shared/i18n" FILES ../shared/i18n/en.json)
 qt_add_resources(desktop icon PREFIX "/" BASE "../../docs/assets" FILES ../../docs/assets/tsugumi-icon.svg)
 qt_add_executable(tsugumi-qt MACOSX_BUNDLE main.cc)

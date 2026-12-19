@@ -310,6 +310,7 @@ auto main(int argc, char** argv) -> int {
     if (command == "host-path") return HostPaths(executable, args);
     if (command == "host-device") return HostDevices(executable, args);
     if (command == "web") return Open(executable, {args.begin() + 1, args.end()});
+    if (command == "desktop") return RunDesktop(executable, args);
     if (command == "call") return RunCall(executable, {args.begin() + 1, args.end()});
     // `tsugumi lock update [name]` is the sdk family's lock_update action.
     if (command == "lock" && args.size() > 1 && args[1] == "update") {

@@ -8,12 +8,13 @@ Rectangle {
     required property var host
     readonly property var graph: host.graph
     property var selected: null
+    property bool keepCamera: false
+    property alias wiring: wiring
     property real zoom: 1
     property real dx: 0
     property real dy: 0
     property bool fitted: true
     property bool findOpen: false
-    property var detailCard: null
     readonly property color port: "#409bdc"
     function find() {
         findOpen = true
@@ -24,6 +25,7 @@ Rectangle {
     Menu {
         id: cardMenu
         MenuItem { text: view.host.l("Card 設定を開く"); onTriggered: view.details() }
+        MenuItem { text: view.host.l("成果物を開く"); enabled: view.host.session.canConnect; onTriggered: view.host.artifacts(view.selected) }
         MenuItem { text: view.host.l("実行ログを開く"); onTriggered: view.host.bottom = "log" }
         MenuItem {
             text: view.host.l("チャットに参照を追加")
@@ -33,11 +35,15 @@ Rectangle {
             }
         }
         MenuSeparator {}
+        MenuItem { text: view.host.l("接続"); enabled: view.host.editable; onTriggered: wiring.choose({card:view.selected.key}) }
+        MenuItem { text: view.host.l("入力を切断"); enabled: view.host.editable && wiring.wires.some(w => w.to === view.selected?.key); onTriggered: view.host.actions.edit("disconnectInputs",{card:view.selected.key}) }
+        MenuItem { text: view.host.l("出力を切断"); enabled: view.host.editable && wiring.wires.some(w => w.from === view.selected?.key); onTriggered: view.host.actions.edit("disconnectOutputs",{card:view.selected.key}) }
+        MenuSeparator {}
         MenuItem { text: view.host.l("複製"); enabled: view.host.editable; onTriggered: view.host.actions.duplicate() }
         MenuItem { text: view.host.l("付箋を追加"); enabled: view.host.editable; onTriggered: view.host.actions.note() }
         MenuItem { text: view.host.l("選択対象を削除"); enabled: view.host.editable; onTriggered: view.host.actions.remove() }
     }
-    function details(card) { detailCard = card ?? selected; info.open() }
+    function details(card) { host.sheet.present(card ?? selected) }
     color: host.dark ? "#1e1e1e" : "#fafafa"
     clip: true
     focus: true
@@ -66,15 +72,15 @@ Rectangle {
     Component.onCompleted: Qt.callLater(fit)
     onWidthChanged: if (fitted) Qt.callLater(fit)
     onHeightChanged: if (fitted) Qt.callLater(fit)
-    Keys.onEscapePressed: host.choose(null, false)
+    Keys.onEscapePressed: { wiring.reset(); host.choose(null, false) }
     Keys.onReturnPressed: if (selected?.kind === "subgraph") host.session.enter(selected.key)
     Keys.onBackPressed: host.session.back()
 
     // A small repeating tile avoids generating a dot per grid point.
     Image {
-        readonly property real pitch: view.zoom < .4 ? 40 : 20
+        readonly property real pitch: (view.host.prefs.spacing ?? 20) * (view.zoom < .4 ? 2 : 1)
         readonly property real factor: view.zoom * pitch / 20
-        visible: view.zoom >= .17
+        visible: view.zoom >= .17 && (view.host.prefs.grid ?? true)
         x: view.dx % (20*factor) - 20*factor
         y: view.dy % (20*factor) - 20*factor
         transformOrigin: Item.TopLeft; scale: factor
@@ -101,11 +107,17 @@ Rectangle {
         }
         onClicked: event => {
             view.host.choose(null,false)
-            if (event.button === Qt.RightButton) canvasMenu.popup()
+            const index = view.host.editable && event.button !== Qt.MiddleButton ?
+                view.host.session.hitWire(mapToItem(world,event.x,event.y),6/view.zoom) : -1
+            if (index >= 0) {
+                wiring.selected = view.graph.wires[index]
+                if (event.button === Qt.RightButton) wiring.choose(null,wiring.selected)
+            } else if (event.button === Qt.RightButton) canvasMenu.popup()
         }
         Menu {
             id: canvasMenu
             MenuItem { text: view.host.l("Draft Card を追加"); enabled: view.host.editable && !view.host.session.scope; onTriggered: view.host.actions.draft() }
+            MenuItem { text: view.host.l("接続"); enabled: view.host.editable; onTriggered: wiring.choose(null) }
             MenuItem { text: view.host.l("整列"); enabled: view.host.editable; onTriggered: view.host.actions.arrange() }
             MenuItem { text: view.host.l("全体表示"); onTriggered: view.fit() }
         }
@@ -147,7 +159,7 @@ Rectangle {
             delegate: Shape {
                 required property var modelData
                 id: link
-                readonly property bool lit: !!view.selected && (view.selected.key === modelData.from || view.selected.key === modelData.to)
+                readonly property bool lit: wiring.selected?.path === modelData.path || (!!view.selected && (view.selected.key === modelData.from || view.selected.key === modelData.to))
                 ShapePath {
                     strokeWidth: (link.lit ? 2 : 1.45)
                     strokeColor: link.lit ? view.host.accent : view.host.dark ? "#858585" : "#969697"
@@ -238,6 +250,7 @@ Rectangle {
         }
     }
 
+    Wiring { id: wiring; anchors.fill: parent; view: view; enabled: view.host.editable }
     CanvasBar { viewport: view; anchors.fill: parent }
     Rectangle {
         visible: view.findOpen; radius: 13; color: view.host.material; border.color: view.host.stroke
@@ -258,18 +271,6 @@ Rectangle {
         ActionButton {
             x: parent.width-32; y: 10; quiet: true; symbol: "close"; hint: view.host.l("閉じる")
             onClicked: { view.findOpen = false; view.forceActiveFocus() }
-        }
-    }
-    Dialog {
-        id: info
-        title: view.detailCard?.title ?? ""; width: Math.min(410,view.width-16)
-        anchors.centerIn: parent; modal: true; standardButtons: Dialog.Close
-        Column {
-            width: parent.width; spacing: 10
-            Label { text: view.host.kind(view.detailCard?.kind ?? "") + "  ·  " + (view.detailCard?.key ?? ""); textFormat: Text.PlainText; font.bold: true }
-            Label { width: parent.width; text: view.detailCard?.description ?? ""; textFormat: Text.PlainText; wrapMode: Text.Wrap }
-            Label { text: view.host.l("入力") + "  " + (view.detailCard?.inputs ?? []).join(", "); textFormat: Text.PlainText }
-            Label { text: view.host.l("出力") + "  " + (view.detailCard?.outputs ?? []).join(", "); textFormat: Text.PlainText }
         }
     }
 }

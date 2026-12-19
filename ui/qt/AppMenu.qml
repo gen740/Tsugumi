@@ -5,20 +5,82 @@ MenuBar {
     id: bar
     required property var host
     readonly property var session: host.session
+    property var bindings: []
     readonly property bool project: host.loaded
     readonly property bool canvasFocus: project && host.canvas.activeFocus
     readonly property var editor: host.activeFocusItem
     function l(text) { return host.l(text) }
+    rightPadding: host.mac ? 0 : 138
+    background: Rectangle {
+        implicitHeight: 32
+        color: bar.host.panel
+        MouseArea {
+            anchors.fill: parent
+            enabled: !bar.host.mac
+            onPressed: bar.host.startSystemMove()
+            onDoubleClicked: bar.host.toggleZoom()
+        }
+        Row {
+            visible: !bar.host.mac
+            anchors.right: parent.right
+            height: parent.height
+            Repeater {
+                model: [bar.l("最小化"), bar.l("拡大／縮小"), bar.l("閉じる")]
+                delegate: ToolButton {
+                    id: caption
+                    required property int index
+                    required property string modelData
+                    objectName: ["minimizeWindow", "maximizeWindow", "closeWindow"][index]
+                    width: 46; height: parent.height
+                    Accessible.name: modelData
+                    ToolTip.text: modelData
+                    ToolTip.visible: hovered
+                    ToolTip.delay: 650
+                    background: Rectangle {
+                        color: caption.hovered ? (caption.index === 2 ? "#c42b1c" : bar.host.stroke) : "transparent"
+                    }
+                    contentItem: Item {
+                        readonly property bool restore: caption.index === 1 && bar.host.visibility === Window.Maximized
+                        readonly property color tint: caption.index === 2 && caption.hovered ? "white" : bar.host.ink
+                        Rectangle {
+                            visible: parent.restore
+                            x: parent.width / 2 - 3; y: parent.height / 2 - 5
+                            width: 9; height: 9; color: "transparent"; border.color: parent.tint
+                        }
+                        Rectangle {
+                            x: parent.width / 2 - 5
+                            y: parent.height / 2 - (caption.index === 1 ? (parent.restore ? 3 : 5) : 0)
+                            width: parent.restore ? 9 : 10; height: caption.index === 1 ? width : 1
+                            rotation: caption.index === 2 ? 45 : 0
+                            color: parent.restore ? (caption.hovered ? bar.host.stroke : bar.host.panel) : "transparent"
+                            border.color: parent.tint
+                        }
+                        Rectangle {
+                            visible: caption.index === 2; color: parent.tint; rotation: -45
+                            x: parent.width / 2 - 5; y: parent.height / 2; width: 10; height: 1
+                        }
+                    }
+                    onClicked: {
+                        if (index === 0) bar.host.showMinimized()
+                        else if (index === 1) bar.host.toggleZoom()
+                        else bar.host.close()
+                    }
+                }
+            }
+        }
+    }
     component Command: MenuItem {
         id: command
         required property string label
         property string keys: ""
         property bool available: true
+        readonly property string binding: bar.host.prefs["key:" + keys] || keys
         signal invoke()
+        Component.onCompleted: if (keys) bar.bindings = [command].concat(bar.bindings)
         action: Action {
             text: bar.l(command.label)
-            shortcut: command.keys
-            enabled: command.available
+            shortcut: command.binding
+            enabled: command.available && (!bar.host.editing || !!bar.editor?.selectAll && ["Ctrl+C","Ctrl+X","Ctrl+V","Ctrl+A","Ctrl+Z","Ctrl+Shift+Z"].includes(command.keys))
             onTriggered: command.invoke()
         }
     }
@@ -36,7 +98,7 @@ MenuBar {
         // Cocoa owns Quit in the application menu. A hidden MenuItem still
         // registers a second native command and shortcut in the File menu.
         readonly property Component quitAction: Component {
-            Action { text: bar.l("Tsugumi を終了"); shortcut: "Ctrl+Q"; onTriggered: Qt.quit() }
+            Action { text: bar.l("Tsugumi を終了"); shortcut: "Ctrl+Q"; onTriggered: bar.host.editing ? bar.host.close() : Qt.quit() }
         }
         Component.onCompleted: if (!bar.session.nativeMenus) addAction(quitAction.createObject(this))
     }
@@ -69,16 +131,20 @@ MenuBar {
         MenuSeparator {}
         Command { label: "Canvas（フォーカスがあるとき）"; available: false }
         Command { label: "Card 設定を開く"; keys: "S"; available: bar.canvasFocus && !!bar.host.chosen; onInvoke: bar.host.canvas.details() }
-        Command { label: "成果物を開く"; keys: "A"; available: false }
+        Command { label: "成果物を開く"; keys: "A"; available: bar.canvasFocus && bar.session.canConnect; onInvoke: bar.host.artifacts(bar.host.chosen) }
         Command { label: "実行ログを開く"; keys: "L"; available: bar.canvasFocus && !!bar.host.chosen; onInvoke: bar.host.bottom = "log" }
         Command { label: "Card を複製"; keys: "C"; available: bar.canvasFocus && bar.host.editable && !!bar.host.chosen; onInvoke: bar.host.actions.duplicate() }
-        Command { label: "選択対象を削除"; keys: bar.host.mac ? "Backspace" : "Del"; available: bar.canvasFocus && bar.host.editable && !!bar.host.chosen; onInvoke: bar.host.actions.remove() }
+        Command { label: "選択対象を削除"; keys: bar.host.mac ? "Backspace" : "Del"; available: bar.canvasFocus && bar.host.editable && (!!bar.host.chosen || !!bar.host.canvas.wiring.selected); onInvoke: {
+                const w = bar.host.canvas.wiring
+                if (w.selected) w.cut(w.selected)
+                else bar.host.actions.remove()
+            } }
         MenuSeparator {}
         Command { label: "全体表示"; keys: "0"; available: bar.canvasFocus; onInvoke: bar.host.canvas.fit() }
         Command { label: "100% で表示"; keys: "1"; available: bar.canvasFocus; onInvoke: bar.host.canvas.zoomBy(1/bar.host.canvas.zoom) }
         Command { label: "拡大"; keys: "+"; available: bar.canvasFocus; onInvoke: bar.host.canvas.zoomBy(1.2) }
         Command { label: "縮小"; keys: "-"; available: bar.canvasFocus; onInvoke: bar.host.canvas.zoomBy(1/1.2) }
-        Command { label: "整列"; keys: bar.canvasFocus ? "Shift+A" : ""; available: bar.host.editable; onInvoke: bar.host.actions.arrange() }
+        Command { label: "整列"; keys: "Shift+A"; available: bar.canvasFocus && bar.host.editable; onInvoke: bar.host.actions.arrange() }
         Command { label: "グループ操作"; keys: "G"; available: false }
         MenuSeparator {}
         Command { label: "Draft Card を追加"; keys: "E"; available: bar.canvasFocus && bar.host.editable && !bar.session.scope; onInvoke: bar.host.actions.draft() }
@@ -100,7 +166,7 @@ MenuBar {
     Menu {
         title: bar.l("ウインドウ")
         Command { label: "しまう"; keys: "Ctrl+M"; onInvoke: bar.host.showMinimized() }
-        Command { label: "拡大／縮小"; onInvoke: bar.host.visibility === Window.Maximized ? bar.host.showNormal() : bar.host.showMaximized() }
+        Command { label: "拡大／縮小"; onInvoke: bar.host.toggleZoom() }
     }
     Menu {
         title: bar.l("ヘルプ")
