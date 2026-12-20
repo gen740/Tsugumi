@@ -99,11 +99,24 @@
   },
   {
     "name": "run",
-    "description": "Start at the root trigger. workflow runs every reached step fresh; experiment reuses matching recorded outputs. Returns state, active/finished Cards, and failed Card log tails.",
+    "description": "workflow runs fresh from the root trigger. experiment reuses matching outputs, or runs card fresh on saved inputs (from_run defaults to latest, invocation to last). Only propagate:true continues downstream. Returns state, active/finished Cards, and failed Card log tails.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "base_rev": {
+          "pattern": "^-?[0-9]+$",
+          "type": "string"
+        },
+        "card": {
+          "type": "string",
+          "description": "Code Card path, e.g. fit or group/fit. Experiment only."
+        },
+        "from_run": {
+          "description": "Start the selected Card fresh from this run's saved inputs.",
+          "type": "string"
+        },
+        "invocation": {
+          "description": "Input invocation in from_run. Defaults to the last recorded invocation.",
           "pattern": "^-?[0-9]+$",
           "type": "string"
         },
@@ -113,6 +126,10 @@
             "workflow",
             "experiment"
           ]
+        },
+        "propagate": {
+          "type": "boolean",
+          "description": "Continue downstream from card (default false)."
         },
         "wait_seconds": {
           "type": "integer",
@@ -125,6 +142,95 @@
         "base_rev"
       ],
       "type": "object"
+    }
+  },
+  {
+    "name": "probe",
+    "description": "Try Python code in the current Python Card environment with saved input and params. No outputs, project edits or run history.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "base_rev": {
+          "pattern": "^-?[0-9]+$",
+          "type": "string"
+        },
+        "card": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "description": "Python with input.require('port'), params and show_png(bytes). Print diagnostics. The script enters the Nix store, so omit secrets."
+        },
+        "invocation": {
+          "pattern": "^-?[0-9]+$",
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_rev",
+        "card",
+        "run_id",
+        "code"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "prefetch",
+    "description": "Pin public HTTPS data directly in worker Nix store. Start with urls (approval required), poll with job_id, retry_failed or export manifest with base_rev. See reference:manage-research-data.md.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "worker": {
+          "type": "string",
+          "description": "Registered execution service ID or local."
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^https://"
+          },
+          "minItems": 1,
+          "maxItems": 50000
+        },
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 4
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "retry_failed": {
+          "type": "boolean"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128
+        },
+        "manifest": {
+          "type": "string",
+          "description": "On completion, save all pins to a new Card source JSON file. Supply base_rev."
+        },
+        "base_rev": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "required": [
+        "worker"
+      ],
+      "additionalProperties": false
     }
   },
   {
@@ -211,7 +317,7 @@
   },
   {
     "name": "tools",
-    "description": "Call grouped actions (omit action for schemas): maintenance(clear_cache,delete_history,operation,usage) project(add_note,card_id,connect,copy,delete_cards,layout,make_subgraph,reload,save,validate) runs(cancel,history,invocations,latest,plan,value) sdk(dependencies,evaluate_nix,input_types,lock_update,output_types) templates(add,copy,import,list) versions(canvas,checkout,diff,find,graph,mark) views(input,list,snapshot)",
+    "description": "Call grouped actions (omit action for schemas): maintenance(clear_cache,delete_history,operation,usage) project(add_note,card_id,connect,copy,delete_cards,layout,make_subgraph,reload,save,snapshot,validate) runs(cancel,history,invocations,latest,plan,value) sdk(dependencies,evaluate_nix,input_types,lock_update,output_types) templates(add,copy,import,list) versions(canvas,checkout,diff,find,graph,mark) views(input,list,snapshot)",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
