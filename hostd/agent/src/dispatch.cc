@@ -641,7 +641,11 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       const auto* input = r->value_as_CallIdRequest();
       const auto conversation = input->conversation_id()->str();
       if (input->project_id()) {
-        if (conversation != "external-" + input->project_id()->str())
+        const auto root = "external-" + input->project_id()->str();
+        const auto prefix = root + "-helper-";
+        if (conversation != root &&
+            !(conversation.starts_with(prefix) &&
+              crypto::is_sha256_hex(conversation.substr(prefix.size()))))
           throw Failure(FailureCode::invalid_request,
                         "Expected the external project conversation");
         conversations->Ensure(conversation, input->project_id()->str(),
@@ -697,16 +701,53 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       const auto id = p->conversation_id()->str(),
                  project = Text(p->project_id());
       conversations->OwnConversation(id, human);
-      const auto role = conversations->GetConversation(id).role == A::ConversationRole::guide
-                            ? ModelRole::Guide : ModelRole::Main;
+      const auto current = conversations->GetConversation(id);
+      const auto prefix = "external-" + current.project + "-helper-";
+      const bool scoped = id.starts_with(prefix);
+      if (scoped != (p->scope() != nullptr) ||
+          (scoped && project != current.project))
+        throw Failure(FailureCode::permission_denied,
+                      "Invalid helper session binding");
+      const auto role = scoped ? ModelRole::ScopedHelper
+                        : current.role == A::ConversationRole::guide
+                            ? ModelRole::Guide
+                            : ModelRole::Main;
       const ToolCall requested{p->op_id()->str(), p->name()->str(),
                                p->arguments_json()->str()};
       const auto call = catalog.ResolveCall(requested, role);
+      std::unique_ptr<HelperScope> boundary;
+      A::HelperTaskT task;
+      std::vector<std::string> completed;
+      if (scoped) {
+        if ((call.name != "tools" && !catalog.Allows(call.name, role)) ||
+            call.name == "delegate" || call.name == "project_shell" ||
+            call.name == "attached_folder_read" || call.name == "project_copy")
+          throw Failure(FailureCode::permission_denied,
+                        "Outside this MCP helper's scope");
+        std::unique_ptr<A::HelperScopeT> lists(p->scope()->UnPack());
+        task.read_cards = std::move(lists->read_cards);
+        task.write_cards = std::move(lists->write_cards);
+        task.run_cards = std::move(lists->run_cards);
+        try {
+          HelperScope::Validate(task, false);
+        } catch (const std::exception& error) {
+          throw Failure(FailureCode::invalid_request, error.what());
+        }
+        boundary = std::make_unique<HelperScope>(task);
+        // Concurrent calls share ownership receipts but never a mutable scope.
+        boundary->identity = "mcp-" + crypto::uuid4();
+        for (const auto& receipt : conversations->State(id).receipts)
+          if (receipt.state == "completed" && !receipt.error &&
+              (receipt.result.contains("\"helper_run_card\"") ||
+               receipt.result.contains("\"helper_project_path\"")))
+            completed.push_back(receipt.result);
+      }
       std::shared_ptr<std::stop_source> shell_stop;
       const auto shell_key = std::make_pair(id, call.id);
       if (call.name == "project_shell" || call.name == "project_copy" ||
           call.name == "template_add" || call.name == "template_import" ||
-          call.name == "run_status" || call.name == "run") {
+          call.name == "run_status" || call.name == "run" ||
+          call.name == "probe") {
         if (file_calls.contains(shell_key))
           throw Failure(FailureCode::busy, "This tool call is already running");
         shell_stop = std::make_shared<std::stop_source>();
@@ -721,7 +762,8 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       // tool history as model-issued calls.
       auto execute = [&]() -> ToolResult {
         if (!shell_stop)
-          return ExecuteTool(id, project, requested, false, shutdown.get_token());
+          return ExecuteTool(id, project, requested, false,
+                             shutdown.get_token(), scoped, boundary.get());
         struct Registration {
           ToolDispatch& tools;
           std::pair<std::string, std::string> key;
@@ -757,7 +799,8 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
         event(A::EventKind::toolStarted, call.arguments, true);
         try {
           auto result =
-              ExecuteTool(id, project, requested, false, shell_stop->get_token());
+              ExecuteTool(id, project, requested, false,
+                          shell_stop->get_token(), scoped, boundary.get());
           event(A::EventKind::toolFinished, result.text, !result.is_error);
           return result;
         } catch (const std::exception& error) {
@@ -765,6 +808,17 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
           throw;
         }
       };
+      if (boundary)
+        host.open_scope(id, project, boundary->identity, task, false,
+                        completed);
+      struct Close {
+        ToolHost& host;
+        const std::string& id;
+        HelperScope* boundary;
+        ~Close() {
+          if (boundary) host.close_scope(id, boundary->identity);
+        }
+      } close{host, id, boundary.get()};
       auto result = ForModel(role, requested, execute());
       A::ToolResultT reply;
       reply.text = call.name == "project_shell" && !result.is_error

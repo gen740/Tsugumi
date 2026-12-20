@@ -749,14 +749,27 @@ Catalog::Catalog() {
       if (tool.spec.name == "project_save")
         tool.spec.description +=
             " " + (settings.saveNote() ? settings.saveNote()->str() : "");
+      if (tool.spec.name == "probe") {
+        auto schema = json::Object(tool.spec.input_schema);
+        auto fields = json::Object(schema.at("properties"));
+        fields["card"] = R"({"type":"string"})";
+        fields["code"] =
+            R"json({"type":"string","description":"Python with input.require('port'), params and show_png(bytes). Print diagnostics. The script enters the Nix store, so omit secrets."})json";
+        schema["properties"] = json::Encode(fields);
+        schema["required"] = R"(["base_rev","card","run_id","code"])";
+        tool.spec.input_schema = json::Encode(schema);
+      }
       if (tool.spec.name == "run" || tool.spec.name == "run_status") {
         auto schema = json::Object(tool.spec.input_schema);
         auto properties = json::Object(json::Get(schema, "properties"));
         properties["wait_seconds"] = SharedToolSchema("wait_seconds");
         if (tool.spec.name == "run") {
-          properties.erase("card");
-          properties.erase("propagate");
+          properties["card"] =
+              R"({"type":"string","description":"Code Card path, e.g. fit or group/fit. Experiment only."})";
+          properties["propagate"] =
+              R"({"type":"boolean","description":"Continue downstream from card (default false)."})";
           properties.erase("reuse_recorded");
+          properties.erase("inputs");
           properties["mode"] = R"({"type":"string","enum":["workflow","experiment"]})";
           schema["required"] = R"(["mode","base_rev"])";
         }
@@ -764,8 +777,11 @@ Catalog::Catalog() {
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "Start at the root trigger. workflow runs every reached step fresh; "
-                   "experiment reuses matching recorded outputs."
+                 ? "workflow runs fresh from the root trigger. experiment "
+                   "reuses matching outputs, "
+                   "or runs card fresh on saved inputs (from_run defaults to "
+                   "latest, invocation to last). "
+                   "Only propagate:true continues downstream."
                  : "Get status of run_id, active run, or latest run.") +
             std::string(" ") + settings.runWait()->description()->str();
       }
@@ -1016,6 +1032,12 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
     return {call.id, "project_edit",
             json::Encode(json::Members{
                 {"edits", json::Encode(std::vector{json::Encode(edit)})}})};
+  }
+  if (call.name == "run" || call.name == "probe") {
+    auto args = json::Object(call.arguments);
+    if (const auto card = json::Get(args, "card"); card.starts_with('"'))
+      args["card"] = CardPathObject(json::String(card));
+    return {call.id, call.name, json::Encode(args)};
   }
   if (call.name != "tools") return call;
   const auto args = json::Object(call.arguments);

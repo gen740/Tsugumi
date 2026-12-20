@@ -299,9 +299,11 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
 
   std::filesystem::path destination;
   if (!build.card_probe) {
-    destination = service_.artifact_destination(s);
+    destination = build.trial ? request.directory / "out"
+                              : service_.artifact_destination(s);
     sp.artifact_store = (state_dir / "artifacts").string();
-    sp.artifact_staging = state_dir / "artifact-invocations";
+    sp.artifact_staging = build.trial ? request.directory / "staging"
+                                      : state_dir / "artifact-invocations";
     std::filesystem::create_directories(sp.artifact_store);
   }
 
@@ -368,7 +370,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
         workers_.release(std::move(worker), keep, reason);
       },
       lease, reuse, invocation);
-  if (!build.card_probe) {
+  if (!build.card_probe && !build.trial) {
     service_.record_artifacts(s, completed.created);
     // The Card has run: publishing never delays its start.
     const auto error = service_.remote_execution().publish_local_build(

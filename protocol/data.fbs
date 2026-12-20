@@ -110,3 +110,26 @@ table WorkerProbeResult {
   /// measurement's.
   time_limit_seconds:ulong = null;
 }
+// One batch per worker project scope. A poll never starts network access.
+table PrefetchBatch {
+  job_id:string (required);
+  urls:[string];
+  concurrency:uint = 4;
+  retry_failed:bool;
+  offset:uint;
+  limit:uint = 32;
+}
+table PrefetchEntry {
+  url:string (required);
+  name:string;
+  hash:string;
+  error:string;
+}
+table PrefetchPage {
+  job_id:string (required);
+  total:uint;
+  completed:uint;
+  failed:uint;
+  offset:uint;
+  entries:[PrefetchEntry];
+}

@@ -424,7 +424,7 @@ def test_mcp_tool_annotations(plugin):
     assert hints == {
         **dict.fromkeys(("read", "project_inspect", "run_status", "tsugumi_projects", "tsugumi_workers",
                          "agent_conversation_list", "agent_conversation_get", "agent_decision_list"), read),
-        **dict.fromkeys(("run", "project_shell", "tools", "tsugumi_worker_put"), write),
+        **dict.fromkeys(("run", "probe", "prefetch", "project_shell", "tools", "tsugumi_worker_put"), write),
         "edit": write | dict(openWorldHint=False),
         "tsugumi_open": write | dict(destructiveHint=False),
         "tsugumi_close": write | dict(openWorldHint=False, idempotentHint=True),
@@ -576,6 +576,93 @@ def test_file_read_names_the_unknown_argument(plugin):
     failure = json.loads(text)["value"]
     assert failure["kind"] == "invalid_request"
     assert failure["diagnostic"] == "Unknown field: id"
+
+
+def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
+    mcp, root = plugin
+    project = root / "proj"
+    write_project(project, {"canvas": {"cards": [{"id": "start"}, {"id": "fit"}, {"id": "other"}],
+                                       "connections": [conn("start", "out", "fit", "go")]}})
+    write_card(project / "definitions/start", "trigger")
+    for card in ("fit", "other"):
+        write_card(project / "definitions" / card, inputs=[{"name": "go"}])
+    opened = dict(folder="proj", browser=False)
+    assert mcp.call("tsugumi_open", {**opened, "scope": {"read_cards": ["fit"]}})[1]
+    scope = dict(read_cards=["fit"], write_cards=["fit"], run_cards=["fit"])
+    text, error = mcp.call("tsugumi_open", {**opened, "scope": scope})
+    assert not error, text
+    text, error = mcp.call("project_inspect", {})
+    assert not error and "fit" in text and "other" not in text, text
+    rev = json.loads(text)["value"]["rev"]
+    for card in ("start", "fit"):
+        text, error = mcp.call("read", {"path": f"definitions/{card}/README.md"})
+        assert not error, text
+    for name, args in [
+            ("tsugumi_open", opened), ("tsugumi_projects", {}), ("tsugumi_workers", {}),
+            ("agent_conversation_list", {}), ("project_shell", {"command": "true"}),
+            ("read", {"path": "definitions/other/README.md"}),
+            ("edit", dict(path="definitions/start/README.md", old_string="start", new_string="wrong")),
+            ("run", dict(base_rev=rev, mode="experiment", card="other")),
+            ("probe", dict(base_rev=rev, card="other", run_id="1", code="print(1)")),
+            ("prefetch", {"worker": "local", "urls": ["https://example.org/file"]})]:
+        text, error = mcp.call(name, args)
+        assert error, (name, text)
+    text, error = mcp.call("edit", dict(path="definitions/fit/README.md", old_string="title: fit",
+                                        new_string="title: Assigned"))
+    assert not error, text
+    assert "Assigned" in (project / "definitions/fit/README.md").read_text()
+    assert not mcp.call("tsugumi_close", {})[1]
+    assert mcp.call("tsugumi_open", opened)[1]
+
+
+def test_prefetch_needs_a_decision_and_exports_only_pins(tmp_path):
+    root = tmp_path
+    write_project(root / "proj", {"canvas": {"cards": [{"id": "fit"}], "connections": []}})
+    write_card(root / "proj/definitions/fit")
+    # Exercise the real CLI boundary without public network access.
+    pin = "sha256-" + "A" * 43 + "="
+    binary = root / "nix"
+    calls = root / "downloads"
+    binary.write_text("#!/bin/sh\n" + "echo \"$@\" >> " + shlex.quote(str(calls)) +
+                      "\nprintf '%s\\n' '" + json.dumps({"hash": pin}) + "'\n")
+    binary.chmod(0o700)
+    wrapper = root / "prefetch-core"
+    wrapper.write_text("#!/bin/sh\nexport PATH=" + shlex.quote(str(root)) + ':"$PATH"\nexec ' +
+                       shlex.quote(str(TSUGUMID)) + ' "$@"\n')
+    wrapper.chmod(0o700)
+    from contextlib import contextmanager
+    with contextmanager(plugin_at)(root, TSUGUMID=str(wrapper)) as (mcp, _):
+        assert not mcp.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
+        assert not mcp.call("read", {"path": "reference:manage-research-data.md"})[1]
+        rev = json.loads(mcp.call("project_inspect", {})[0])["value"]["rev"]
+        args = dict(worker="local", urls=["https://example.org/001.fits.gz"], concurrency=2)
+        assert mcp.call("prefetch", dict(worker="local", urls=["file:///tmp/missing"]))[1]
+        user = UserAgent(root)
+        try:
+            allow_pending_decision(mcp, "prefetch", args, user)
+            assert not calls.exists()
+        finally:
+            user.close()
+
+        def fetch(**params):
+            text, error = mcp.call("prefetch", params)
+            assert not error, text
+            return json.loads(text)["value"]
+
+        page = fetch(**args)
+        poll = dict(worker="local", job_id=page["job_id"])
+        deadline = time.monotonic() + TIMEOUT
+        while page.get("completed", 0) != 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
+            page = fetch(**poll)
+        assert page["entries"][0].get("hash") == pin, page
+        assert "store prefetch-file --json --hash-type sha256 --name 001.fits.gz" in calls.read_text()
+        path = "definitions/fit/src/observations.json"
+        saved = fetch(**poll, manifest=path, base_rev=rev)
+        assert saved["manifest"] == path
+        assert json.loads((root / "proj" / path).read_text()) == [
+            dict(url=args["urls"][0], name="001.fits.gz", hash=pin)]
+        assert len(calls.read_text().splitlines()) == 1
 
 
 def test_agent_selects_its_run_mode_independently_of_the_ui(plugin):

@@ -1717,6 +1717,32 @@ std::vector<InvocationSummaryData> History::invocations(
   return out;
 }
 
+auto History::saved_inputs(sql::Db& db, const CardPath& card, std::string run,
+                           std::optional<uint64_t> number)
+    -> InvocationRecordData {
+  if (!number) number = latest_completed(db, run, card);
+  auto record = number ? invocation(db, run, card, *number) : std::nullopt;
+  if (!record || !record->record_io)
+    throw Failed(FailureKind::input_missing,
+                 "No recorded inputs for " + path_key(card) + " in run " + run +
+                     ". Choose a recorded invocation or run the workflow with "
+                     "recordIO enabled.");
+  for (const auto& stored : stored_values(db, run, card, *number, 0)) {
+    auto bytes = history_files::read_registered(db, stored.path);
+    auto type = std::make_shared<types::Type>();
+    type->bfbs = history_files::read_registered(db, schema_path(stored.schema));
+    type->hash = stored.schema;
+    type->root_type = stored.root_type;
+    if (crypto::sha256_hex(bytes) != stored.hash ||
+        crypto::sha256_hex(type->bfbs) != stored.schema || !type->root())
+      throw Failed(FailureKind::input_invalid,
+                   "Damaged recorded input " + stored.port);
+    record->inputs.push_back(
+        {stored.port, type, std::move(bytes), schema_id(*type)});
+  }
+  return std::move(*record);
+}
+
 std::optional<InvocationRecordData> History::invocation(
     sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n) {
   auto st = invocation_rows(

@@ -207,8 +207,12 @@ struct EvaluationState {
     const auto slash = lookup.find('/');
     const std::string name(lookup.substr(0, slash));
     const auto* owner = origin(st, pos);
+    // The bundled trial wrapper imports the Card's locked nixpkgs too.
+    const auto source = st.positions.originOf(pos);
+    const auto* str = std::get_if<nix::Pos::String>(&source);
+    const bool entry = str && *str->source == entry_text;
     const SearchPath empty;
-    const auto& entries = owner ? search_path : empty;
+    const auto& entries = owner || entry ? search_path : empty;
     const auto found = entries.find(name);
     if (found == entries.end()) {
       // Nix's embedded fetchurl derivation is a language resource, outside

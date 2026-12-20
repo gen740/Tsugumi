@@ -123,6 +123,8 @@ class RemoteJobClient {
                   const std::string& path, uint64_t size,
                   CacheRelay::Source upload, CacheRelay::Sink download,
                   std::stop_token stop) const -> bool;
+  auto prefetch(const RemoteTarget& target, Tsugumi::Data::PrefetchBatchT batch,
+                std::stop_token stop) const -> Tsugumi::Data::PrefetchPageT;
   auto probe_lookup(std::string_view service, std::string_view key,
                     std::string_view life, std::stop_token stop) const
       -> Tsugumi::RemoteWorker::CardProbeCachedT;

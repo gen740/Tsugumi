@@ -25,6 +25,7 @@
 #include "tsugumi/rpc/lanes.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/json.hh"
+#include "tsugumi/workerd/prefetch.hh"
 #include "tsugumi/workerd/worker_proc.hh"
 #include "versions.hh"
 #include "wire.hh"
@@ -262,6 +263,8 @@ class Service : public RequestSink {
   void history_delete(RequestIn& req);
   void history_category_delete(RequestIn& req);
   void run(RequestIn& req);
+  void probe(RequestIn& req);
+  void prefetch(RequestIn& req);
   void version_mark(RequestIn& req);
   void version_checkout(RequestIn& req);
   // Read pool handlers.
@@ -382,6 +385,7 @@ class Service : public RequestSink {
   std::map<std::string, ProbeResults> probe_results_;
   std::unique_ptr<LocalExecutionService> execution_service_;
   RemoteJobClient remote_jobs_;
+  workerd::PrefetchQueue prefetch_queue_;
   std::unique_ptr<RemoteExecutionService> remote_execution_;
   std::unique_ptr<Scheduler> scheduler_;
   std::unique_ptr<Lane> mutation_lane_;

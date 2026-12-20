@@ -763,6 +763,10 @@ void Service::dispatch(RequestIn req) {
                              R::ReplyPayload::ProjectActivity, value.Union()));
       return;
     }
+    case P::ProbeRequest:
+      return on_lane(r, std::move(req), &Service::probe);
+    case P::PrefetchRequest:
+      return on_lane(r, std::move(req), &Service::prefetch);
     case P::WorkerProbeMeasureRequest:
       return on_lane(r, std::move(req), &Service::worker_probe_measure);
     case P::ProjectHostRequirementsRequest:

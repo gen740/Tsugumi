@@ -186,6 +186,18 @@ def test_report_uses_the_requested_heading(tmp_path):
         summary = json.loads(artifact_member(c, run_id, "render", "summary.json"))
         assert summary["heading"] == heading and summary["rows"] > 0
 
+        # Explore a historical artifact in the Python Card's Nix environment.
+        rev = c.call("ProjectInspectRequest").rev
+        probe = c.call("ProbeRequest", card=path("aggregate"), runId=run_id,
+                       baseRev=rev, code="""import csv
+with (input.require("csv").open() / "sales.csv").open() as f:
+    print(len(list(csv.DictReader(f))), params.fail_on_purpose)
+""")
+        assert not probe.failure and not probe.truncated
+        assert text(probe.output).strip() == f"{summary['rows']} False"
+        assert c.call("ProjectInspectRequest").rev == rev
+        assert text(c.call("RunStatusRequest").runId) == run_id
+
         set_typed_param(c, "aggregate", "fail_on_purpose", True)
         failed = start_run(c, ["start"])
         assert wait_run(c, failed).state == RunState.failed

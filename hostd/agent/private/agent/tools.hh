@@ -140,6 +140,9 @@ struct Tools {
                       const std::string& arguments, std::stop_token stop = {},
                       std::string* raw = nullptr,
                       const host::SavePlan* save = nullptr) -> std::string;
+  auto Prefetch(const ProjectToolCall& request, const CallRecord& record,
+                const std::string& digest, const std::string& operation,
+                std::stop_token stop) -> std::string;
   auto ApproveOperation(const std::string& project,
                         const std::string& conversation, const ToolCall& call,
                         const std::string& digest, bool wait,

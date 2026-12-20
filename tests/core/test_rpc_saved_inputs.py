@@ -102,6 +102,41 @@ def test_nested_recordings_survive_restart(core_factory, project):
         assert inputs(replay, card_path) == expected
         assert text(record(client, replay, card_path).summary.reusedRun) == run
 
+def test_card_start_replays_exact_inputs_without_reusing_target_or_running_downstream(core_factory, project, tmp_path):
+    from harness.fixtures import add_worker
+
+    client = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    add_worker(graph, "source", tmp_path / "source", [
+        {"op": "output", "port": "out", "type": "string", "value": "sample"},
+    ], inputs=[{"name": "go"}])
+    graph.connect("start", "out", "source", "go")
+    for node, upstream in [("fit", "source"), ("plot", "fit")]:
+        add_worker(graph, node, tmp_path / node, [
+            {"op": "echo", "input": "in", "port": "out"},
+        ], inputs=[{"name": "in"}])
+        graph.connect(upstream, "out", node, "in")
+    graph.save(client)
+    first, status = run_and_wait(client, "start")
+    assert status.state == RunState.succeeded
+    selected = dict(fromRun=first, invocation=1, reuseRecorded=True)
+    single = start(client, "fit", propagate=False, **selected)
+    status = wait_run(client, single)
+    assert status.state == RunState.succeeded and status.partialRun and status.usesPartialResult
+    rows = client.call("RunLatestInvocationsRequest", runId=single).records
+    assert [row.card.segments for row in rows] == [[b"fit"]]
+    assert not record(client, single, "fit").summary.reusedRun
+    assert record(client, single, "fit").summary.recordedInputs == [b"in"]
+    continued = start(client, "fit", propagate=True, **selected)
+    assert wait_run(client, continued).state == RunState.succeeded
+    assert record(client, continued, "plot").summary.invocation == 1
+    with pytest.raises(RpcFailure):
+        start(client, "fit", fromRun=first, reuseRecorded=True, invocation=999)
+    client.call("RunCategoryDeleteRequest", runId=first, category=RunRecordCategory.Values, opId=new_id())
+    with pytest.raises(RpcFailure):
+        start(client, "fit", propagate=False, **selected)
+
+
 def test_failed_workflow_reuses_only_matching_recorded_steps(core_factory, project, tmp_path):
     from harness.fixtures import add_worker
 

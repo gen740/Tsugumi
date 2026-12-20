@@ -138,7 +138,9 @@ auto AgentTools::Close() -> std::optional<Closed> {
   return Closed{project->path, reply.view->stopped(), reply.view->held_by()};
 }
 
-auto AgentTools::Call(const std::string& name, const std::string& arguments, const Track& track) -> Content {
+auto AgentTools::Call(const std::string& name, const std::string& arguments,
+                      const Track& track, const A::HelperScopeT* scope,
+                      const std::string& session) -> Content {
   if (name.starts_with("agent_")) {
     for (const auto& op : AgentOperations())
       if (op.tool == name) return {Request(op.request, arguments, track), false, {}};
@@ -152,7 +154,8 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
         "");
   const auto connection = Agent();
   auto& agent = *connection;
-  const auto conversation = "external-" + project->project_id;
+  const auto conversation =
+      "external-" + project->project_id + (scope ? "-helper-" + session : "");
   A::CallIdRequestT reserve;
   reserve.conversation_id = conversation;
   reserve.project_id = project->project_id;
@@ -165,6 +168,7 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
   call.name = name;
   call.arguments_json = arguments;
   call.op_id = op;
+  if (scope) call.scope = std::make_unique<A::HelperScopeT>(*scope);
   try {
     const auto result = AgentCall<A::ToolResult>(agent, std::move(call), [&](uint64_t request) {
       if (track) track(connection, request);

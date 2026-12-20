@@ -19,6 +19,7 @@
 #include "tsugumi/workerd/log.hh"
 #include "tsugumi/workerd/log_limits.hh"
 #include "tsugumi/workerd/path_ids.hh"
+#include "tsugumi/workerd/prefetch.hh"
 
 namespace tsugumi::workerd {
 namespace {
@@ -35,6 +36,78 @@ auto rejected(F f) -> void {
   }
   expect(failed, "invalid input was accepted");
 }
+auto prefetch_test() -> void {
+  using namespace std::chrono_literals;
+  std::atomic<int> hits{0}, retries{0};
+  PrefetchQueue queue([&](const std::string&, const std::string& name,
+                          const std::atomic<bool>&) {
+    ++hits;
+    if (name == "2.fits.gz" && retries++ == 0)
+      throw std::runtime_error("transient");
+    return "sha256-" + name;
+  });
+  Tsugumi::Data::PrefetchBatchT batch;
+  batch.job_id = "job";
+  batch.concurrency = 2;
+  batch.urls = {"https://example.org/1.fits.gz?version=3", "file:///tmp/no"};
+  rejected([&] { queue.request("project", batch); });
+  expect(!hits, "invalid batches must fail before any download");
+  batch.urls[1] = "https://example.org/2.fits.gz";
+  const auto page = queue.request("project", batch);
+  expect(page.total == 2 && !page.completed, "unexpected start page");
+  batch.urls.clear();
+  rejected([&] { queue.request("other", batch); });
+  const auto poll = [&] {
+    for (size_t i = 0; i < 1000; ++i) {
+      auto progress = queue.request("project", batch);
+      if (progress.completed == progress.total) return progress;
+      std::this_thread::sleep_for(2ms);
+    }
+    throw std::runtime_error("prefetch did not finish");
+  };
+  const auto result = poll();
+  expect(hits == 2 && result.failed == 1 &&
+             result.entries[0]->name == "1.fits.gz" &&
+             result.entries[1]->error == "transient",
+         "missing failure");
+  batch.retry_failed = true;
+  queue.request("project", batch);
+  batch.retry_failed = false;
+  batch.offset = 1;
+  const auto retried = poll();
+  expect(hits == 3 && !retried.failed && retried.entries.size() == 1 &&
+             retried.entries[0]->hash == "sha256-2.fits.gz",
+         "retry must keep earlier successes");
+
+  // One observation per URL, with a repeated filename. The queue must keep
+  // the source order across completion races and a partial last page.
+  constexpr uint32_t count = 22706;
+  batch.job_id = "observations";
+  batch.offset = 0;
+  batch.limit = 512;
+  batch.concurrency = 4;
+  for (uint32_t i = 0; i < count; ++i)
+    batch.urls.push_back("https://example.org/" + std::to_string(i) + "/data.fits");
+  queue.request("project", batch);
+  const auto urls = std::move(batch.urls);
+  batch.urls.clear();
+  const auto done = poll();
+  expect(!done.failed && done.total == count && hits == count + 3,
+         "each observation must be fetched once");
+  while (batch.offset < count) {
+    const auto part = queue.request("project", batch);
+    expect(part.offset == batch.offset && !part.entries.empty() &&
+               part.entries.size() <= batch.limit,
+           "invalid manifest page");
+    for (const auto& pin : part.entries) {
+      expect(pin->url == urls.at(batch.offset) && pin->name == "data.fits" &&
+                 pin->hash == "sha256-data.fits",
+             "observation order changed");
+      ++batch.offset;
+    }
+  }
+}
+
 auto spec(const std::string& digest, uint64_t build_timeout_ms = 60,
           uint64_t log_limit = 8u << 20) -> std::string {
   R::JobSpecT s;
@@ -406,6 +479,32 @@ auto timeout_budget_test(const stdfs::path& root) -> void {
   expect(decoded->build_timeout_ms == 1, "build budget was not preserved");
 }
 
+auto private_prefetch_test(const stdfs::path& root) -> void {
+  const auto tools = root / "prefetch-tools";
+  private_directory(tools);
+  const auto store = tools / "store";
+  private_directory(store);
+  fs::write_atomic(tools / "nix", R"script(#!/bin/sh
+case " $* " in
+  *" --store $PATH/store "*) ;;
+  *) echo "wrong worker store" >&2; exit 1 ;;
+esac
+case " $* " in
+  *" store info --json "*) echo ready > "$PATH/ready" ;;
+  *" store prefetch-file --json "*" --name sample https://example.org/sample ")
+    test -f "$PATH/ready" || exit 2
+    echo '{"hash":"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}' ;;
+  *) exit 3 ;;
+esac
+)script",
+                   0700);
+  expect(::setenv("PATH", tools.c_str(), 1) == 0, "could not set test path");
+  auto fetch = PrefetchQueue::private_store(store);
+  expect(fetch("https://example.org/sample", "sample", std::atomic<bool>{false})
+             .starts_with("sha256-"),
+         "worker prefetch used a different store");
+}
+
 auto cache_publish_credentials_test(const stdfs::path& root) -> void {
   const auto tools = root / "upload-tools";
   private_directory(tools);
@@ -452,8 +551,10 @@ auto main(int argc, char** argv) -> int {
     }
     log_test();
     protocol_test();
+    prefetch_test();
     path_id_test();
     journal_test(root);
+    private_prefetch_test(root);
     cache_publish_credentials_test(root);
     discard_tree(root);
     std::cout << "workerd protocol and journal tests passed\n";

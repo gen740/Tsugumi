@@ -18,6 +18,7 @@ Card implementation references are available via `read({"path": "reference:<file
 - `cards.md`
 - `card-settings.md`
 - `start.md`
+- `manage-research-data.md` for public data, Worker prefetch and manifests
 
 <!-- End of shared MCP rules -->
 

@@ -46,6 +46,7 @@ struct CardBuild {
   uint64_t preparation_ms =
       0;                // evaluation/build time, excluding closure transport
   bool card_probe = false;
+  bool trial = false;   // Temporary script using the ordinary Card ABI.
   bool cached = false;  // the store already had the result: nothing was built
   uint32_t implementation_index = 1;
   std::string implementation_label;  // "" when its run list entry has none
@@ -72,6 +73,7 @@ struct BuildRequest {
   ExecutionTarget target;
   const DerivationClosureTransport* transport = nullptr;
   bool probe_only = false;
+  std::string trial_script;
   // Called after evaluation so a cache hit can skip transferring and building.
   std::function<bool(std::string_view output)> needs_probe_build;
   // Called during a probe evaluation once the Card is known to declare a

@@ -9,6 +9,22 @@
 
 namespace tsugumi::test {
 namespace {
+TEST(FileResults, OnlyProbeOutputMayAttachInlinePng) {
+  const auto output = Quote(
+      "rows=500\n\nTSUGUMI_PROBE_PNG "
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMICAj4DwAD1AHw"
+      "41"
+      "0Q2gAAAABJRU5ErkJggg==\ndone\n");
+  const auto value = json::Encode(json::Members{{"output", output}});
+  const auto trial = agent::SplitToolImages(json::Encode(
+      json::Members{{"reply", Quote("ProbeResult")}, {"value", value}}));
+  EXPECT_EQ(trial.images.size(), 1u);
+  EXPECT_TRUE(trial.text.contains("rows=500"));
+  EXPECT_TRUE(trial.text.contains("done"));
+  EXPECT_FALSE(trial.text.contains("iVBOR"));
+  EXPECT_TRUE(agent::SplitToolImages(value).images.empty());
+}
+
 TEST(FileResults, PartialImagePagesExplainHowToReadTheWholeImage) {
   for (const auto size : {1048576, 1048577}) {
     const auto page = json::Encode(json::Members{

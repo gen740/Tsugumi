@@ -11,13 +11,15 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <string_view>
+#include <shared_mutex>
 #include <stop_token>
+#include <string_view>
 
 #include "agent_tools.hh"
 #include "launch.hh"
 #include "mcp_instructions.hh"
 #include "rpc.hh"
+#include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::cli {
@@ -49,24 +51,36 @@ auto CatalogAnnotations(std::string_view name) -> const char* {
 auto OpenTool() -> std::string {
   return json::Encode(json::Members{
       {"name", json::Quote("tsugumi_open")},
-      {"annotations", R"({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true})"},
+      {"annotations",
+       R"({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true})"},
       {"description",
-       json::Quote("Open a Tsugumi project folder (starts host if needed). First call returns working rules.")},
+       json::Quote("Open a Tsugumi project folder (starts host if needed). "
+                   "First call returns working rules.")},
       {"inputSchema",
        json::Encode(json::Members{
            {"type", json::Quote("object")},
            {"properties",
             json::Encode(json::Members{
-                {"folder", json::Encode(json::Members{
-                               {"type", json::Quote("string")},
-                               {"description", json::Quote("Absolute or CLAUDE_PROJECT_DIR-relative path.")}})},
-                {"create", json::Encode(json::Members{
-                               {"type", json::Quote("boolean")},
-                               {"description", json::Quote("Create a new project if empty/missing.")}})},
+                {"folder",
+                 json::Encode(json::Members{
+                     {"type", json::Quote("string")},
+                     {"description",
+                      json::Quote(
+                          "Absolute or CLAUDE_PROJECT_DIR-relative path.")}})},
+                {"create",
+                 json::Encode(json::Members{
+                     {"type", json::Quote("boolean")},
+                     {"description",
+                      json::Quote("Create a new project if empty/missing.")}})},
+                {"scope",
+                 R"({"type":"object","description":"Bind this fresh MCP session to these Card paths in one project. Empty lists grant nothing. Use separate sessions for helpers.","properties":{"read_cards":{"type":"array","items":{"type":"string"}},"write_cards":{"type":"array","items":{"type":"string"}},"run_cards":{"type":"array","items":{"type":"string"}}},"required":["read_cards","write_cards","run_cards"],"additionalProperties":false})"},
                 {"browser", json::Encode(json::Members{
                                 {"type", json::Quote("boolean")},
-                                {"description", json::Quote("Open app/browser window if none is free (default true).")}})}})},
-           {"required", json::Encode(std::vector<std::string>{json::Quote("folder")})},
+                                {"description",
+                                 json::Quote("Open app/browser window if none "
+                                             "is free (default true).")}})}})},
+           {"required",
+            json::Encode(std::vector<std::string>{json::Quote("folder")})},
            {"additionalProperties", "false"}})}});
 }
 
@@ -304,7 +318,40 @@ class Server final : public McpSession {
     const auto* base = std::getenv("CLAUDE_PROJECT_DIR");
     const auto dir = (std::filesystem::path(base ? base : std::filesystem::current_path().string()) / folder)
                          .lexically_normal();
+    std::unique_lock lock(session_mutex_);
+    if (scope_)
+      return {
+          "This helper session is bound to one project. Start a new session to "
+          "reopen.",
+          true,
+          {}};
     const bool create = json::Bool(json::Get(a, "create"));
+    std::optional<Tsugumi::Agent::HelperScopeT> scope;
+    if (a.contains("scope")) {
+      if (create || opened_)
+        return {
+            "Set scope on the first open of an existing project.", true, {}};
+      const auto fields = json::Object(a.at("scope"));
+      if (fields.size() != 3 || !fields.contains("read_cards") ||
+          !fields.contains("write_cards") || !fields.contains("run_cards"))
+        return {
+            "Supply exactly read_cards, write_cards and run_cards.", true, {}};
+      auto cards = [&](const char* key) {
+        auto result = std::make_unique<Tsugumi::Agent::HelperCardsT>();
+        for (const auto& value : json::Array(fields.at(key))) {
+          const auto path = json::String(value);
+          if (path.empty())
+            throw std::runtime_error("Invalid helper Card path");
+          result->cards.push_back(path);
+        }
+        return result;
+      };
+      scope.emplace();
+      scope->read_cards = cards("read_cards");
+      scope->write_cards = cards("write_cards");
+      scope->run_cards = cards("run_cards");
+      session_ = crypto::sha256_hex(crypto::uuid4());
+    }
     const bool browser = json::Bool(json::Get(a, "browser"), true);
     AgentTools::Shown o;
     try {
@@ -317,6 +364,8 @@ class Server final : public McpSession {
                                   "empty folder and pass create: true.");
       throw;
     }
+    opened_ = true;
+    scope_ = std::move(scope);
     // No page URL: it opens only with the key the host gives the page it opens itself.
     const auto open_it = "the person can watch it in the Tsugumi app or open it with `tsugumi web " + o.path + "`.";
     std::string where = "An open Tsugumi window or page shows it now; " + open_it;
@@ -328,6 +377,7 @@ class Server final : public McpSession {
                          : "No Tsugumi window or page is free to show it (one on another project keeps that "
                            "project); " + open_it + " The project tools work on it either way.";
     auto text = "Opened " + o.path + " in Tsugumi. " + where;
+    if (scope_) text += "\nHelper scope for this session: " + a.at("scope");
     if (!rules_sent_.exchange(true)) text += "\n\n" + std::string(kInstructions);
     return {text, false, {}};
   }
@@ -354,19 +404,31 @@ class Server final : public McpSession {
   }
 
   auto Call(std::stop_token stop, const std::string& name, const std::string& args) -> Content {
+    if (name == "tsugumi_open") return Open(args);
+    std::shared_lock session_lock(session_mutex_);
+    if (scope_ && (name.starts_with("agent_") || name == "tsugumi_projects" ||
+                   name == "tsugumi_workers" || name == "tsugumi_worker_put"))
+      return {"This operation is outside the helper's Card scope.", true, {}};
     if (name == "tsugumi_workers" || name == "tsugumi_worker_put") {
       if (!worker_host_) return {"Worker management requires local stdio MCP", true, {}};
       return Workers(*worker_host_, name == "tsugumi_worker_put", json::Object(args));
     }
-    if (name == "tsugumi_open") return Open(args);
     if (name == "tsugumi_close") return Close();
     if (name == "tsugumi_projects") return Projects();
     std::optional<std::stop_callback<std::function<void()>>> cancel;
-    return tools_.Call(name, args, [&](const std::shared_ptr<C::Connection>& agent, uint64_t request) {
-      cancel.emplace(stop, [agent, request] { AgentTools::Cancel(agent, request); });
-    });
+    return tools_.Call(
+        name, args,
+        [&](const std::shared_ptr<C::Connection>& agent, uint64_t request) {
+          cancel.emplace(
+              stop, [agent, request] { AgentTools::Cancel(agent, request); });
+        },
+        scope_ ? &*scope_ : nullptr, session_);
   }
 
+  std::shared_mutex session_mutex_;
+  bool opened_ = false;
+  std::string session_;
+  std::optional<Tsugumi::Agent::HelperScopeT> scope_;
   const std::optional<Launch> worker_host_;
   AgentTools tools_;
   std::mutex mutex_;

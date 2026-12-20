@@ -1536,7 +1536,7 @@ auto Service::dispatch(RequestIn request) -> void {
           std::make_pair(request.conn, request.request_id), tool_stop);
       const auto name =
           payload->value_as_ToolCallRequest()->name()->string_view();
-      waiting = name == "run" || name == "run_status";
+      waiting = name == "run" || name == "run_status" || name == "probe";
     }
   }
   const auto* host_request =

@@ -54,6 +54,8 @@ struct RunParams {
   CardPath card;
   bool propagate = true;
   bool reuse_recorded = false;
+  std::string input_run;
+  uint64_t input_invocation = 0;
   // The root project's settings as of the run's revision.
   uint32_t max_concurrency = 0;
   // None keeps the environment's Nix configuration.

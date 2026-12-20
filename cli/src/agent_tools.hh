@@ -65,7 +65,10 @@ class AgentTools {
   auto Projects() -> std::vector<Project>;
 
   /** A project tool (on the current project) or an agent_* operation. */
-  auto Call(const std::string& name, const std::string& arguments, const Track& track = {}) -> Content;
+  auto Call(const std::string& name, const std::string& arguments,
+            const Track& track = {},
+            const Tsugumi::Agent::HelperScopeT* scope = nullptr,
+            const std::string& session = {}) -> Content;
   /** An Agent request by its union member name, from JSON; its reply value
    *  as JSON. A Failure reply throws RpcFailure. */
   auto Request(const std::string& request, const std::string& arguments, const Track& track = {}) -> std::string;

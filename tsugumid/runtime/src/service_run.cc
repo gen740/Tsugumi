@@ -10,8 +10,10 @@
 #include <set>
 #include <stop_token>
 
+#include "execution_service.hh"
 #include "nix.hh"
 #include "nix_params.hh"
+#include "run_scratch.hh"
 #include "scheduler.hh"
 #include "service.hh"
 #include "tsugumi/document/schema_id.hh"
@@ -100,6 +102,52 @@ auto require_run_id(const flatbuffers::String& s, const char* what) -> void {
                  std::string(what) + " must be a positive project run number");
 }
 
+auto input_type(const Resolution& graph, size_t to, const std::string& port,
+                const std::string& schema) -> types::TypeRef {
+  types::TypeRef type;
+  for (const auto& edge : graph.edges) {
+    if (edge.to != to || edge.to_port != port) continue;
+    const auto& producer = graph.nodes[edge.from];
+    if (producer.kind == CardType::Merge ||
+        producer.kind == CardType::Checkpoint) {
+      const auto candidates = graph.merge_candidates(edge.from, edge.from_port);
+      if (auto found = candidates.find(schema); found != candidates.end())
+        type = found->second;
+    } else if (const auto* output = producer.output(edge.from_port);
+               output && output->type && schema_id(*output->type) == schema) {
+      type = output->type;
+    }
+  }
+  if (!type)
+    throw Failed(FailureKind::input_invalid,
+                 "starting input has a different schema: " + port);
+  return type;
+}
+
+auto recorded_start(History& history, const Resolution& graph,
+                    const CardPath& path, const std::string& run,
+                    std::optional<uint64_t> number) -> InvocationRecordData {
+  const auto* card = graph.find(path);
+  if (!card || card->kind != CardType::Code || card->is_virtual)
+    throw Failed(FailureKind::invalid_request,
+                 "Saved inputs require a Code Card");
+  auto record = history.read([&](sql::Db& db) {
+    return History::saved_inputs(db, path, run, number);
+  });
+  const auto to = graph.index.at(path_key(path));
+  auto connected = graph.incoming.at(to);
+  for (auto& value : record.inputs) {
+    if (!connected.erase(value.name))
+      throw Failed(FailureKind::input_invalid,
+                   "Unexpected recorded input " + value.name);
+    value.type = input_type(graph, to, value.name, value.schema);
+  }
+  if (!connected.empty())
+    throw Failed(FailureKind::input_missing,
+                 "Recorded inputs do not cover the current wiring");
+  return record;
+}
+
 auto packed_inputs(
     const Resolution& graph, const CardPath& path,
     const flatbuffers::Vector<flatbuffers::Offset<R::PackedRunInput>>& inputs)
@@ -124,23 +172,7 @@ auto packed_inputs(
                    "unknown or duplicate starting input " + name);
     const auto& [to, port] = target.mapped();
     const auto schema = input->schema()->str();
-    types::TypeRef type;
-    for (const auto& edge : graph.edges) {
-      if (edge.to != to || edge.to_port != port) continue;
-      const auto& producer = graph.nodes[edge.from];
-      if (producer.kind == CardType::Merge ||
-          producer.kind == CardType::Checkpoint) {
-        const auto candidates = graph.merge_candidates(edge.from, edge.from_port);
-        if (auto found = candidates.find(schema); found != candidates.end())
-          type = found->second;
-      } else if (const auto* output = producer.output(edge.from_port);
-                 output && output->type && schema_id(*output->type) == schema) {
-        type = output->type;
-      }
-    }
-    if (!type)
-      throw Failed(FailureKind::input_invalid,
-                   "starting input has a different schema: " + name);
+    auto type = input_type(graph, to, port, schema);
     const auto* bytes = input->bytes();
     if (bytes->size() > remaining)
       throw Failed(FailureKind::resource_limit,
@@ -230,6 +262,21 @@ void Service::run(RequestIn& req) {
                      "typed starting values require a packed debug app");
       p.injected_inputs = packed_inputs(*doc->resolution, p.card, *inputs);
     }
+    if (const auto* run = r->from_run()) {
+      if (p.injected_inputs || !p.reuse_recorded || run->size() == 0)
+        throw Failed(FailureKind::invalid_request,
+                     "Saved inputs require an experiment");
+      auto record = recorded_start(*history_, *doc->resolution, p.card,
+                                   run->str(), r->invocation());
+      p.input_run = record.summary.run_id;
+      p.input_invocation = record.summary.invocation;
+      p.injected_inputs.emplace();
+      for (auto& value : record.inputs)
+        p.injected_inputs->push_back({p.card, std::move(value)});
+    } else if (r->invocation()) {
+      throw Failed(FailureKind::invalid_request,
+                   "invocation requires from_run");
+    }
     std::string receipt = scheduler_->accept(doc, p);
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);
@@ -246,6 +293,113 @@ void Service::run(RequestIn& req) {
 
 // ---------------------------------------------------------------------------
 // Read pool
+
+void Service::probe(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_ProbeRequest();
+  if (packed_builds() || !r->base_rev() || !r->code()->size() ||
+      r->code()->size() > 65536 || r->code()->string_view().contains('\0'))
+    throw Failed(FailureKind::invalid_request,
+                 "A project probe needs base_rev and 1..65536 bytes of Python");
+  const auto doc = store_->current();
+  check_at_rev(r->base_rev(), *doc);
+  const auto path = wire::card_arg(r->card());
+  require_run_id(*r->run_id(), "run_id");
+  auto record = recorded_start(*history_, *doc->resolution, path,
+                               r->run_id()->str(), r->invocation());
+  Node node = *doc->resolution->find(path);
+  // Only the Nix environment and explicit inputs carry over. A snippet
+  // cannot inherit a Card's grants, secrets, resident process or outputs.
+  node.outputs.clear();
+  auto& settings = node.settings;
+  settings.secrets.clear();
+  settings.grants = {};
+  settings.sandbox = SandboxOptions{.limits = settings.sandbox.limits};
+  settings.reuse_worker = false;
+  settings.push_outputs = false;
+  settings.timeout_seconds =
+      std::min<uint64_t>(60, settings.timeout_seconds.value_or(60));
+  settings.build_timeout_seconds =
+      std::min<uint64_t>(600, settings.build_timeout_seconds.value_or(600));
+  std::stop_source stop;
+  std::atomic<bool> cancelled{false};
+  const auto cancel = [&] {
+    cancelled = true;
+    stop.request_stop();
+  };
+  std::stop_callback disconnected(req.connection_stop, cancel);
+  std::stop_callback shutdown(shutdown_stop_.get_token(), cancel);
+  InvocationSummaryData invocation;
+  invocation.card = path;
+  invocation.invocation = 1;
+  invocation.run_id = "trial-" + crypto::uuid4();
+  const auto scratch =
+      private_disk_scratch(run_scratch() / "runs") / invocation.run_id;
+  struct Cleanup {
+    LocalExecutionService& workers;
+    const stdfs::path& path;
+    const std::string& id;
+    ~Cleanup() {
+      workers.end_run(id);
+      remove_run_scratch(path);
+    }
+  } cleanup{*execution_service_, scratch, invocation.run_id};
+  stdfs::create_directories(scratch);
+  BuildRequest request;
+  request.node = &node;
+  request.doc = doc;
+  request.timeout_seconds = settings.build_timeout_seconds;
+  request.cancel = stop.get_token();
+  request.max_implementations = 1;
+  auto prepared = prepare_execution(node, scratch, request);
+  request.trial_script = r->code()->str();
+  const auto plan = nix().build(request);
+  if (plan.implementations.size() != 1)
+    throw Failed(FailureKind::invalid_request,
+                 "probe requires one Python implementation");
+  prepared->stage(cancelled);
+  const RunSecrets secrets;
+  std::mutex mutex;
+  std::string output;
+  bool truncated = false;
+  constexpr size_t limit = 256 << 10;
+  const auto result =
+      prepared->execute({node,
+                         secrets,
+                         plan.implementation(0),
+                         record.inputs,
+                         {},
+                         invocation,
+                         scratch,
+                         cancelled,
+                         [&] { return cancelled.load(); },
+                         stop.get_token(),
+                         [&](LogStream stream, const std::string& text) {
+                           if (stream != LogStream::output) return;
+                           std::lock_guard lock(mutex);
+                           const auto n =
+                               std::min(limit - output.size(), text.size());
+                           output.append(text, 0, n);
+                           truncated |= n < text.size();
+                         },
+                         {},
+                         [](int64_t, int64_t) {},
+                         [](const auto&) {},
+                         [] {},
+                         {},
+                         limit + 1,
+                         {},
+                         {},
+                         stop.get_token()});
+  FBB b;
+  const auto failure = result.failure ? wire::failure(b, *result.failure)
+                                      : flatbuffers::Offset<D::Failure>{};
+  const auto value = R::CreateProbeResult(
+      b, b.CreateString(record.summary.run_id), record.summary.invocation,
+      b.CreateString(invocation.execution_service),
+      b.CreateString(text::replace_invalid_utf8(output)), truncated, failure);
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::ProbeResult,
+                         value.Union()));
+}
 
 void Service::evaluate_nix(RequestIn& req) {
   const auto* r = project_request(req)->value_as_EvaluateNixRequest();

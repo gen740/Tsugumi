@@ -594,6 +594,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
 
   auto injected_group(const Value& input) -> TokenGroup {
     TokenGroup group{input.name, false, {}, ++token_seq_};
+    group.partial_result = !p_.input_run.empty();
     group.members.push_back(
         {std::make_shared<const Value>(input), input.name, {}, 0});
     return group;
@@ -734,6 +735,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     } drop_secrets{secrets_};
     // Graph state is private to this thread until the worker pools start.
     prepare_graph();
+    if (!p_.input_run.empty())
+      journal("run", "saved_inputs", std::nullopt, std::nullopt,
+              "Saved inputs from run " + p_.input_run + ", " +
+                  path_key(p_.card) + "#" +
+                  std::to_string(p_.input_invocation));
     for (const auto& diagnostic : plan_.diagnostics)
       if (diagnostic.code == D::DiagnosticCode::unreachable_card)
         journal("run", "warning", std::nullopt, std::nullopt,
@@ -1282,7 +1288,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           !svc_.packed_builds()) {
         try {
           signature = recording_signature(rt, work);
-          if (p_.reuse_recorded && !signature.empty())
+          if (p_.reuse_recorded &&
+              (p_.input_run.empty() || node.path != p_.card) &&
+              !signature.empty())
             recording = recorded_batch(batch, signature, count, work);
         } catch (const std::exception& error) {
           // A missing history payload or unavailable tree is a cache miss.
@@ -1908,6 +1916,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   auto record(const std::vector<CardState>& final) const -> std::string {
     const auto* target = doc_->resolution->find(p_.card);
     Tsugumi::RPC::VersionRunFactsT record;
+    record.saved_inputs = !p_.input_run.empty();
     record.whole = !p_.reuse_recorded &&
                    (p_.card.empty() || (p_.propagate && target &&
                                         target->kind == CardType::Trigger));
@@ -2439,6 +2448,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   RunSummaryData s;
   s.status.state = RunState::queued;
   s.status.partial_run = p.reuse_recorded;
+  s.status.uses_partial_result = !p.input_run.empty();
   s.status.rev = doc->rev;
   s.status.execution_rev = doc->execution_rev;
   s.status.accepted_at = now_ms();

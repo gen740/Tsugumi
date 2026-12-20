@@ -224,6 +224,10 @@ class History {
   static std::vector<InvocationSummaryData> invocations(
       sql::Db& db, const std::string& run_id, const CardPath& card,
       uint64_t after, uint64_t limit);
+  // Loads only recorded inputs, never the potentially large outputs.
+  static auto saved_inputs(sql::Db& db, const CardPath& card, std::string run,
+                           std::optional<uint64_t> invocation)
+      -> InvocationRecordData;
   static std::optional<InvocationRecordData> invocation(
       sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n);
   static std::optional<InvocationSummaryData> status(sql::Db& db,

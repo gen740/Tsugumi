@@ -395,7 +395,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
     auto check = request.secrets.card(node);
     for (auto& secret : check) workerd::clear_secret(secret.second);
   }
-  const bool probe = request.build.card_probe;
+  const bool probe = request.build.card_probe || request.build.trial;
   s.execution_service = target_;
   s.execution_job_id =
       probe ? crypto::sha256_hex(crypto::uuid4())
@@ -467,8 +467,9 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
   bool view_reply_pending = false;
   std::optional<std::vector<schema::CardView>> views;
   ExecutionResult output;
-  LiveRemoteLog live_log(
-      probe ? kProbeTransportBytes : kRemoteLogTransportBytes, request.log);
+  LiveRemoteLog live_log(request.build.card_probe ? kProbeTransportBytes
+                                                  : kRemoteLogTransportBytes,
+                         request.log);
   bool secrets_sent = false;
   std::mutex wait_mutex;
   std::condition_variable_any next_status;

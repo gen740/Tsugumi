@@ -55,6 +55,8 @@ claude mcp add tsugumi -- "/Applications/Tsugumi.app/Contents/Helpers/tsugumi" m
 | `TSUGUMI_SUPPORT_DIR` | The support folder (VM, store, host state), as for the app |
 | `TSUGUMI_WEB_PORT` | The Web UI port of a host it starts (by default 8780, else a free port) |
 
+For saved-input experiments, temporary Python checks, helper scopes and Worker downloads, see [Trying one Card](codex.md#trying-one-card) and the sections that follow.
+
 ## From a shell
 
 The same tools are subcommands of the `tsugumi` command, generated from the catalog the MCP server offers (hostd's project tools and the `agent_*` operations of `agent.bfbs`), with the same external principal and access:

@@ -49,6 +49,52 @@ Ask Codex to work on a Tsugumi project folder (a folder with `tsugumi.json`). It
 - When the app is open, a window that shows the project, or one on Home, shows it. When no window is free, the command opens the app with the project in a new window, behind the app you are using.
 - When the app is closed, the command starts the host as the app would (`tsugumi-hostd --ensure`). The host keeps running after Codex ends; opening the app later connects to it.
 
+## Trying one Card
+
+Read the current revision with `project_inspect`. The following calls use revision 42 and input recorded for `fit_model` in Run 17. They require a Code Card with retained inputs, including any referenced Artifacts. If the input names or wire types have changed, record a new baseline.
+
+To run the current Card once, call `run` with these arguments.
+
+```json
+{"base_rev":"42","mode":"experiment","card":"fit_model","from_run":"17","propagate":false}
+```
+
+This creates an experimental Run. Omit `from_run` to select the latest Run for that Card. The last completed invocation is the default. Use `"invocation":"3"` to pick a particular iteration. The selected Card runs fresh. Set `propagate` to true to continue downstream where the required inputs are available. Use a full workflow Run to establish a result.
+
+For a short calculation, call `probe` with these arguments.
+
+```json
+{"base_rev":"42","card":"fit_model","run_id":"17","code":"import numpy as np\nprint(np.__version__, input.require('events'))"}
+```
+
+This example assumes a tsugumi-kit Python Card with NumPy and an `events` input. The script sees the **current** Card's packages, tools, `params`, and generated input bindings. Use `input.require("events").open()` for an Artifact directory. It runs in a fresh sandbox without Card grants or secrets. It leaves the project, Run history and downstream Cards unchanged. A script enters the Nix store, so keep secrets out of the code. The limits are 64 KiB of code, 60 seconds of execution and 256 KiB of combined output. For a small plot, pass PNG bytes to `show_png` (up to 128 KiB, also counted in the output budget).
+
+## Assigning a helper
+
+Use a separate MCP connection per helper. On the first `tsugumi_open` of an existing project, pass all three lists.
+
+```json
+{"folder":"/path/to/project","browser":false,"scope":{"read_cards":["fit_model"],"write_cards":["fit_model"],"run_cards":["fit_model"]}}
+```
+
+The session can also read upstream dependencies. The write and execution lists name exact paths, including paths such as `models/fit`. A probe requires both read and execution access. A propagating Run needs execution access to all targets. Project changes are shared and still use revision checks. A helper cannot change its assignment, open another project, use the project shell or manage Workers. These limits apply to this MCP connection. They do not restrict other clients or the agent's own filesystem tools.
+
+## Pinning public data on a Worker
+
+In the parent session, call `prefetch` with an authorized Worker ID (or `local`) and public HTTPS URLs. Use URLs without credentials. The app asks for approval before starting downloads and again before retrying failures. After approval, repeat the same call. The selected Worker uses Nix to fetch the files directly into its build store.
+
+```json
+{"worker":"ttl","urls":["https://example.org/001.fits.gz","https://example.org/002.fits.gz"],"concurrency":4}
+```
+
+Poll with `worker` and the returned `job_id`. The counts are `total`, `completed` (including failures) and `failed`. Page through entries with `offset` and `limit`. After completion use `retry_failed:true` to keep successful pins and retry failed URLs. For a fully successful batch, export all entries in URL order with one call.
+
+```json
+{"worker":"ttl","job_id":"…","base_rev":"42","manifest":"definitions/fit_model/src/observations.json"}
+```
+
+The destination must be a new JSON file. Read each entry with `pkgs.fetchurl { inherit (pin) url name hash; }`. Preserve the exact name for Nix store reuse. A batch accepts up to 50,000 URLs, 8 MiB of URL-list JSON and 1–16 concurrent downloads. Split manifests larger than 8 MiB. Job metadata is temporary and can expire on restart or as newer jobs finish. The Worker retains at most eight jobs. A saved manifest lets Nix fetch missing store paths again. See the [manage-research-data skill](../hostd/agent/Shared/research-skills/manage-research-data.md) for a `linkFarm` example and guidance on provenance.
+
 ## What shows in the app
 
 - Saves Codex makes change the Canvas of the window showing the project, and the thrush moves to the Card being worked on.

@@ -62,7 +62,15 @@ table ToolCatalogRequest {}
 table CallIdRequest { conversation_id:string (required); name:string; arguments_json:string; project_id:string; }
 table CallId { id:string (required); }
 /// Call one Agent tool by name with arguments_json in a conversation of project_id's project.
-table ToolCallRequest { conversation_id:string (required); project_id:string; name:string (required); arguments_json:string (required); op_id:string (required); }
+table ToolCallRequest {
+  conversation_id:string (required);
+  project_id:string;
+  name:string (required);
+  arguments_json:string (required);
+  op_id:string (required);
+  /// External MCP session's immutable Card capabilities.
+  scope:HelperScope;
+}
 // Cancels only this connection's in-flight ToolCallRequest, including a queued
 // call. It interrupts the call's wait, not the project run it may have started.
 table ToolCallCancelRequest { request_id:ulong; }

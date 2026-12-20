@@ -28,6 +28,7 @@
 #include "host/layout_service.hh"
 #include "host/save.hh"
 #include "host/settings.hh"
+#include "host/skills.hh"
 #include "host/templates.hh"
 #include "host/version_text.hh"
 #include "tsugumi/client/client.hh"
@@ -605,6 +606,14 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
   const auto& inspected = confirmed ? base.tool_view : snapshot;
   const auto policy = ExclusionsFor(project, base);
   auto args = json::Object(arguments);
+  if (name == "probe") {
+    if (json::String(json::Get(args, "base_rev"),
+                     json::Get(args, "base_rev")) !=
+        std::to_string(base.revision))
+      throw Failure(FailureCode::revision_conflict,
+                    "Supply the current base_rev");
+    CheckEvaluationSources(policy, base, inspected, args);
+  }
   if (name == "run" && !args.contains("card")) args["card"] = WorkflowTrigger(base);
   if (name == "log_range") args.erase("live");
   const bool recorded = UsesRecordedDefinitions(name);
@@ -650,7 +659,24 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     for (const auto& path : json::Array(value.at("paths")))
       policy.Check(json::String(path));
   };
-  if (recorded && args.contains("run_id"))
+  if (name == "run" && args.contains("from_run")) {
+    if (json::Text(args, "from_run") == "latest") {
+      const auto history = json::Object(
+          RawProjectCall(project, "run_history",
+                         json::Encode(json::Members{{"card", args.at("card")},
+                                                    {"limit", "1"}}),
+                         stop));
+      const auto runs = json::Array(json::Get(
+          json::Object(json::Get(history, "value", "{}")), "runs", "[]"));
+      if (runs.empty())
+        throw Failure(FailureCode::not_found, "No previous run for this Card");
+      args["from_run"] = json::Get(
+          json::Object(json::Get(json::Object(runs.front()), "status")),
+          "run_id");
+    }
+    check_recorded(json::Text(args, "from_run"), args.at("card"));
+  }
+  if ((recorded || name == "probe") && args.contains("run_id"))
     check_recorded(json::Text(args, "run_id"), json::Get(args, "card"));
   const auto check_artifact = [&](const json::Members& artifact,
                                   std::string_view member = {}) {
@@ -1364,6 +1390,13 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                      {}},
           "", false, false};
     };
+    if (path == "manage-research-data.md") {
+      return {ToolResult{host::BundledSkill("builtin:manage-research-data"),
+                         false,
+                         {},
+                         {}},
+              "", false, false};
+    }
     if (path == "project-files.md")
       return reference(tsugumi_agent_project_files,
                        tsugumi_agent_project_files_size);
@@ -1421,12 +1454,25 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     const auto mode = json::Text(args, "mode");
     if (mode != "workflow" && mode != "experiment")
       throw Failure(FailureCode::invalid_request, "Choose workflow or experiment mode");
-    for (const auto* field : {"card", "propagate", "reuse_recorded", "inputs"})
+    for (const auto* field : {"reuse_recorded", "inputs"})
       if (args.contains(field))
-        throw Failure(FailureCode::invalid_request, "run starts at the root trigger; unexpected field: " + std::string(field));
+        throw Failure(FailureCode::invalid_request,
+                      "unexpected run field: " + std::string(field));
+    if (args.contains("card")) {
+      if (mode != "experiment")
+        throw Failure(FailureCode::invalid_request,
+                      "A Card start requires experiment mode");
+      args.try_emplace("propagate", "false");
+      args.try_emplace("from_run", json::Quote("latest"));
+      if (json::Text(args, "from_run").empty())
+        throw Failure(FailureCode::invalid_request, "Supply a recorded run ID");
+    } else if (args.contains("propagate") || args.contains("from_run") ||
+               args.contains("invocation")) {
+      throw Failure(FailureCode::invalid_request, "A partial start needs card");
+    }
     args.erase("mode");
     args["reuse_recorded"] = mode == "experiment" ? "true" : "false";
-    if (boundary && boundary->scoped()) {
+    if (boundary && boundary->scoped() && !args.contains("card")) {
       inspected = host::CaptureSaveBase(InspectProject(project, stop));
       args["card"] = WorkflowTrigger(*inspected);
     }
@@ -1458,7 +1504,9 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         call.name != "project_make_subgraph" &&
         call.name != "project_layout" && call.name != "project_delete_cards")
       boundary->Check(call.name, args, read);
-    if (boundary->scoped() && evaluates_card) {
+    if (boundary->scoped() && (evaluates_card || call.name == "probe")) {
+      if (!inspected)
+        inspected = host::CaptureSaveBase(InspectProject(project, stop));
       const auto reading = boundary->Reading(read);
       const auto rev = std::to_string(inspected->revision);
       if (json::UInt(json::String(rev, rev)) !=
@@ -1499,7 +1547,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                          call.name == "view_input" ||
                          call.name == "view_snapshot";
   const bool execution =
-      call.name == "view_input" || call.name == "run" || call.name == "run_cancel" ||
+      call.name == "view_input" || call.name == "run" || call.name == "probe" ||
+      call.name == "run_cancel" ||
       (call.name == "evaluate_nix" && json::Bool(json::Get(args, "build"))) ||
       call.name == "project_shell";
   const bool changes_project =
@@ -1541,7 +1590,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     folder_resource = folder.text(0);
   }
   host::StripOwnedFields(spec->mutating, args);
-  if (evaluates_card) {
+  if (evaluates_card || call.name == "probe") {
     // Repeated evaluations use the confirmed revision without a durable tool receipt.
     auto result = ProjectCall(project, call.name, json::Encode(args), stop,
                               inspected ? &*inspected : nullptr);
@@ -1633,7 +1682,12 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   // Reissuing it after a daemon restart may execute it a second time.
   std::string result;
   std::vector<std::string> file_resources;
-  if (prior_approval) {
+  if (call.name == "prefetch") {
+    if (interrupted)
+      throw Failure(FailureCode::outcome_unknown,
+                    "Check prefetch status before repeating this operation");
+    result = Prefetch(request, record, digest, op_id, stop);
+  } else if (prior_approval) {
     // Resume the approved attempt directly. An unapproved retry could now
     // succeed if the on-disk permission widening disappeared while waiting.
     result = LayoutToolFailure(FailureCode::approval_required,
@@ -1734,8 +1788,8 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
              call.name == "project_make_subgraph" ||
              call.name == "project_layout" ||
              call.name == "project_delete_cards" ||
-             call.name == "template_copy" ||
-             call.name == "template_add" || call.name == "template_import" ||
+             call.name == "template_copy" || call.name == "template_add" ||
+             call.name == "template_import" ||
              call.name == "nix_path_lock_update") {
     result = EditProjectTool(project, call, args, op_id, boundary,
                              interrupted, stop);

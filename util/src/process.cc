@@ -26,6 +26,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
@@ -345,6 +346,18 @@ pid_t spawn(const Spec& spec) {
                              std::strerror(child_err.err));
   }
   return pid;
+}
+
+auto executable(const std::string& name, const std::string& path)
+    -> std::string {
+  std::istringstream dirs(path);
+  std::string dir;
+  while (std::getline(dirs, dir, ':')) {
+    const auto candidate = std::filesystem::path(dir) / name;
+    if (candidate.is_absolute() && ::access(candidate.c_str(), X_OK) == 0)
+      return candidate.string();
+  }
+  throw std::runtime_error(name + " was not found on PATH");
 }
 
 auto inherited_env() -> std::vector<std::string> {

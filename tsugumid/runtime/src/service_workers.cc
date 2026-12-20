@@ -458,6 +458,34 @@ auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
   return result;
 }
 
+void Service::prefetch(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_PrefetchRequest();
+  const auto worker = r->worker()->str();
+  auto targets = remote_targets(req.connection_stop);
+  auto selected = std::ranges::find(targets, worker, &RemoteTarget::id);
+  if (selected == targets.end() || packed_builds())
+    throw Failed(FailureKind::unsupported,
+                 "Unavailable prefetch worker: " + worker);
+  if (!selected->available)
+    throw Failed(FailureKind::unsupported, selected->unavailable_reason);
+  D::PrefetchBatchT batch;
+  r->batch()->UnPackTo(&batch);
+  D::PrefetchPageT page;
+  try {
+    page = worker == kLocalExecutionService
+               ? prefetch_queue_.request(project_id(), batch)
+               : remote_jobs_.prefetch(*selected, std::move(batch),
+                                       req.connection_stop);
+  } catch (const std::exception& error) {
+    throw Failed(FailureKind::invalid_request, error.what());
+  }
+  FBB b;
+  const auto result =
+      R::CreatePrefetchResult(b, D::PrefetchPage::Pack(b, &page));
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::PrefetchResult,
+                         result.Union()));
+}
+
 void Service::worker_probe_measure(RequestIn& req) {
   const auto* request =
       project_request(req)->value_as_WorkerProbeMeasureRequest();

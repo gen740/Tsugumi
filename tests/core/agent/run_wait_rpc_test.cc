@@ -46,7 +46,10 @@ TEST_F(AgentProjectFixture,
             JsonString(whole, "/value/run/run_id"))
       << record;
   EXPECT_EQ(Tool(conversation, "run",
-      "{\"base_rev\":" + Quote(revision) + R"(,"mode":"experiment","card":"knn"})").Code(), "invalid_request");
+                 "{\"base_rev\":" + Quote(revision) +
+                     R"(,"mode":"workflow","card":"knn"})")
+                .Code(),
+            "invalid_request");
   EXPECT_EQ(Tool(conversation, "run",
       "{\"base_rev\":" + Quote(revision) + R"(,"mode":"other"})").Code(), "invalid_request");
 }

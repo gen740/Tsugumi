@@ -509,6 +509,12 @@ auto NixRunner::configure_plan(NixCall& call, const BuildRequest& req) -> void {
       !call.views_only && req.target.needs_worker(native_system());
   try {
     configure_call(call, *req.doc, node);
+    if (!req.trial_script.empty()) {
+      call.args = "(" + call.args +
+                  ") // { trialScript = " + nix_quote(req.trial_script) + "; }";
+      call.definition_key = crypto::sha256_hex(call.definition_key +
+                                               "\ntrial\n" + req.trial_script);
+    }
   } catch (const Failed&) {
     throw;
   } catch (const std::exception& error) {
@@ -621,7 +627,10 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
     if (req.on_phase) req.on_phase(building ? Phase::build : Phase::evaluate);
   };
   const std::string prefix =
-      (views_only ? "views-" : (req.probe_only ? "probe-" : "")) +
+      (views_only
+           ? "views-"
+           : (req.probe_only ? "probe-"
+                             : (!req.trial_script.empty() ? "trial-" : ""))) +
       root_prefix(node.path);
   NixResult res;
   configure_plan(call, req);
@@ -686,6 +695,7 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
   plan.implementation_labels = res.implementation_labels;
   auto& build = plan.common;
   build.card_probe = req.probe_only;
+  build.trial = !req.trial_script.empty();
   build.preparation_ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - budget_start - transfer_time)

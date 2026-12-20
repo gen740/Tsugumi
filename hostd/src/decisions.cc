@@ -61,7 +61,8 @@ auto Decisions::Preview(const Tsugumi::HostState::OperationApprovalT& approval)
 
 auto Decisions::Summary(const Tsugumi::HostState::OperationApprovalT& approval)
     -> std::string {
-  return approval.tool + " gives Cards: " +
+  return (approval.tool == "prefetch" ? std::string{}
+                                      : approval.tool + " gives Cards: ") +
          (approval.permissions | std::views::join_with(std::string_view(", ")) |
           std::ranges::to<std::string>());
 }
