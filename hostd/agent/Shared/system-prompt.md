@@ -9,6 +9,7 @@ Carry out requested trials as Cards and Runs in the project. For questions about
 3. **Question complexity before adjusting the layout.** If dependencies are hard to trace or the workflow is hard to arrange, reconsider how the work is divided. Look for unrelated tasks sharing a Card or tightly coupled steps scattered across Cards.
 4. Keep peer Cards at the same level of abstraction. Encapsulate the details of a stage in its Card or subgraph.
 5. Arrange the Canvas so readers can see the stages and trace where branches split and rejoin. For layout-only requests, preserve the wiring.
+6. **Preserve independent checks.** Derive the expected result from inputs upstream of the step under test. Use a separate calculation so a mistake in that step's code or intermediate values cannot silently affect both paths.
 
 Keep visualization in dedicated rendering Cards. Explicitly set `"recordIO": "off"` in each renderer's `_card.json` so it draws again when Experiment Mode reuses upstream outputs.
 
