@@ -189,17 +189,25 @@ int Reply(const QStringList& args) {
     const auto msg = QJsonDocument::fromJson(input.readAll()).object();
     if (msg.contains("display")) {
       const auto prompt = msg["text"].toString();
-      if (!prompt.contains("the root workflow") ||
-          msg["display"].toString().isEmpty() ||
+      if (prompt.isEmpty() || msg["display"].toString().isEmpty() ||
           msg.contains("selected_cards") || msg["turn_id"].toString().isEmpty())
         return 2;
+      // Check the selected IDs and request type against the bundled templates.
+      QFile file(":/requests.json");
+      if (!file.open(QIODevice::ReadOnly)) return 2;
+      const auto requests = QJsonDocument::fromJson(file.readAll()).object();
+      const auto expected = [&](const QString& kind, const QString& list) {
+        return requests[kind]["text"]
+            .toString()
+            .replace("{where}", requests["draft"]["root"].toString())
+            .replace("{list}", list);
+      };
       QString title;
-      if (prompt.startsWith("Apply the user's comments") &&
-          prompt.endsWith("\n- second"))
+      if (prompt == expected("comments", "- second"))
         title = "Comments";
-      else if (prompt.endsWith("\n- first\n- second"))
+      else if (prompt == expected("draft", "- first\n- second"))
         title = "Both";
-      else if (prompt.endsWith("\n- first"))
+      else if (prompt == expected("draft", "- first"))
         title = "One";
       else
         return 2;
