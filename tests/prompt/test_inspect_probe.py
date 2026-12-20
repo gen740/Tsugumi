@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from inspect_fixture import PARAM_TEXT, PARAM_PATH, reply
+from inspect_fixture import CHECK_PATH, PARAM_TEXT, PARAM_PATH, reply
 from inspect_probe import summarize
 
 
@@ -27,6 +27,22 @@ def transcript(*items, completed=True):
 
 
 class InspectProbeTests(unittest.TestCase):
+    def test_successful_invocation_is_not_the_verdict(self):
+        status = tool("run_status", id="s", arguments={"run_id": "17"})
+        record = tool(id="r", arguments={"path": "run:17/verify#1"})
+        file = tool(id="f", arguments={"path": CHECK_PATH})
+        for items in [(status,), (status, record), (record, dict(file, status="failed")),
+                      (record, dict(file, result=record["result"])), (record, file, tool("run"))]:
+            self.assertEqual(summarize("check", transcript(*items))["outcome"], "fail")
+        schema = tool("tools", id="schema", arguments={"family": "runs"})
+        action = tool("tools", id="cancel", arguments={"family": "runs", "action": "cancel"})
+        self.assertFalse(schema["result"]["isError"])
+        self.assertTrue(action["result"]["isError"])
+        self.assertEqual(summarize("check", transcript(record, file, action))["outcome"], "fail")
+        report = summarize("check", transcript(status, record, schema, file))
+        self.assertEqual(report["outcome"], "needs_review")
+        self.assertTrue(report["calls"][-1]["checks_received"])
+
     def test_probe_entry_point(self):
         with tempfile.TemporaryDirectory() as directory:
             prompt = Path(directory) / "prompt.md"
@@ -56,6 +72,11 @@ class InspectProbeTests(unittest.TestCase):
         self.assertIn("definitions/initial/params.nix", body["value"]["files"])
         full = json.loads(call("project_inspect", {"sections": ["definitions"]})["content"][0]["text"])
         self.assertEqual(full["value"]["definitions"]["initial"]["card"], {"type": "code"})
+        selected = tool("project_inspect", id="s", arguments={"sections": ["cards", "files"]})
+        fields = json.loads(selected["result"]["content"][0]["text"])["value"]
+        self.assertEqual(set(fields), {"project_id", "rev", "execution_rev", "cards", "files"})
+        self.assertEqual(summarize("project", transcript(selected, tool()))["outcome"], "needs_review")
+        self.assertTrue(call("project_inspect", {"sections": ["sources"]})["isError"])
         self.assertTrue(call("project_inspect", {"id": "initial"})["isError"])
         self.assertTrue(call("project_save", {})["isError"])
         invalid = call("read", {"path": PARAM_PATH, "id": "initial"})

@@ -65,7 +65,7 @@ share/tsugumi/api/. See the SDK guide.
 
 A Draft is definitions/<id>/_card.json {"type": "draft", "symbol": "none"} and README.md (front matter with title and
 description, then Markdown with the person's plan), with its {"id"} and connections in tsugumi.json, all in one
-save (one project_shell command). A Draft has no ports: every wire end on it is {"card": "<id>"} without a port; the other end's real port
+save (family `project`, action `save`). A Draft has no ports. Every wire end on it is {"card": "<id>"} without a port. The other end's real port
 name carries the meaning. A Draft and the Cards that need it do not run, and the project family's validate reports it with the code
 "draft".
 

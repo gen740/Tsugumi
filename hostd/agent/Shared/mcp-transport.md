@@ -1,4 +1,4 @@
-The project is open in Tsugumi, where the person watches saves and runs.
-- Saves granting network, host folders, secrets, or looser isolation return `decision_required` without saving. Report what waits and stop; the error gives `agent_decision_list` args to check approval, then retry the same call.
-- For an isolated helper, use a fresh MCP session and pass `scope` on the first open with all three arrays `read_cards`, `write_cards` and `run_cards`. Its upstream dependencies are readable. One session stays bound to that project and scope.
+The project is open in Tsugumi. Changes are saved to the person's project.
+- On `decision_required`, tell the person which operation awaits approval. Use the supplied `agent_decision_list` arguments to check the decision. Retry the identical call only after approval.
+- For an isolated helper, use a fresh MCP session and pass `scope` on the first open with all three arrays `read_cards`, `write_cards` and `run_cards`. Upstream dependencies of readable Cards are readable. The session stays bound to that project and scope.
 - Call `tsugumi_close` when done.

@@ -5,7 +5,7 @@ description: Run a workflow, try one Code Card, or inspect saved inputs with a t
 
 # Run a trial
 
-Get `base_rev` from `project_inspect`. After an edit, check `tools` with family `project` and action `validate`.
+Use the latest `rev` returned by a save or `project_inspect` as `base_rev`. A layout change advances `rev` even when `execution_rev` stays the same. After editing, validate with `tools` (family `project`, action `validate`).
 
 - For a full trial, call `run` with `mode: "workflow"`. Use `"experiment"` to reuse matching recorded outputs while exploring. Omit `card` to follow the root Trigger.
 - To execute one Code Card fresh, use `mode: "experiment"`, `card: "group/fit"` and `from_run: "17"`. This creates a Run and stops at that Card unless `propagate` is true. Use `run_status` to follow a Run and `reference:project-files.md` for logs.

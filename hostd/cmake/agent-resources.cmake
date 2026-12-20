@@ -2,6 +2,24 @@
 # lifetimes. Frontends use the separate agent.fbs and host.fbs contracts.
 set(_agent_prompts "")
 set(_shared_dir ${PROJECT_SOURCE_DIR}/hostd/agent/Shared)
+
+# Use the UI labels in the Guide's instructions. Tool calls still use control IDs.
+set(_dictionary ${PROJECT_SOURCE_DIR}/ui/shared/i18n/en.json)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_shared_dir}/agent.json ${_dictionary})
+file(READ ${_dictionary} _translations)
+file(READ ${_shared_dir}/agent.json _catalog)
+string(JSON _controls GET "${_catalog}" guide controls)
+string(JSON _count LENGTH "${_controls}")
+math(EXPR _last "${_count} - 1")
+set(guide_labels "")
+foreach(i RANGE ${_last})
+  string(JSON _id GET "${_controls}" ${i} id)
+  string(JSON _ja GET "${_controls}" ${i} label)
+  string(JSON _en GET "${_translations}" "${_ja}")
+  string(APPEND guide_labels "\n- `${_id}` | ${_ja} | ${_en}")
+endforeach()
+configure_file(${_shared_dir}/guide-prompt.md ${CMAKE_CURRENT_BINARY_DIR}/guide-prompt.md @ONLY)
+
 file(GLOB _research_skills CONFIGURE_DEPENDS RELATIVE ${_shared_dir} ${_shared_dir}/research-skills/*.md)
 set(_skills demo-skill.md review-skill.md rerun-compare-skill.md helpers-skill.md ${_research_skills})
 set(_skill_declarations "")
@@ -18,15 +36,18 @@ foreach(file system-prompt.md guide-prompt.md compaction-prompt.md project-files
       "      {\"builtin:${name}\", {reinterpret_cast<const char*>(tsugumi_agent_${symbol}), tsugumi_agent_${symbol}_size}},\n")
   endif()
   set(output ${CMAKE_CURRENT_BINARY_DIR}/agent_${symbol}.cc)
+  set(prompt_input ${_shared_dir}/${file})
   set(prompt_options "")
   if(prompt STREQUAL "system-prompt")
     set(prompt_options "-DSTRIP_LINE=<!-- End of shared MCP rules -->")
+  elseif(prompt STREQUAL "guide-prompt")
+    set(prompt_input ${CMAKE_CURRENT_BINARY_DIR}/${file})
   endif()
   add_custom_command(OUTPUT ${output}
-    COMMAND ${CMAKE_COMMAND} ${prompt_options} -DINPUT=${_shared_dir}/${file}
+    COMMAND ${CMAKE_COMMAND} ${prompt_options} -DINPUT=${prompt_input}
       -DOUTPUT=${output} -DSYMBOL=tsugumi_agent_${symbol}
       -P ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
-    DEPENDS ${_shared_dir}/${file} ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${prompt_input} ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
     VERBATIM)
   list(APPEND _agent_prompts ${output})
 endforeach()

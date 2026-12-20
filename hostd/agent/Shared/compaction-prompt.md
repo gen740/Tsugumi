@@ -22,7 +22,7 @@ with nothing to say.
 What the person wants done. List several items when the conversation covers several tasks.
 
 ## Constraints & Preferences
-Requirements, limits and preferences the person stated.
+Requirements, limits and preferences the person stated. Preserve the scope of approvals and any pending decisions.
 
 ## Progress
 ### Done
@@ -40,10 +40,11 @@ Facts needed to continue that cannot be recovered easily.
 
 Rules:
 - One short line per item.
-- Keep file paths, function names, commands and error messages exactly as they were written.
+- Preserve exact identifiers, paths and diagnostic excerpts needed to continue. Omit secrets and large payloads.
 - Name Cards, runs, invocations, artifacts and tool calls by their IDs. For anything that can be fetched again, give
   its ID instead of copying it; a tool call's full output is read with read result:<call_id>.
-- Keep what was observed apart from what was assumed. Never invent results.
+- Distinguish requested actions from confirmed changes. For a pending operation keep its ID and last observed state so the next model can check it before retrying.
+- For results keep the baseline, Run mode, any reuse or partial execution, and failed or missing checks. Separate observations from assumptions.
 - Do not call tools and do not answer the person.
 
 # Nudge

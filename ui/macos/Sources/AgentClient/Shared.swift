@@ -16,10 +16,10 @@ extension Shared {
     "draftRequest": {
       "root": "the root workflow",
       "child": "the child workflow {scope}",
-      "text": "Implement these Draft Cards in {where}, keeping their ids and matching their README and wires (see reference:cards.md). Save files and rebound wires together, verify with project.validate, run from the trigger Card, and read each result (run:<id>/<card>).\n{list}"
+      "text": "Implement these Draft Cards in {where}. Preserve their IDs and README files. Follow reference:cards.md to save sources and rebind wires together. Validate with tools (family project, action validate). If runnable, run from the root trigger in workflow mode and read each requested Card's result (run:<id>/<card>). Report any Cards that did not run.\n{list}"
     },
     "commentRequest": {
-      "text": "Apply the user's comments in {where} (ignore finding=true), keeping ids/wiring unless asked to add or split Cards. Implement any Draft per its comments. Resolve applied comments in _comments.json (\"resolved\": true, one-line \"resolution\" in the user's language) in the same save; leave others open and explain why. See reference:cards.md. Validate with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
+      "text": "Apply open requests on the listed Cards in {where}. Skip findings (finding=true) and resolved comments. Preserve IDs and wiring unless a request requires changes. For Drafts follow reference:cards.md. In the same save, mark only applied comments in _comments.json with \"resolved\": true and a one-line \"resolution\" in the user's language. Explain any remaining requests. Validate with tools (family project, action validate). For executable changes, run the affected work and read each result (run:<id>/<card>).\n{list}"
     }
   },
   "connections": {
