@@ -3,7 +3,7 @@
   scope,
   viewsOnly ? false,
   probeOnly ? false,
-  trialScript ? null,
+  trialPackages ? null,
   expressionOnly ? false,
 }:
 let
@@ -57,7 +57,8 @@ let
     }) scope.cards
   );
   arguments = argumentsFor scope.self;
-  self = import (/. + scope.self.definition) arguments;
+  self =
+    if trialPackages == null then import (/. + scope.self.definition) arguments else { run = trial; };
   unknown = builtins.filter (
     key:
     !(builtins.elem key [
@@ -115,54 +116,49 @@ let
       ]
     else
       throw "run must be a derivation or a list of labelled derivations";
-  # A lightweight output over the original closure. Retain the interpreter,
-  # packages, tools and generated input readers. A trial has no output ports.
+  # Only the pinned package set and command names affect the shell.
+  # The worker supplies the script and recorded values in private scratch.
   trial =
-    original:
     let
       pkgs = import <nixpkgs> { };
-      snippet = pkgs.writeText "trial.py" trialScript;
+      package =
+        name:
+        let
+          value = pkgs.lib.attrByPath (pkgs.lib.splitString "." name) null pkgs;
+        in
+        if isDerivation value then value else throw "Expected a nixpkgs package: ${name}";
+      path = pkgs.lib.makeBinPath (
+        [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.flatbuffers
+        ]
+        ++ map package trialPackages
+      );
     in
-    pkgs.runCommand "tsugumi-python-trial" { } ''
-      lib=${original}/lib
-      test -f "$lib/python-source/main.py" && test -f "$lib/python/card.py" || {
-        echo "probe needs a tsugumi-kit Python Card" >&2
-        exit 1
+    pkgs.writeShellScriptBin "tsugumi-trial" ''
+      set -euo pipefail
+      export PATH=${path}
+      export TSUGUMI_PARAMS="$PWD/params.json"
+      export TSUGUMI_INPUTS="$PWD/inputs"
+
+      input_json() {
+        local dir="$TSUGUMI_INPUTS/$1"
+        flatc --json --strict-json --defaults-json --raw-binary -o "$dir" "$dir/schema.bfbs" -- "$dir/value.bin" || return
+        cat "$dir/value.json"
       }
-      mkdir -p "$out/lib/python" "$out/lib/python-source"
-      cp "$lib/card.so" "$out/lib/card.so"
-      for file in "$lib"/*; do
-        case "$(basename "$file")" in
-          python|python-source|card.so) continue ;;
-        esac
-        ln -s "$file" "$out/lib/"
-      done
-      if test -d ${original}/bin; then ln -s ${original}/bin "$out/bin"; fi
-      cp -rs "$lib/python/." "$out/lib/python/"
-      cp -rs "$lib/python-source/." "$out/lib/python-source/"
-      rm "$out/lib/python/card.py" "$out/lib/python-source/main.py"
-      cat "$lib/python/card.py" > "$out/lib/python/card.py"
-      printf '\n_outputs = ()\n' >> "$out/lib/python/card.py"
-      cat > "$out/lib/python-source/main.py" <<'PY'
-      from card import Artifact, Output, params
-      from pathlib import Path
-      import sys
+      show_png() {
+        if [[ ! -f "$1" ]] || (( $(stat -c %s -- "$1") > 131072 )) ||
+           [[ $(od -An -tx1 -N8 -- "$1" | tr -d ' \n') != 89504e470d0a1a0a ]]; then
+          echo 'show_png expects a PNG file up to 128 KiB' >&2
+          return 1
+        fi
+        printf '\nTSUGUMI_PROBE_PNG '
+        base64 -w0 < "$1"
+        printf '\n'
+      }
 
-      def show_png(png):
-          import base64
-          if len(png) > 131072 or not png.startswith(b'\x89PNG\r\n\x1a\n'):
-              raise ValueError("show_png expects PNG bytes up to 128 KiB")
-          print("\nTSUGUMI_PROBE_PNG " + base64.b64encode(png).decode("ascii"), flush=True)
-
-      def run(input):
-          env = dict(globals(), input=input)
-          try:
-              exec(compile(Path('${snippet}').read_bytes(), 'probe.py', 'exec'), env)
-          finally:
-              sys.stdout.flush()
-              sys.stderr.flush()
-          return object.__new__(Output)
-      PY
+      source ./trial.sh
     '';
   declarations = self.views or [ ];
   viewOf =
@@ -221,7 +217,7 @@ else
     # The C++ evaluator transfers this string and its derivation context to
     # the trusted plan builder. It never passes a Card value through as code.
     plan = builtins.toJSON {
-      runs = map (r: if trialScript == null then "${r.run}" else "${trial r.run}") runs;
-      views = if probeOnly || trialScript != null then [ ] else map viewOf declarations;
+      runs = map (r: "${r.run}") runs;
+      views = if probeOnly then [ ] else map viewOf declarations;
     };
   }

@@ -5,6 +5,7 @@
 
 #include <format>
 #include <fstream>
+#include <ranges>
 #include <sstream>
 
 #include "nix_eval.hh"
@@ -91,7 +92,8 @@ std::string root_prefix(const CardPath& card) {
   return out + "-" + crypto::sha256_hex(k).substr(0, 8) + "--";
 }
 
-auto project_pins(const Document& doc, const Store& store, const Node& node)
+auto project_pins(const Document& doc, const Store& store, const Node& node,
+                  std::string_view only = {})
     -> std::pair<LockedNixPath, std::string> {
   const auto path = node.project_dir + "tsugumi.lock";
   LockedNixPath entries;
@@ -111,6 +113,7 @@ auto project_pins(const Document& doc, const Store& store, const Node& node)
   json::Members identity;
   for (const auto& declaration : node.nix_path) {
     const auto& name = declaration.name;
+    if (!only.empty() && name != only) continue;
     const auto line = entries.find(name);
     if (line == entries.end() || line->second.url != declaration.url)
       throw std::runtime_error("nixPath " + json::Quote(name) +
@@ -350,16 +353,12 @@ auto checked_evaluation(const stdfs::path& project, const Document& doc,
   verify_definitions(project, doc, call);
   return result;
 }
-}  // namespace
 
-auto NixRunner::configure_call(NixCall& call, const Document& doc,
-                               const Node& node, bool expression_only) -> void {
+auto configure_card_sources(NixCall& call, const Document& doc,
+                            const Node& node, const stdfs::path& root,
+                            const std::string& project_key,
+                            bool expression_only, crypto::Sha256& key) -> void {
   const auto& graph = *doc.resolution;
-  auto [entries, project_key] = project_pins(doc, svc_.store(), node);
-  call.locked_nix_path = std::move(entries);
-
-  const auto root = stdfs::canonical(svc_.store().root());
-  crypto::Sha256 key;
   const auto prepare = [&](const Node& owner) -> json::Members {
     const auto card = path_key(owner.path);
     crypto::Sha256 source_hash;
@@ -421,7 +420,6 @@ auto NixRunner::configure_call(NixCall& call, const Document& doc,
     }
   }
   call.definition_dir = json::Text(self, "definition");
-  call.card = path_key(node.path);
   call.args =
       "{ scope = builtins.fromJSON " +
       nix_quote(json::Encode(json::Members{{"cards", json::Encode(cards)},
@@ -429,9 +427,37 @@ auto NixRunner::configure_call(NixCall& call, const Document& doc,
       (call.views_only ? "; viewsOnly = true" : "") +
       (call.probe_only ? "; probeOnly = true" : "") +
       (expression_only ? "; expressionOnly = true" : "") + "; }";
+}
+}  // namespace
+
+auto NixRunner::configure_call(
+    NixCall& call, const Document& doc, const Node& node, bool expression_only,
+    const std::optional<std::vector<std::string>>& trial_packages) -> void {
+  auto [entries, project_key] =
+      project_pins(doc, svc_.store(), node, trial_packages ? "nixpkgs" : "");
+  call.locked_nix_path = std::move(entries);
   call.nix_dir = nix_dir_;
   call.core_nixpkgs = {"github:NixOS/nixpkgs", TSUGUMI_CARD_NIXPKGS_REV,
                        TSUGUMI_CARD_NIXPKGS_NARHASH, ""};
+  call.card = path_key(node.path);
+  crypto::Sha256 key;
+  if (trial_packages) {
+    // Scripts, parameters and data travel with the call. The shell never
+    // evaluates the Card or needs access to any of its source directories.
+    for (const auto& diagnostic : node.diags)
+      if (diagnostic.code == Tsugumi::Data::DiagnosticCode::invalid_param)
+        throw std::runtime_error(diagnostic.message);
+    const auto list =
+        json::Encode(*trial_packages | std::views::transform(json::Quote));
+    call.args = "{ scope = {}; trialPackages = builtins.fromJSON " +
+                nix_quote(list) + "; }";
+    key.update(project_key);
+    key.update(call.args);
+  } else {
+    configure_card_sources(call, doc, node,
+                           stdfs::canonical(svc_.store().root()), project_key,
+                           expression_only, key);
+  }
   key.update(json::Quote(call.core_nixpkgs.rev));
   key.update(json::Quote(call.core_nixpkgs.nar_hash));
   key.update(call.needs_worker ? "worker" : "no-worker");
@@ -508,13 +534,7 @@ auto NixRunner::configure_plan(NixCall& call, const BuildRequest& req) -> void {
   call.needs_worker =
       !call.views_only && req.target.needs_worker(native_system());
   try {
-    configure_call(call, *req.doc, node);
-    if (!req.trial_script.empty()) {
-      call.args = "(" + call.args +
-                  ") // { trialScript = " + nix_quote(req.trial_script) + "; }";
-      call.definition_key = crypto::sha256_hex(call.definition_key +
-                                               "\ntrial\n" + req.trial_script);
-    }
+    configure_call(call, *req.doc, node, false, req.trial_packages);
   } catch (const Failed&) {
     throw;
   } catch (const std::exception& error) {
@@ -523,10 +543,12 @@ auto NixRunner::configure_plan(NixCall& call, const BuildRequest& req) -> void {
   }
 }
 
-auto NixRunner::evaluate_plan(const Document& doc, const NixCall& call,
+auto NixRunner::evaluate_plan(const BuildRequest& req, const NixCall& call,
                               bool allow_unbuilt) -> NixResult {
   const auto key = call.evaluation_key();
-  const auto card = std::tuple{call.card, call.system, call.probe_only};
+  const auto& doc = *req.doc;
+  const auto card = std::tuple{call.card, call.system, call.probe_only,
+                               req.trial_packages.has_value()};
   std::optional<NixResult> earlier;
   {
     std::lock_guard l(evaluations_mu_);
@@ -572,7 +594,7 @@ auto NixRunner::dependencies(const BuildRequest& req) -> CardDependencies {
   configure_plan(call, req);
   try {
     const auto busy = evaluator().busy();
-    auto result = evaluate_plan(*req.doc, call, true);
+    auto result = evaluate_plan(req, call, true);
     auto closure = evaluator().realised_closure(call, result);
     return {std::move(result.derivation), std::move(closure)};
   } catch (const Failed&) {
@@ -627,10 +649,9 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
     if (req.on_phase) req.on_phase(building ? Phase::build : Phase::evaluate);
   };
   const std::string prefix =
-      (views_only
-           ? "views-"
-           : (req.probe_only ? "probe-"
-                             : (!req.trial_script.empty() ? "trial-" : ""))) +
+      (views_only ? "views-"
+                  : (req.probe_only ? "probe-"
+                                    : (req.trial_packages ? "trial-" : ""))) +
       root_prefix(node.path);
   NixResult res;
   configure_plan(call, req);
@@ -648,7 +669,7 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
       const auto busy = evaluator().busy();
       call.root_dir = gcroots_dir();
       call.root_prefix = prefix;
-      res = evaluate_plan(*req.doc, call, req.probe_only);
+      res = evaluate_plan(req, call, req.probe_only);
       if (req.on_plan) req.on_plan(res.implementation_count);
       if (req.probe_only) {
         if (res.implementation_count == 0 ||
@@ -695,7 +716,6 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
   plan.implementation_labels = res.implementation_labels;
   auto& build = plan.common;
   build.card_probe = req.probe_only;
-  build.trial = !req.trial_script.empty();
   build.preparation_ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - budget_start - transfer_time)

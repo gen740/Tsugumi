@@ -25,6 +25,7 @@ struct CatalogTool {
   bool host = false;
   bool mutating = false;
   bool has_origin = false;
+  bool takes_card_path = false;
 };
 
 enum class ModelRole { Main, Helper, ScopedHelper, Guide };

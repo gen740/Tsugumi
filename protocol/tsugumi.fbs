@@ -628,13 +628,16 @@ table RunRequest {
   invocation:uint64 = null (id: 8);
 }
 
-/// -> ProbeResult. Try Python code in the current Python Card environment with saved input and params. No outputs, project edits or run history.
+/// -> ProbeResult. Run a temporary Bash script against a Code Card's saved inputs with its locked nixpkgs and current params. No outputs, edits or Run.
 table ProbeRequest {
   base_rev:uint64 = null (id: 0);
   card:Tsugumi.Data.CardPath (id: 1, required);
   run_id:string (id: 2, required);
   invocation:uint64 = null (id: 3);
-  code:string (id: 4, required, trace_secret);
+  /// Bash in fresh scratch. Use input_json PORT, $TSUGUMI_INPUTS/PORT/{value.bin,schema.bfbs,artifacts/0}, $TSUGUMI_PARAMS (JSON file) and show_png FILE (128 KiB).
+  script:string (id: 4, required, trace_secret);
+  /// Extra executable packages by nixpkgs attribute path, e.g. ["python3","jq"]. Includes Bash, coreutils and flatc.
+  pkgs:[string] (id: 5);
 }
 table ProbeResult {
   run_id:string (id: 0, required);

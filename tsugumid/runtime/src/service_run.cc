@@ -18,8 +18,10 @@
 #include "service.hh"
 #include "tsugumi/document/schema_id.hh"
 #include "tsugumi/protocol/log_range.hh"
+#include "tsugumi/protocol/worker_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
@@ -296,10 +298,24 @@ void Service::run(RequestIn& req) {
 
 void Service::probe(RequestIn& req) {
   const auto* r = project_request(req)->value_as_ProbeRequest();
-  if (packed_builds() || !r->base_rev() || !r->code()->size() ||
-      r->code()->size() > 65536 || r->code()->string_view().contains('\0'))
+  namespace W = Tsugumi::Worker;
+  if (packed_builds() || !r->base_rev() || !r->script()->size() ||
+      r->script()->size() > 65536 || r->script()->string_view().contains('\0'))
     throw Failed(FailureKind::invalid_request,
-                 "A project probe needs base_rev and 1..65536 bytes of Python");
+                 "A project probe needs base_rev and 1..65536 bytes of Bash");
+  std::vector<std::string> packages;
+  if (const auto* names = r->pkgs()) {
+    for (const auto* name : *names) {
+      const auto attr = name->string_view();
+      if (attr.empty() || attr.starts_with('.') || attr.ends_with('.') ||
+          attr.contains("..") ||
+          attr.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS"
+                                 "TUVWXYZ0123456789_.+-") != attr.npos)
+        throw Failed(FailureKind::invalid_request,
+                     "Expected a nixpkgs attribute path");
+      packages.emplace_back(attr);
+    }
+  }
   const auto doc = store_->current();
   check_at_rev(r->base_rev(), *doc);
   const auto path = wire::card_arg(r->card());
@@ -307,6 +323,25 @@ void Service::probe(RequestIn& req) {
   auto record = recorded_start(*history_, *doc->resolution, path,
                                r->run_id()->str(), r->invocation());
   Node node = *doc->resolution->find(path);
+  W::TrialT trial;
+  trial.script = r->script()->str();
+  json::Members params;
+  for (const auto& param : node.settings.params)
+    params.emplace(param.parameter.name, param.recorded_value);
+  trial.params_json = json::Encode(params);
+  for (const auto& value : record.inputs) {
+    auto input = std::make_unique<W::TrialInputT>();
+    input->bfbs.assign_range(value.type->bfbs);
+    for (const auto& ref : History::output_artifacts({&value, 1})) {
+      auto artifact = std::make_unique<W::TrialArtifactT>();
+      artifact->id =
+          std::make_unique<ArtifactId>(flatbuffers::span<const uint8_t, 16>(
+              reinterpret_cast<const uint8_t*>(ref.id.data()), 16));
+      artifact->field = ref.value_path;
+      input->artifacts.push_back(std::move(artifact));
+    }
+    trial.inputs.push_back(std::move(input));
+  }
   // Only the Nix environment and explicit inputs carry over. A snippet
   // cannot inherit a Card's grants, secrets, resident process or outputs.
   node.outputs.clear();
@@ -351,11 +386,8 @@ void Service::probe(RequestIn& req) {
   request.cancel = stop.get_token();
   request.max_implementations = 1;
   auto prepared = prepare_execution(node, scratch, request);
-  request.trial_script = r->code()->str();
+  request.trial_packages = std::move(packages);
   const auto plan = nix().build(request);
-  if (plan.implementations.size() != 1)
-    throw Failed(FailureKind::invalid_request,
-                 "probe requires one Python implementation");
   prepared->stage(cancelled);
   const RunSecrets secrets;
   std::mutex mutex;
@@ -389,7 +421,9 @@ void Service::probe(RequestIn& req) {
                          limit + 1,
                          {},
                          {},
-                         stop.get_token()});
+                         stop.get_token(),
+                         {},
+                         &trial});
   FBB b;
   const auto failure = result.failure ? wire::failure(b, *result.failure)
                                       : flatbuffers::Offset<D::Failure>{};

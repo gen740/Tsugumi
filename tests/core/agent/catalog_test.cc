@@ -309,10 +309,9 @@ TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
   const Catalog catalog;
   std::vector<std::string> names;
   for (const auto& spec : catalog.ModelSpecs()) names.push_back(spec.name);
-  EXPECT_EQ(names,
-            (std::vector<std::string>{
-                "read", "edit", "project_shell", "project_inspect", "run",
-                "probe", "prefetch", "run_status", "delegate", "tools"}));
+  EXPECT_EQ(names, (std::vector<std::string>{
+                       "read", "edit", "project_shell", "project_inspect",
+                       "run", "run_status", "delegate", "tools"}));
   for (const auto& spec : catalog.ModelSpecs()) {
     EXPECT_FALSE(spec.input_schema.contains("timeout_ms")) << spec.name;
     EXPECT_FALSE(spec.input_schema.contains("\"inputs\"")) << spec.name;
@@ -379,11 +378,18 @@ TEST(AgentCatalog, EditAndRunTakeTheirShortForms) {
   EXPECT_TRUE(schema.at("required").contains(R"("mode")"));
   for (const auto* field : {"card", "propagate", "from_run", "invocation"})
     EXPECT_TRUE(fields.contains(field));
-  for (const auto* name : {"run", "probe"}) {
-    const auto call = catalog.ResolveCall(
-        {"1", name, R"({"card":"group/fit"})"}, ModelRole::ScopedHelper);
-    EXPECT_EQ(call.arguments, R"({"card":{"segments":["group","fit"]}})");
-  }
+  const auto run = catalog.ResolveCall({"1", "run", R"({"card":"group/fit"})"},
+                                       ModelRole::ScopedHelper);
+  const auto trial = catalog.ResolveCall(
+      {"1", "tools",
+       R"({"family":"runs","action":"probe","arguments":{"card":"group/fit"}})"},
+      ModelRole::ScopedHelper);
+  EXPECT_EQ(run.arguments, R"({"card":{"segments":["group","fit"]}})");
+  EXPECT_EQ(trial.name, "probe");
+  EXPECT_EQ(trial.arguments, run.arguments);
+  EXPECT_EQ(catalog.FamilyTool("sdk", "prefetch", ModelRole::Main), "prefetch");
+  EXPECT_THROW(catalog.FamilyTool("sdk", "prefetch", ModelRole::ScopedHelper),
+               host::Failure);
   for (const auto* field : {"inputs", "reuse_recorded"})
     EXPECT_FALSE(fields.contains(field));
 }

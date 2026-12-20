@@ -244,7 +244,7 @@ No fields.
 | [`Run`](#run) | RunAccepted | Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone. |
 | [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. |
 | [`RunStatus`](#runstatus) | RunStatus | Read a run's state: run_id, or omitted, the active run, else the latest started run. |
-| [`Probe`](#probe) | ProbeResult | Try Python code in the current Python Card environment with saved input and params. No outputs, project edits or run history. |
+| [`Probe`](#probe) | ProbeResult | Run a temporary Bash script against a Code Card's saved inputs with its locked nixpkgs and current params. No outputs, edits or Run. |
 | [`Prefetch`](#prefetch) | PrefetchResult | Start an approved HTTPS download batch on worker or page an existing job. |
 | [`WorkerProbeMeasure`](#workerprobemeasure) | WorkerProbeMeasurement | Replay the identified probe with the Card's current permissions. |
 
@@ -291,7 +291,8 @@ No fields.
 | `card` | `CardPath` | yes |  |
 | `run_id` | `string` | yes |  |
 | `invocation` | `uint64` |  |  |
-| `code` | `string` | yes |  |
+| `script` | `string` | yes | Bash in fresh scratch. Use input_json PORT, $TSUGUMI_INPUTS/PORT/{value.bin,schema.bfbs,artifacts/0}, $TSUGUMI_PARAMS (JSON file) and show_png FILE (128 KiB). |
+| `pkgs` | `[string]` |  | Extra executable packages by nixpkgs attribute path, e.g. ["python3","jq"]. Includes Bash, coreutils and flatc. |
 
 ### Prefetch
 

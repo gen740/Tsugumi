@@ -41,7 +41,7 @@
   "hostTools": [
     {
       "name": "prefetch",
-      "description": "Pin public HTTPS data directly in worker Nix store. Start with urls (approval required), poll with job_id, retry_failed or export manifest with base_rev. See reference:manage-research-data.md.",
+      "description": "Pin public HTTPS data in a Worker's Nix store. Start with urls or retry_failed after approval. Poll with job_id or export a manifest with base_rev. See reference:manage-research-data.md.",
       "mutating": true
     },
     {
@@ -470,8 +470,6 @@
       "project_shell",
       "project_inspect",
       "run",
-      "probe",
-      "prefetch",
       "run_status",
       "delegate"
     ],
@@ -529,6 +527,10 @@
         "name": "runs",
         "actions": [
           {
+            "name": "probe",
+            "tool": "probe"
+          },
+          {
             "name": "history",
             "tool": "run_history"
           },
@@ -557,6 +559,10 @@
       {
         "name": "sdk",
         "actions": [
+          {
+            "name": "prefetch",
+            "tool": "prefetch"
+          },
           {
             "name": "input_types",
             "tool": "input_types"

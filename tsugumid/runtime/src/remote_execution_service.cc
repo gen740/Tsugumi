@@ -395,7 +395,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
     auto check = request.secrets.card(node);
     for (auto& secret : check) workerd::clear_secret(secret.second);
   }
-  const bool probe = request.build.card_probe || request.build.trial;
+  const bool probe = request.build.card_probe || request.trial;
   s.execution_service = target_;
   s.execution_job_id =
       probe ? crypto::sha256_hex(crypto::uuid4())

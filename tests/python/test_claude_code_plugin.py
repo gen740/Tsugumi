@@ -424,7 +424,7 @@ def test_mcp_tool_annotations(plugin):
     assert hints == {
         **dict.fromkeys(("read", "project_inspect", "run_status", "tsugumi_projects", "tsugumi_workers",
                          "agent_conversation_list", "agent_conversation_get", "agent_decision_list"), read),
-        **dict.fromkeys(("run", "probe", "prefetch", "project_shell", "tools", "tsugumi_worker_put"), write),
+        **dict.fromkeys(("run", "project_shell", "tools", "tsugumi_worker_put"), write),
         "edit": write | dict(openWorldHint=False),
         "tsugumi_open": write | dict(destructiveHint=False),
         "tsugumi_close": write | dict(openWorldHint=False, idempotentHint=True),
@@ -485,7 +485,12 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert not {"add_note", "project_edit", "run_record", "run_history", "demo_list", "demo_read", "reference_read"} & set(names)
     assert not any(name.startswith(("guide_", "agent_guide_")) for name in names)
     shared = json.loads((ROOT / "hostd/agent/Shared/agent.json").read_text())
-    assert set(shared["modelTools"]["core"]) - {"delegate"} <= set(names)
+    # The prompt replay must describe the same actions and arguments that
+    # an external client sees. Delegation belongs to the built-in Agent.
+    replay = json.loads((ROOT / "tests/fixtures/agent-tools.json").read_text())
+    offered = {t["name"]: {k: t[k] for k in ("name", "description", "inputSchema")}
+               for t in tools if not t["name"].startswith(("tsugumi_", "agent_"))}
+    assert offered == {t["name"]: t for t in replay if t["name"] != "delegate"}
     assert not {"agent_hello", "agent_tool_call_cancel", "agent_call_id", "agent_show", "agent_close"} & set(names)
     # The list is resent every turn: it names only the Agent operations that
     # read the person's side; the others stay callable.
@@ -516,9 +521,10 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert not error, text
     report = next(demo for demo in json.loads(text) if demo['path'] == 'en/report')
     assert report['name'] and report['description']
-    for name in ("cards", "project-files", "card-settings", "start", "helpers"):
+    for source in ("cards", "project-files", "card-settings", "start", "helpers-skill",
+                   "research-skills/run-trial", "research-skills/manage-research-data"):
+        name = Path(source).name.removesuffix("-skill")
         text, error = mcp.call("read", {"path": f"reference:{name}.md"})
-        source = "helpers-skill" if name == "helpers" else name
         assert not error and text == (ROOT / f"hostd/agent/Shared/{source}.md").read_text(), text
     text, error = mcp.call("read", {"path": "reference:en/index.json"})
     assert error and "Unknown bundled reference" in text, text
@@ -594,6 +600,15 @@ def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
     text, error = mcp.call("project_inspect", {})
     assert not error and "fit" in text and "other" not in text, text
     rev = json.loads(text)["value"]["rev"]
+    for family in ("runs", "sdk"):
+        text, error = mcp.call("tools", {"family": family})
+        assert not error, text
+        schemas = {item["action"]: item["input_schema"] for item in json.loads(text)}
+        if family == "runs":
+            assert set(schemas["probe"]["required"]) == {"base_rev", "card", "run_id", "script"}
+            assert schemas["probe"]["properties"]["pkgs"]["items"]["type"] == "string"
+        else:
+            assert "prefetch" not in schemas
     for card in ("start", "fit"):
         text, error = mcp.call("read", {"path": f"definitions/{card}/README.md"})
         assert not error, text
@@ -603,8 +618,10 @@ def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
             ("read", {"path": "definitions/other/README.md"}),
             ("edit", dict(path="definitions/start/README.md", old_string="start", new_string="wrong")),
             ("run", dict(base_rev=rev, mode="experiment", card="other")),
-            ("probe", dict(base_rev=rev, card="other", run_id="1", code="print(1)")),
-            ("prefetch", {"worker": "local", "urls": ["https://example.org/file"]})]:
+            ("tools", dict(family="runs", action="probe", arguments=dict(
+                base_rev=rev, card="other", run_id="1", script="echo denied"))),
+            ("tools", dict(family="sdk", action="prefetch", arguments=dict(
+                worker="local", urls=["https://example.org/file"])))]:
         text, error = mcp.call(name, args)
         assert error, (name, text)
     text, error = mcp.call("edit", dict(path="definitions/fit/README.md", old_string="title: fit",
@@ -633,19 +650,22 @@ def test_prefetch_needs_a_decision_and_exports_only_pins(tmp_path):
     from contextlib import contextmanager
     with contextmanager(plugin_at)(root, TSUGUMID=str(wrapper)) as (mcp, _):
         assert not mcp.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
-        assert not mcp.call("read", {"path": "reference:manage-research-data.md"})[1]
         rev = json.loads(mcp.call("project_inspect", {})[0])["value"]["rev"]
         args = dict(worker="local", urls=["https://example.org/001.fits.gz"], concurrency=2)
-        assert mcp.call("prefetch", dict(worker="local", urls=["file:///tmp/missing"]))[1]
+
+        def prefetch(arguments):
+            return dict(family="sdk", action="prefetch", arguments=arguments)
+
+        assert mcp.call("tools", prefetch(dict(worker="local", urls=["file:///tmp/missing"])))[1]
         user = UserAgent(root)
         try:
-            allow_pending_decision(mcp, "prefetch", args, user)
+            allow_pending_decision(mcp, "tools", prefetch(args), user)
             assert not calls.exists()
         finally:
             user.close()
 
         def fetch(**params):
-            text, error = mcp.call("prefetch", params)
+            text, error = mcp.call("tools", prefetch(params))
             assert not error, text
             return json.loads(text)["value"]
 

@@ -86,9 +86,7 @@ save result lists what it did to the comments. Inside a Card in Card, _comments.
 Use run with base_rev and mode. Omit card to start at the root trigger and follow its wires.
 For a single Code Card use run with mode "experiment", card "group/fit", from_run "42" (default latest)
 and invocation "1" (default last). This executes the Card fresh and stops there unless propagate is true.
-For a Python snippet use probe with base_rev, card, run_id, optional invocation and code.
-It has input, params and the current Card packages. Only the saved inputs come from that Run.
-It cannot publish results or inherit grants. Both operations require recorded inputs.
+For Bash on retained inputs without creating a Run, see reference:run-trial.md (tools family runs, action probe).
 Choose workflow to execute each reached step afresh or experiment to reuse matching recorded outputs. Edits saved while a run is active reach the next run; files of a Card
 the run still evaluates are refused (busy) until it ends. read run:<id>/<card>.build reads Nix evaluation and
 build output, run:<id>/<card>.log the Card process's stdout and stderr, run:<id>.log the run's own log.

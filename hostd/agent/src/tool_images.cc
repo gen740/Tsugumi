@@ -147,7 +147,7 @@ struct Extractor {
     return json::Quote(about + ": shown with this result");
   }
 
-  // Only the Python trial wrapper emits these lines. Keep ordinary log
+  // The shell's show_png helper emits these lines. Keep ordinary log
   // text intact and apply the same image validation as file reads.
   auto TrialOutput(const std::string& output) -> std::string {
     constexpr std::string_view marker = "\nTSUGUMI_PROBE_PNG ";

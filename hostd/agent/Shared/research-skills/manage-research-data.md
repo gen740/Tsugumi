@@ -8,13 +8,13 @@ description: Pin public research data on a Worker, build a manifest and keep obs
 Record the archive, observation IDs, selection criteria, query, retrieval date and calibration version alongside the analysis. For a changing catalog, pin the query response as a dated snapshot. Preserve the selection and the data it selected.
 
 - For a known SHA-256, use `pkgs.fetchurl { inherit url name hash; }`. Prefer a checksum published by the archive and compare it with the fetched bytes.
-- For an unknown hash, choose a registered Worker close to the computation with enough space and network access. Use `prefetch` below. A first fetch pins the bytes observed at that time. Verify their provenance separately.
+- For an unknown hash, choose a registered Worker close to the computation with enough space and network access. Use the `sdk` family action below. A first fetch pins the bytes observed at that time. Verify their provenance separately.
 - Keep public binary data out of project source files and MCP messages. Keep only retrieval definitions, small metadata and checksums. Nix can reuse pinned downloads on that Worker while the paths remain in its store.
 - For user-owned local files, request an attached folder and the necessary access. For computed data, produce an Artifact. Treat runtime queries of changing external systems as explicit side effects.
 
 ## Pin a batch
 
-Start with public HTTPS URLs without credentials or private tokens.
+In the parent session call `tools` with family `sdk`, action `prefetch` and the following `arguments`. Use public HTTPS URLs without credentials or private tokens.
 
 ```json
 {"worker":"ttl","urls":["https://example.org/001.fits.gz","https://example.org/002.fits.gz"],"concurrency":4}
@@ -28,7 +28,7 @@ For a large batch, export a completed, successful job with a fresh revision and 
 {"worker":"ttl","job_id":"…","manifest":"definitions/screen/src/observations.json","base_rev":"42"}
 ```
 
-The manifest is an array in URL order. Keep observation IDs, selection metadata and expected sizes in a companion table. Split large collections into batches that fit the request and manifest limits. Export promptly because batch status is temporary.
+The manifest is an array in URL order. Keep observation IDs, selection metadata and expected sizes in a companion table. Split batches before 50,000 URLs or 8 MiB of URL-list or manifest JSON. Export promptly because batch status is temporary.
 
 ## Use the pins in the Card
 

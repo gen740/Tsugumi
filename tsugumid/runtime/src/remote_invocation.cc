@@ -162,7 +162,7 @@ auto stage_remote_invocation(const RemoteJobClient& client,
                             ? std::optional<uint64_t>(
                                   *request.node.settings.timeout_seconds * 1000)
                             : std::nullopt,
-                        {});
+                        {}, false, request.trial);
   invocation.call_sha256 =
       upload(client, service, instance, job_id, call, request.stop);
   blobs.insert(invocation.call_sha256);

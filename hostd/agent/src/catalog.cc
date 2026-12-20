@@ -705,6 +705,14 @@ Catalog::Catalog() {
                        name,
                        false};
       tool.host = host_schema;
+      if (const auto* card = object.fields()->LookupByKey("card");
+          card && card->type()->base_type() == reflection::Obj) {
+        tool.takes_card_path = Schema()
+                                   .objects()
+                                   ->Get(card->type()->index())
+                                   ->name()
+                                   ->string_view() == "Tsugumi.Data.CardPath";
+      }
       // Client-only RPC fields are not model arguments.
       if (settings.notForModels())
         for (const auto* hidden : *settings.notForModels()) {
@@ -753,10 +761,8 @@ Catalog::Catalog() {
         auto schema = json::Object(tool.spec.input_schema);
         auto fields = json::Object(schema.at("properties"));
         fields["card"] = R"({"type":"string"})";
-        fields["code"] =
-            R"json({"type":"string","description":"Python with input.require('port'), params and show_png(bytes). Print diagnostics. The script enters the Nix store, so omit secrets."})json";
         schema["properties"] = json::Encode(fields);
-        schema["required"] = R"(["base_rev","card","run_id","code"])";
+        schema["required"] = R"(["base_rev","card","run_id","script"])";
         tool.spec.input_schema = json::Encode(schema);
       }
       if (tool.spec.name == "run" || tool.spec.name == "run_status") {
@@ -1033,33 +1039,26 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
             json::Encode(json::Members{
                 {"edits", json::Encode(std::vector{json::Encode(edit)})}})};
   }
-  if (call.name == "run" || call.name == "probe") {
-    auto args = json::Object(call.arguments);
-    if (const auto card = json::Get(args, "card"); card.starts_with('"'))
-      args["card"] = CardPathObject(json::String(card));
-    return {call.id, call.name, json::Encode(args)};
+  ToolCall resolved;
+  if (call.name == "tools") {
+    const auto args = json::Object(call.arguments);
+    const auto action = json::Text(args, "action");
+    if (action.empty()) return call;
+    resolved = {call.id, FamilyTool(json::Text(args, "family"), action, role),
+                json::Get(args, "arguments", "{}")};
+  } else {
+    resolved = call;
   }
-  if (call.name != "tools") return call;
-  const auto args = json::Object(call.arguments);
-  const auto action = json::Text(args, "action");
-  if (action.empty()) return call;
-  const auto tool = FamilyTool(json::Text(args, "family"), action, role);
-  auto arguments = json::Get(args, "arguments", "{}");
-  // A Card path written as "outer/inner" where the action
-  // takes the CardPath object.
-  if (const auto* found = Find(tool); found && arguments.starts_with('{')) {
-    auto object = json::Object(arguments);
-    const auto properties = json::Object(
-        json::Get(json::Object(found->spec.input_schema), "properties", "{}"));
-    const auto card = json::Get(object, "card");
-    if (card.starts_with('"') &&
-        json::Text(json::Object(json::Get(properties, "card", "{}")), "type") ==
-            "object") {
+  // Only RPCs declaring a CardPath accept "outer/inner" as shorthand.
+  const auto* spec = Find(resolved.name);
+  if (spec && spec->takes_card_path && resolved.arguments.starts_with('{')) {
+    auto object = json::Object(resolved.arguments);
+    if (const auto card = json::Get(object, "card"); card.starts_with('"')) {
       object["card"] = CardPathObject(json::String(card));
-      arguments = json::Encode(object);
+      resolved.arguments = json::Encode(object);
     }
   }
-  return {call.id, tool, arguments};
+  return resolved;
 }
 
 auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const

@@ -32,7 +32,7 @@ inline constexpr std::string_view kCardLibrary = "lib/card.so";
 inline constexpr std::string_view kInprocessLibrary = "lib/card.inprocess.so";
 
 struct CardBuild {
-  std::string package;  // store path containing lib/card.so
+  std::string package;  // store path of the Card or standalone command
   std::vector<schema::CardView> views;
   // The program the kernel runs the Card's binaries with (binfmt_misc), for a
   // Card built for another system; "" when it runs natively.
@@ -46,7 +46,6 @@ struct CardBuild {
   uint64_t preparation_ms =
       0;                // evaluation/build time, excluding closure transport
   bool card_probe = false;
-  bool trial = false;   // Temporary script using the ordinary Card ABI.
   bool cached = false;  // the store already had the result: nothing was built
   uint32_t implementation_index = 1;
   std::string implementation_label;  // "" when its run list entry has none
@@ -73,7 +72,8 @@ struct BuildRequest {
   ExecutionTarget target;
   const DerivationClosureTransport* transport = nullptr;
   bool probe_only = false;
-  std::string trial_script;
+  // Present even for the minimal shell. Scripts and inputs stay outside Nix.
+  std::optional<std::vector<std::string>> trial_packages;
   // Called after evaluation so a cache hit can skip transferring and building.
   std::function<bool(std::string_view output)> needs_probe_build;
   // Called during a probe evaluation once the Card is known to declare a
@@ -135,10 +135,13 @@ class NixRunner {
  private:
   auto build_plan(const BuildRequest& req, bool views_only) -> CardBuildPlan;
   auto configure_plan(NixCall& call, const BuildRequest& req) -> void;
-  auto evaluate_plan(const Document& doc, const NixCall& call,
+  auto evaluate_plan(const BuildRequest& req, const NixCall& call,
                      bool allow_unbuilt) -> NixResult;
-  auto configure_call(NixCall& call, const Document& doc, const Node& node,
-                      bool expression_only = false) -> void;
+  auto configure_call(
+      NixCall& call, const Document& doc, const Node& node,
+      bool expression_only = false,
+      const std::optional<std::vector<std::string>>& trial_packages = {})
+      -> void;
   std::filesystem::path cache_dir() const;
   std::filesystem::path gcroots_dir() const;
   NixEvaluator& evaluator();
@@ -151,9 +154,9 @@ class NixRunner {
   std::filesystem::path nix_dir_;
   std::mutex eval_mu_;
   std::unique_ptr<NixEvaluator> evaluator_;
-  // Entries are per Card and system, capped at 256.
+  // The run, Worker selection probe and trial shell have independent entries.
   std::mutex evaluations_mu_;
-  std::map<std::tuple<std::string, std::string, bool>,
+  std::map<std::tuple<std::string, std::string, bool, bool>,
            std::pair<EvaluationKey, NixResult>>
       evaluations_;
   std::optional<std::map<std::string, Tsugumi::State::PreparedCardT>> prepared_;

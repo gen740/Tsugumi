@@ -697,6 +697,9 @@ auto run_worker(const W::WorkerCall& call, const workerd::R::JobSpecT& job,
   lease.worker = std::move(worker);
   spawn.secrets.reset();
   workerd::Invocation request;
+  const std::unique_ptr<W::TrialT> trial(call.trial() ? call.trial()->UnPack()
+                                                      : nullptr);
+  request.trial = trial.get();
   request.inputs = values;
   request.outputs = std::move(outputs);
   request.artifact_directory = outputs_root;

@@ -52,8 +52,6 @@ extern const unsigned char tsugumi_agent_cards[];
 extern const unsigned long tsugumi_agent_cards_size;
 extern const unsigned char tsugumi_agent_card_settings[];
 extern const unsigned long tsugumi_agent_card_settings_size;
-extern const unsigned char tsugumi_agent_helpers_skill[];
-extern const unsigned long tsugumi_agent_helpers_skill_size;
 
 namespace tsugumi::agent {
 namespace A = Tsugumi::Agent;
@@ -1390,13 +1388,6 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                      {}},
           "", false, false};
     };
-    if (path == "manage-research-data.md") {
-      return {ToolResult{host::BundledSkill("builtin:manage-research-data"),
-                         false,
-                         {},
-                         {}},
-              "", false, false};
-    }
     if (path == "project-files.md")
       return reference(tsugumi_agent_project_files,
                        tsugumi_agent_project_files_size);
@@ -1407,9 +1398,12 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     if (path == "card-settings.md")
       return reference(tsugumi_agent_card_settings,
                        tsugumi_agent_card_settings_size);
-    if (path == "helpers.md")
-      return reference(tsugumi_agent_helpers_skill,
-                       tsugumi_agent_helpers_skill_size);
+    if (path.ends_with(".md")) {
+      auto body =
+          host::BundledSkill("builtin:" + path.substr(0, path.size() - 3));
+      if (!body.empty())
+        return {ToolResult{std::move(body), false, {}, {}}, "", false, false};
+    }
     throw Failure(FailureCode::not_found, "Unknown bundled reference: " + path);
   }
   if (call.name == "demo_list" || call.name == "demo_read") {

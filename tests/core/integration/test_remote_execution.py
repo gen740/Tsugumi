@@ -688,6 +688,11 @@ def test_remote_card_roundtrip_and_reconnect(project, core_factory, remote_broke
     run = wait_run(client, run_id)
     assert run.state == RunState.succeeded, run.failure and text(run.failure.diagnostic)
     check_success(client, run_id, "slow", system)
+    probe = client.call("ProbeRequest", baseRev=client.call("ProjectInspectRequest").rev,
+                        card=path("slow"), runId=run_id, script="input_json in")
+    assert not probe.failure, (text(probe.output), text(probe.failure.diagnostic))
+    assert text(probe.worker) == "remote-test"
+    assert json.loads(text(probe.output)) == {"value": "remote-input-roundtrip"}
 
 
 def test_remote_display_is_live_and_leaves_no_result_file(project, core_factory, remote_traffic, remote_gates):

@@ -20,6 +20,8 @@
 #include <cstring>
 #include <deque>
 #include <expected>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -807,7 +809,57 @@ auto execute(const W::WorkerCall& call, Host& host, uint64_t id,
   return std::nullopt;
 }
 
-auto spawn_probe(pid_t& pid, char* const argv[]) -> int {
+// Materialize only the FlatBuffers and schemas. Artifact contents stay in
+// their normal read-only staging area, including on remote Workers.
+auto prepare_trial(const W::WorkerCall& call, Host& host) -> void {
+  namespace fs = std::filesystem;
+  const auto& trial = *call.trial();
+  const auto write = [](const fs::path& path, const auto& bytes) {
+    std::ofstream file;
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file.open(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    file.close();
+  };
+  if (trial.inputs()->size() != call.inputs()->size() ||
+      !fs::create_directory("inputs"))
+    throw std::runtime_error("invalid trial inputs");
+  write("trial.sh", trial.script()->string_view());
+  write("params.json", trial.params_json()->string_view());
+  for (uint32_t i = 0; i < call.inputs()->size(); ++i) {
+    const auto& value = *call.inputs()->Get(i);
+    const auto& input = *trial.inputs()->Get(i);
+    const auto port = value.name()->str();
+    if (!value.bytes() || port.empty() || port == "." || port == ".." ||
+        port.contains('/') || port.contains('\0'))
+      throw std::runtime_error("invalid trial port");
+    const auto dir = fs::path("inputs") / port;
+    if (!fs::create_directory(dir))
+      throw std::runtime_error("duplicate trial port " + port);
+    write(dir / "value.bin", *value.bytes());
+    write(dir / "schema.bfbs", *input.bfbs());
+    fs::create_directory(dir / "artifacts");
+    std::string fields;
+    if (const auto* artifacts = input.artifacts()) {
+      for (uint32_t j = 0; j < artifacts->size(); ++j) {
+        const auto& ref = *artifacts->Get(j);
+        tsugumi_artifact_id id;
+        std::ranges::copy(*ref.id()->bytes(), id.bytes);
+        tsugumi_bytes path{};
+        if (open_artifact(&host, &id, &path) != 0)
+          throw std::runtime_error("cannot open input Artifact for " + port +
+                                   " " + ref.field()->str());
+        fs::create_directory_symlink(
+            std::string(reinterpret_cast<const char*>(path.data), path.size),
+            dir / "artifacts" / std::to_string(j));
+        fields += ref.field()->str() + "\n";
+      }
+    }
+    write(dir / "artifact-paths.txt", fields);
+  }
+}
+
+auto spawn_command(pid_t& pid, char* const argv[]) -> int {
   posix_spawn_file_actions_t actions;
   if (const int error = ::posix_spawn_file_actions_init(&actions)) return error;
   struct DestroyActions {
@@ -838,19 +890,28 @@ auto spawn_probe(pid_t& pid, char* const argv[]) -> int {
 #endif
 }
 
-auto execute_probe(const std::string& package, uint64_t id,
-                   flatbuffers::FlatBufferBuilder& reply)
+auto execute_command(const std::string& package, const W::WorkerCall& call,
+                     Host& host, uint64_t id,
+                     flatbuffers::FlatBufferBuilder& reply)
     -> std::optional<Failure> {
-  std::string executable = package + "/bin/probe";
+  if (call.trial()) {
+    try {
+      prepare_trial(call, host);
+    } catch (const std::exception& error) {
+      return Failure{D::FailureKind::input_invalid, error.what()};
+    }
+  }
+  const std::string command = call.trial() ? "bin/tsugumi-trial" : "bin/probe";
+  std::string executable = package + "/" + command;
   char* argv[]{executable.data(), nullptr};
   pid_t pid = -1;
   // Keep the executable in the worker's process group so cancellation and
   // sandbox teardown also stop its subprocesses.
-  const int error = spawn_probe(pid, argv);
+  const int error = spawn_command(pid, argv);
   if (error)
     return Failure{
         D::FailureKind::worker_failed,
-        "cannot start bin/probe: " + std::string(std::strerror(error))};
+        "cannot start " + command + ": " + std::string(std::strerror(error))};
   int status = 0;
   pid_t waited;
   do {
@@ -859,9 +920,9 @@ auto execute_probe(const std::string& package, uint64_t id,
   if (waited < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
     return Failure{D::FailureKind::worker_failed,
                    WIFEXITED(status) && waited > 0
-                       ? "bin/probe exited with status " +
+                       ? command + " exited with status " +
                              std::to_string(WEXITSTATUS(status))
-                       : "bin/probe did not exit normally"};
+                       : command + " did not exit normally"};
   const std::vector<flatbuffers::Offset<W::WorkerOutput>> outputs;
   const auto result = W::CreateWorkerResult(reply, reply.CreateVector(outputs));
   W::FinishWorkerMessageBuffer(
@@ -925,9 +986,10 @@ auto serve(const std::string& package, bool packed, bool debug, bool probe)
     host.call_id = last_call;
     flatbuffers::FlatBufferBuilder reply;
     const auto failure =
-        probe ? execute_probe(package, last_call, reply)
-              : execute(*call, host, last_call, package, loaded, reply,
-                        memory ? &*memory : nullptr, debug);
+        (probe || call->trial())
+            ? execute_command(package, *call, host, last_call, reply)
+            : execute(*call, host, last_call, package, loaded, reply,
+                      memory ? &*memory : nullptr, debug);
     if (failure) {
       reply.Clear();
       failure_frame(reply, last_call, *failure);

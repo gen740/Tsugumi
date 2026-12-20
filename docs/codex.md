@@ -61,13 +61,21 @@ To run the current Card once, call `run` with these arguments.
 
 This creates an experimental Run. Omit `from_run` to select the latest Run for that Card. The last completed invocation is the default. Use `"invocation":"3"` to pick a particular iteration. The selected Card runs fresh. Set `propagate` to true to continue downstream where the required inputs are available. Use a full workflow Run to establish a result.
 
-For a short calculation, call `probe` with these arguments.
+For a short calculation on saved inputs, call `tools`. Omit `action` to see the family's argument schemas.
 
 ```json
-{"base_rev":"42","card":"fit_model","run_id":"17","code":"import numpy as np\nprint(np.__version__, input.require('events'))"}
+{"family":"runs","action":"probe","arguments":{"base_rev":"42","card":"fit_model","run_id":"17","script":"input_json events"}}
 ```
 
-This example assumes a tsugumi-kit Python Card with NumPy and an `events` input. The script sees the **current** Card's packages, tools, `params`, and generated input bindings. Use `input.require("events").open()` for an Artifact directory. It runs in a fresh sandbox without Card grants or secrets. It leaves the project, Run history and downstream Cards unchanged. A script enters the Nix store, so keep secrets out of the code. The limits are 64 KiB of code, 60 seconds of execution and 256 KiB of combined output. For a small plot, pass PNG bytes to `show_png` (up to 128 KiB, also counted in the output budget).
+Every Code Card uses the same Bash interface. The Worker prepares Bash, coreutils and flatc with the project's locked nixpkgs. Add commands by package attribute path in `pkgs`. For example, this counts rows in an input Artifact.
+
+```json
+{"family":"runs","action":"probe","arguments":{"base_rev":"42","card":"fit_model","run_id":"17","pkgs":["python3"],"script":"python3 -c 'import csv,sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1]))))' \"$TSUGUMI_INPUTS/events/artifacts/0/events.csv\""}}
+```
+
+- `input_json events` decodes the FlatBuffer. Its original bytes and schema are `$TSUGUMI_INPUTS/events/value.bin` and `schema.bfbs` in the same directory. Each line of `artifact-paths.txt` identifies a read-only Artifact by field path, starting with `artifacts/0`.
+- `$TSUGUMI_PARAMS` names a JSON file with the **current** Card parameters. The script runs independently of the Card's implementation, SDK and declared tools. It has fresh scratch and no Card grants or secrets. Scripts and saved inputs travel with the invocation and stay out of the Nix derivation.
+- A probe returns diagnostics directly. It leaves the project, Run history and downstream Cards unchanged. Use `project_shell` for edits to project files. Keep secrets out of scripts. Limits are 64 KiB of Bash, up to 60 seconds of execution and 256 KiB of combined output. `show_png plot.png` includes a plot up to 128 KiB in this budget.
 
 ## Assigning a helper
 
@@ -81,16 +89,16 @@ The session can also read upstream dependencies. The write and execution lists n
 
 ## Pinning public data on a Worker
 
-In the parent session, call `prefetch` with an authorized Worker ID (or `local`) and public HTTPS URLs. Use URLs without credentials. The app asks for approval before starting downloads and again before retrying failures. After approval, repeat the same call. The selected Worker uses Nix to fetch the files directly into its build store.
+In the parent session, call `tools` with family `sdk`, action `prefetch` and an authorized Worker ID (or `local`) and public HTTPS URLs. Use URLs without credentials. The app asks for approval before starting downloads and again before retrying failures. After approval, repeat the same call. The selected Worker uses Nix to fetch the files directly into its build store.
 
 ```json
-{"worker":"ttl","urls":["https://example.org/001.fits.gz","https://example.org/002.fits.gz"],"concurrency":4}
+{"family":"sdk","action":"prefetch","arguments":{"worker":"ttl","urls":["https://example.org/001.fits.gz","https://example.org/002.fits.gz"],"concurrency":4}}
 ```
 
 Poll with `worker` and the returned `job_id`. The counts are `total`, `completed` (including failures) and `failed`. Page through entries with `offset` and `limit`. After completion use `retry_failed:true` to keep successful pins and retry failed URLs. For a fully successful batch, export all entries in URL order with one call.
 
 ```json
-{"worker":"ttl","job_id":"…","base_rev":"42","manifest":"definitions/fit_model/src/observations.json"}
+{"family":"sdk","action":"prefetch","arguments":{"worker":"ttl","job_id":"…","base_rev":"42","manifest":"definitions/fit_model/src/observations.json"}}
 ```
 
 The destination must be a new JSON file. Read each entry with `pkgs.fetchurl { inherit (pin) url name hash; }`. Preserve the exact name for Nix store reuse. A batch accepts up to 50,000 URLs, 8 MiB of URL-list JSON and 1–16 concurrent downloads. Split manifests larger than 8 MiB. Job metadata is temporary and can expire on restart or as newer jobs finish. The Worker retains at most eight jobs. A saved manifest lets Nix fetch missing store paths again. See the [manage-research-data skill](../hostd/agent/Shared/research-skills/manage-research-data.md) for a `linkFarm` example and guidance on provenance.

@@ -1,16 +1,22 @@
 ---
 name: run-trial
-description: Start a Run from the Trigger in the mode that fits the trial.
+description: Run a workflow, try one Code Card, or inspect saved inputs with a temporary Bash script.
 ---
 
 # Run a trial
 
-Read the current revision with `project_inspect`. If the definition just changed, check the diagnostics with `tools` (family `project`, action `validate`). Verify that the Trigger can reach the target Cards and that each required input has a path.
+Get `base_rev` from `project_inspect`. After an edit, check `tools` with family `project` and action `validate`.
 
-Choose `mode: "workflow"` to run the whole trial from its definition and inputs. Choose `mode: "experiment"` to explore a change by reusing matching recorded outputs. Call `run` with the revision you inspected as `base_rev`.
+- For a full trial, call `run` with `mode: "workflow"`. Use `"experiment"` to reuse matching recorded outputs while exploring. Omit `card` to follow the root Trigger.
+- To execute one Code Card fresh, use `mode: "experiment"`, `card: "group/fit"` and `from_run: "17"`. This creates a Run and stops at that Card unless `propagate` is true. Use `run_status` to follow a Run and `reference:project-files.md` for logs.
+- To inspect a previously recorded value, use `read` with `run:17/group/fit#1`. For a calculation on the saved inputs, call `tools` as below. Both single-Card execution and scripting require retained inputs with compatible wiring. Specify `invocation` to select a particular iteration.
 
-To test one Code Card, set `mode: "experiment"`, `card: "group/fit"`, `from_run: "42"` and optionally `invocation: "1"`.
-It computes the Card fresh from that recorded input and stops. Ask for `propagate: true` only when the downstream graph should run too.
-For a temporary Python calculation use `probe` with `base_rev`, `card`, `run_id`, optional `invocation` and `code`. Read typed ports via `input.require("events")` and settings via `params`. The current Card's Nix environment supplies the packages. The probe cannot use Card grants or secrets. Keep private data out of the script, which enters the Nix store. Print small diagnostics or pass PNG bytes up to 128 KiB to `show_png(data)`. Move changes into the Card and run the complete trial before drawing conclusions.
+```json
+{"family":"runs","action":"probe","arguments":{"base_rev":"42","card":"group/fit","run_id":"17","script":"input_json events"}}
+```
 
-Follow the returned Run ID with `run_status` as needed. If the Run fails, read the log for the stage that stopped: the build, the Card process, or the Run itself. The paths are in `reference:project-files.md` under Runs.
+The Worker provides Bash, coreutils and flatc from the project's locked nixpkgs for any Code Card. Add executables with `pkgs`, e.g. `["python3"]` for `input_json events | python3 -c 'import json,sys; print(json.load(sys.stdin).keys())'`. Only the inputs come from Run 17. `$TSUGUMI_PARAMS` names the current params JSON file.
+
+Each `$TSUGUMI_INPUTS/<port>/` holds `value.bin`, `schema.bfbs` and read-only Artifact links under `artifacts/0`, `artifacts/1`, etc. Line one of `artifact-paths.txt` identifies link 0 by its field path. Print small diagnostics or use `show_png plot.png` (128 KiB maximum). Check the returned failure and truncation flags.
+
+A probe has fresh scratch, no Card grants or secrets, no downstream effects and no Run record. Keep secrets out of tool calls. To establish a result, implement the change in the Card and run the full workflow.

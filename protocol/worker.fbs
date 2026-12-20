@@ -30,7 +30,22 @@ struct WorkerSharedInput {
   size:uint32;
 }
 
-// The worker never opens input or output bytes.
+// A one-shot shell uses the normal input payloads and Artifact resolver.
+// Only shell calls carry the script and per-port reflection data.
+table TrialArtifact {
+  id:tsugumi.ArtifactId (id: 0, required);
+  field:string (id: 1, required);
+}
+table TrialInput {
+  bfbs:[ubyte] (id: 0, required);
+  artifacts:[TrialArtifact] (id: 1);
+}
+table Trial {
+  script:string (id: 0, required, trace_secret);
+  inputs:[TrialInput] (id: 1, required);
+  params_json:string (id: 2, required, trace_secret);
+}
+
 table WorkerCall {
   inputs:[Tsugumi.Card.CardPort] (id: 0, required);
   outputs:[WorkerPort] (id: 1, required);
@@ -42,6 +57,7 @@ table WorkerCall {
   // Packed calls send a writable result descriptor, then the read-only input
   // descriptors in ascending index order, immediately after this frame.
   shared_inputs:[WorkerSharedInput] (id: 5);
+  trial:Trial (id: 6);
 }
 
 table WorkerOutput {

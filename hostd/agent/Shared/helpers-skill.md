@@ -8,7 +8,7 @@ Tasks in one `delegate` call run in parallel and return each helper's final repl
 
 Card paths are exact permanent paths (`[a-z][a-z0-9_]{0,63}` per segment; containers do not include inner Cards). Empty arrays permit none; omit sets only when unscoped helpers are enabled.
 
-`read_cards` also allows reading upstream wired Cards; `run_cards` must cover the full run plan.
+`read_cards` also allows reading upstream wired Cards; `run_cards` must cover the full run plan. A scoped helper can run one assigned Code Card without propagation or use a saved-input Bash probe with both read and run access. See `reference:run-trial.md`. Leave Worker downloads to the parent.
 
 Wire edits require both ends in scope and at least one writable. A helper implements a Draft only if all incident ends are in scope; otherwise it leaves `type: "draft"` and returns the definition/rebindings.
 
