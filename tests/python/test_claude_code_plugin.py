@@ -522,6 +522,7 @@ def test_tools_instructions_and_demo_catalog(plugin):
     report = next(demo for demo in json.loads(text) if demo['path'] == 'en/report')
     assert report['name'] and report['description']
     for source in ("cards", "project-files", "card-settings", "start", "helpers-skill",
+                   "research-skills/organize-canvas",
                    "research-skills/run-trial", "research-skills/manage-research-data"):
         name = Path(source).name.removesuffix("-skill")
         text, error = mcp.call("read", {"path": f"reference:{name}.md"})
@@ -732,6 +733,11 @@ def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     text, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
     assert not error, text
     _, _, instructions = text.partition("\n\n")
+    # The first open shares the design principles with chat and omits chat-only rules.
+    prompt = (ROOT / "hostd/agent/Shared/system-prompt.md").read_text()
+    shared, chat = prompt.split("<!-- End of shared MCP rules -->")
+    assert "## Workflow design principles" in shared
+    assert shared.strip() in instructions and chat.strip() not in instructions
     # The working rules name the tools that reach the person and the references read reads.
     assert {"agent_decision_list", "tsugumi_close", "read"} <= set(re.findall(r"[a-z_]+", instructions))
     assert "reference:" in instructions
