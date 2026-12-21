@@ -49,7 +49,7 @@ For a guided tour, send `$demo` in the built-in chat. To work on your own analys
 - [Using Tsugumi](docs/Usage.md) · [Writing Cards](docs/CardGuide.md) · [Run history](docs/RunHistory.md) · [Versions](docs/Versions.md)
 - [Codex](docs/codex.md) · [Claude Code](docs/claude-code.md) · [MCP over HTTP](docs/mcp-http.md) · [Markdown docs for agents](https://gen740.github.io/Tsugumi/llms.txt)
 - [Why Tsugumi](docs/Problem.md) · [Philosophy](docs/Philosophy.md) · [Architecture](docs/design/README.md) · [Security](docs/design/security.md)
-- [Repository map](AGENTS.md#map) · [Tests](tests/README.md) · [Releasing](RELEASING.md) · [Documentation site](docs/site/README.md)
+- [Repository map](AGENTS.md#map) · [1.0 roadmap](ROADMAP.md) · [Tests](tests/README.md) · [Releasing](RELEASING.md) · [Documentation site](docs/site/README.md)
 
 **Before v1.0.0**, [project files](docs/Reference.md), the Card ABI, SDKs and settings may change between releases without migration.
 

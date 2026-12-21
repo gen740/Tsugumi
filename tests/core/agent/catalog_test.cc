@@ -225,6 +225,16 @@ TEST(AgentCatalog, InternalVersionNoteRequestsAreNotTools) {
                std::runtime_error);
 }
 
+TEST(AgentCatalog, OnlyTheRootPinOperationWritesTheLock) {
+  const Catalog catalog;
+  const auto* save = catalog.Find("project_save");
+  const auto* update = catalog.Find("nix_path_lock_update");
+  ASSERT_NE(save, nullptr);
+  ASSERT_NE(update, nullptr);
+  EXPECT_FALSE(save->spec.input_schema.contains("SetProjectLock"));
+  EXPECT_FALSE(update->spec.input_schema.contains("project_path"));
+}
+
 TEST(AgentCatalog, ExposesThePublicTools) {
   const Catalog catalog;
   for (const auto* name :

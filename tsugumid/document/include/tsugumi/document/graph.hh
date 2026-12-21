@@ -120,7 +120,6 @@ struct Node {
   std::string def_dir;
   std::string project_dir;  // "" or "externals/<p>/": the project the Card is
                             // written in
-  std::vector<NixPathEntry> nix_path;  // declarations in project_dir
   std::vector<CardNixReference> nix_references;
   std::optional<std::string> generated_inputs;
   std::optional<Tsugumi::Document::BoundaryT>
@@ -150,6 +149,7 @@ struct Edge {
 };
 
 struct Resolution {
+  std::vector<NixPathEntry> nix_path;  // shared by all canvases
   std::vector<Node> nodes;
   std::map<std::string, size_t> index;  // path_key -> node
   std::vector<Edge> edges;              // between executable nodes only

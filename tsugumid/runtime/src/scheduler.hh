@@ -80,12 +80,11 @@ class Scheduler {
   std::string accept(DocumentPtr doc, const RunParams& p);
   std::optional<RunStatusData> active_status();
   // Files of the project folder the active run may still read: each Card is
-  // evaluated from its definition folder when the run reaches it, with its
-  // project's lock file. Everything else the run uses is in its document.
+  // evaluated from its definition folder and the shared root lock.
+  // Everything else the run uses is in its document.
   struct ActiveReads {
     std::string run_id;
     std::map<std::string, CardPath> definitions;  // def_dir -> Card
-    std::set<std::string> locks;
   };
   std::optional<ActiveReads> active_reads();
   auto live_log(const std::string& run_id, const std::function<LogRead(sql::Db&)>& read) -> LogRead;

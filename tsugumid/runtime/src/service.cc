@@ -1401,13 +1401,8 @@ auto decode_changes(
         const auto* lock = c->value_as_SetProjectLock();
         ch.kind = ChangeIn::Kind::SetProjectLock;
         ch.path = lock->path()->str();
-        if (const auto* update = lock->content_as_Update())
+        if (const auto* update = lock->content())
           ch.lock_json = document_text::print(*update);
-        else if (const auto* copy = lock->content_as_LockFileCopy())
-          ch.lock_json.emplace(reinterpret_cast<const char*>(copy->bytes()->data()),
-                               copy->bytes()->size());
-        else if (lock->content_type() != R::LockContent::NONE)
-          throw Failed(FailureKind::invalid_request, "unknown lock content");
         if (lock->base_hash()) ch.base_hash = lock->base_hash()->str();
         break;
       }
@@ -1654,7 +1649,8 @@ void Service::require_unread_by_run(const Document& before,
                  args);
   };
   for (const auto& path : changed_sources(before, after)) {
-    if (reads->locks.contains(path)) refuse(path, path, std::nullopt);
+    if (!reads->definitions.empty() && Document::is_lock_file(path))
+      refuse(path, path, std::nullopt);
     auto it = reads->definitions.upper_bound(path);
     if (it == reads->definitions.begin()) continue;
     --it;

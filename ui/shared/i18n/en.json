@@ -1703,8 +1703,6 @@
   "ビルドで生成された SDK ファイルはありません": "The build did not generate any SDK files",
   "実行中は削除できません。": "Unavailable during a run.",
   "Nix 検索パス": "Nix search path",
-  "対象プロジェクト": "Project scope",
-  "ルートプロジェクト": "Root project",
   "Card は <名前/パス> でソースを参照します。「更新」で追加または URL が変わったソースを固定し、削除したソースの固定を外します。": "Cards reference sources as <name/path>. Update locks new sources or changed URLs and removes locks for deleted sources.",
   "未ロック": "Not locked",
   "URL が変更されました": "URL changed",

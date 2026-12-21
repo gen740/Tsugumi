@@ -60,14 +60,14 @@ TEST_F(DocumentStorage, CanonicalTextPreservesWhitespaceInsideStrings) {
             R"([ ] { } [" ])");
 }
 
-TEST_F(DocumentStorage, ResolvedNixPathUsesTheCardsProject) {
+TEST_F(DocumentStorage, ResolvedNixPathBelongsToTheWholeProject) {
   fs::write_atomic(
       root / "tsugumi.json",
       test::project_json(
           R"({"canvas":{"cards":[{"id":"start"}],"connections":[]},"nixPath":[{"name":"science","url":"github:org/science"}]})"));
   Store store({root, ""});
   store.open();
-  const auto& sources = store.current()->resolution->nodes.front().nix_path;
+  const auto& sources = store.current()->resolution->nix_path;
   ASSERT_EQ(sources.size(), 1u);
   EXPECT_EQ(sources.front().name, "science");
   EXPECT_EQ(sources.front().url, "github:org/science");

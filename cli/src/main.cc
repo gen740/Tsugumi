@@ -47,8 +47,7 @@ auto Executable(const char* argv0) -> f::path {
 auto Usage() -> void {
   std::cout << "Usage: tsugumi <tool> [--option value ...] [--json '<object>'] "
                "[--project <folder>]\n"
-               "       tsugumi lock update [name] [--project <folder>] "
-               "[--project-path <external>]\n"
+               "       tsugumi lock update [name] [--project <folder>]\n"
                "       tsugumi state [discard DATABASE TABLE ...]\n"
                "       tsugumi state [move-aside] --project FOLDER\n"
                "       tsugumi host-path list PROJECT\n"

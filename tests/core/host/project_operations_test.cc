@@ -1017,6 +1017,8 @@ TEST(ProjectOperationTransform, ImportIncludesNestedBinaryPlacementAndUndo) {
       std::ofstream(directory / path, std::ios::binary)
           .write(data.data(), data.size());
   }
+  std::ofstream(directory / "tsugumi.lock") << R"({"entries":[]})";
+  std::ofstream(directory / "externals/sub/tsugumi.lock") << R"({"entries":[]})";
   H::ProjectImportT imported;
   imported.path = directory.string();
   imported.id = "imported";
@@ -1024,6 +1026,8 @@ TEST(ProjectOperationTransform, ImportIncludesNestedBinaryPlacementAndUndo) {
   imported.y = 600;
   const auto inverse = project.Apply(imported);
   EXPECT_EQ(project.saves, 1);
+  EXPECT_FALSE(project.files.contains("externals/imported/tsugumi.lock"));
+  EXPECT_FALSE(project.files.contains("externals/imported/externals/sub/tsugumi.lock"));
   EXPECT_EQ(project.files.at("definitions/imported/README.md"),
             CardReadme("imported"));
   EXPECT_EQ(project.files.at("externals/imported/definitions/a/data.bin"),

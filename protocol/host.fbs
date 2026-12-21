@@ -529,7 +529,6 @@ table ProjectTemplateCopy {
   project_path:string; store:TemplateStore; name:string (required); x:double; y:double;
 }
 table ProjectUpdateNixPathLock {
-  project_path:string;
   /// Omitted locks every declared name and removes obsolete lines.
   name:string;
 }

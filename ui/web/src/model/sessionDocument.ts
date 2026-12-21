@@ -487,8 +487,8 @@ export abstract class SessionDocument extends SessionConnection {
 
   layoutHost = layoutHost
 
-  nixPathLock(prefix: string): J | undefined {
-    const text = this.carriedText(prefix + 'tsugumi.lock')
+  nixPathLock(): J | undefined {
+    const text = this.carriedText('tsugumi.lock')
     try { return text === undefined ? undefined : parse(text) }
     catch { return undefined }
   }

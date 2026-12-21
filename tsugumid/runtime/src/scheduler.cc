@@ -2491,7 +2491,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);
   });
   svc_.server()->broadcast(status_note(s.status, true));
-  ActiveReads reads{*s.status.run_id, {}, {}};
+  ActiveReads reads{*s.status.run_id, {}};
   std::vector<const Node*> pending;
   for (const auto& path : plan.build_candidates)
     pending.push_back(doc->resolution->find(path));
@@ -2501,7 +2501,6 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
     if (!node || node->def_dir.empty() ||
         !reads.definitions.emplace(node->def_dir, node->path).second)
       continue;
-    reads.locks.insert(node->project_dir + "tsugumi.lock");
     for (const auto& ref : node->nix_references)
       pending.push_back(doc->resolution->find(ref.target));
   }

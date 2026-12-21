@@ -57,8 +57,11 @@ by a run.
 
 ## Nix sources and evaluation
 
-Declare nixPath names and URLs in tsugumi.json, then update tsugumi.lock with tools family sdk action lock_update for one name or all names. Each
-external has its own declarations and lock.
+Declare nixPath names and URLs in the root tsugumi.json. All canvases use the root tsugumi.lock.
+Use nixPath: [] in nested canvases. After a copy, add missing names at the destination root and use
+tools family sdk action lock_update for one name or all names.
+Card evaluation exposes the selected target as builtins.currentSystem. For a build that depends
+on a date, use a literal in params.nix. builtins.currentTime is unavailable.
 
 The sdk family's evaluate_nix evaluates in the saved Card's directory for the local system, with params and inputs in scope. Use
 (import ./. { inherit params inputs; }).api with build: true to realise the API derivation and read its files under

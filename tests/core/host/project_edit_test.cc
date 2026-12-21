@@ -182,7 +182,7 @@ auto SourceDoc(const std::string& path, const std::string& bytes)
                     {"document", json::Quote(bytes)}});
 }
 
-TEST(NixPathOperation, RootAndExternalLocksUpdateOneAndAllAtomically) {
+TEST(NixPathOperation, RootLockUpdatesOneAndAllAtomically) {
   const std::string project =
       R"({"nixPath":[{"name":"used","url":"github:org/repo"}],"canvas":{"cards":[],"connections":[]}})";
   const std::string old =
@@ -193,8 +193,7 @@ TEST(NixPathOperation, RootAndExternalLocksUpdateOneAndAllAtomically) {
       {"project_json", json::Quote(project)},
       {"sources", json::Encode(std::vector<std::string>{
                       SourceDoc("tsugumi.lock", old),
-                      SourceDoc("externals/sub/tsugumi.json", project),
-                      SourceDoc("externals/sub/tsugumi.lock", old)})}};
+                      SourceDoc("externals/sub/tsugumi.json", project)})}};
   H::ProjectOperateRequestT operation;
   operation.project_id = "p";
   operation.op_id = "update";
@@ -206,15 +205,12 @@ TEST(NixPathOperation, RootAndExternalLocksUpdateOneAndAllAtomically) {
   EXPECT_EQ(json::Text(change, "path"), "tsugumi.lock");
   EXPECT_EQ(json::Text(change, "base_hash"), crypto::sha256_hex(old));
   EXPECT_EQ(core.calls, (std::vector<std::string>{"github:org/repo"}));
-  EXPECT_EQ(json::Text(change, "content_type"), "Update");
   EXPECT_FALSE(change.at("content").contains("stale"));
-  update.project_path = "externals/sub";
   update.name.clear();
   operation.body.Set(update);
   core.Execute(operation);
   change = core.ReadChange("SetProjectLock");
-  EXPECT_EQ(json::Text(change, "path"), "externals/sub/tsugumi.lock");
-  EXPECT_EQ(json::Text(change, "content_type"), "Update");
+  EXPECT_EQ(json::Text(change, "path"), "tsugumi.lock");
   EXPECT_FALSE(change.at("content").contains("stale"));
   EXPECT_TRUE(change.at("content").contains("sha256-new"));
   core.fail_lock = true;

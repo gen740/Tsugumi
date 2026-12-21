@@ -81,7 +81,7 @@ def write(root: Path, defs: dict, cards: list, conns: list, files: dict | None =
         if "_inner" in c:
             inner = c["_inner"]
             write(root / "externals" / cid, defs, inner["cards"], inner["connections"],
-                  {k: v for k, v in files.items() if k.startswith("definitions/")}, name=cid, locked=locked)
+                  {k: v for k, v in files.items() if k.startswith("definitions/")}, name=cid)
             doc = json.loads((root / "externals" / cid / "tsugumi.json").read_text())
             doc["boundary"] = {
                 side: [dict(name=name, **end) for name, end in inner["boundary"].get(side, {}).items()]

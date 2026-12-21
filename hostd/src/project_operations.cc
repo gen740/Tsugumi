@@ -48,10 +48,12 @@ auto Prefix(const std::string& path) -> std::string {
                   "project_path must name an external project");
   return path + '/';
 }
-auto ReadLayouts(TemplateFiles files) -> TemplateFiles {
+auto ReadNestedFiles(TemplateFiles files) -> TemplateFiles {
   std::map<std::string, LayoutFiles> layouts;
   std::erase_if(files, [&](const auto& entry) {
     const auto& [path, bytes] = entry;
+    if (path == "tsugumi.lock" || IsExternalDocument(path, "tsugumi.lock"))
+      return true;
     if (path == "layout.bin" || IsExternalDocument(path, "layout.bin")) {
       layouts[path.substr(0, path.size() - 10)].layout = bytes;
       return true;
@@ -120,7 +122,7 @@ auto ReadVersionCard(const std::string& commit, const std::string& id,
     throw Failure(FailureCode::not_found, "Card not found: " + id);
   if (json::Text(json::Object(card->second), "type") == "subgraph")
     directory("externals/" + id);
-  return ReadLayouts(std::move(files));
+  return ReadNestedFiles(std::move(files));
 }
 
 auto Intent(const H::ProjectOperateRequestT& operation,
@@ -253,6 +255,13 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     return original(path);
   };
   auto put = [&](const std::string& path, std::string bytes) {
+    if (IsExternalDocument(path, "tsugumi.json")) {
+      auto canvas = json::Object(bytes);
+      if (json::Get(canvas, "nixPath", "[]") != "[]") {
+        canvas["nixPath"] = "[]";
+        bytes = PreserveProjectBytes(bytes, json::Encode(canvas));
+      }
+    }
     staged[path] = std::move(bytes);
   };
   auto remove = [&](const std::string& path) { staged[path] = std::nullopt; };
@@ -290,9 +299,13 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     prefix = Prefix(create->project_path);
   else if (const auto* copy = body.AsProjectTemplateCopy())
     prefix = Prefix(copy->project_path);
-  else if (const auto* update = body.AsProjectUpdateNixPathLock())
-    prefix = Prefix(update->project_path);
-  else if (const auto* parameter = body.AsProjectRewriteParamLiteral()) {
+  else if (const auto* update = body.AsProjectUpdateNixPathLock()) {
+    const std::string path = "tsugumi.lock";
+    const auto project = required("tsugumi.json");
+    put(path, UpdatedLock(path, project, get(path), update->name, call,
+                          lock_failures));
+    return ProjectSaveChanges(base, originals, staged, {});
+  } else if (const auto* parameter = body.AsProjectRewriteParamLiteral()) {
     const auto at_rev = json::Quote(std::to_string(base.revision));
     if (!parameter->expected_rev || *parameter->expected_rev != base.revision)
       throw Failure(FailureCode::revision_conflict,
@@ -336,13 +349,6 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
   } else
     throw Failure(FailureCode::invalid_request, "missing operation body");
   const auto project = required(prefix + "tsugumi.json");
-  if (const auto* update = body.AsProjectUpdateNixPathLock()) {
-    const auto path = prefix + "tsugumi.lock";
-    const auto previous = get(path);
-    put(path, UpdatedLock(path, project, previous, update->name, call,
-                          lock_failures));
-    return ProjectSaveChanges(base, originals, staged, {}, LockWrite::UpdatePins);
-  }
   const auto layout_path = prefix + "layout.bin";
   auto read_layout = [&] { return get(layout_path).value_or("{}"); };
   auto read_geometry =
@@ -766,7 +772,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     const auto destination = prefix + "externals/" + imported->id + '/';
     empty(destination);
     for (const auto& [path, bytes] :
-         ReadLayouts(ReadProjectFiles(imported->path, authorize)))
+         ReadNestedFiles(ReadProjectFiles(imported->path, authorize)))
       put(destination + path, bytes);
     link(imported->id);
     place(imported->id, imported->x, imported->y);
@@ -815,7 +821,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
         } else {
           source_root = item->demo.empty() ? std::filesystem::path(item->folder)
                                            : context.demo(item->demo);
-          imported_files = ReadLayouts(
+          imported_files = ReadNestedFiles(
               ReadProjectFiles(source_root.string(),
                                item->folder.empty() ? nullptr : authorize));
         }
@@ -855,7 +861,7 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
         external(dir, raw);
       }
       for (const auto& file : patch.files) {
-        if (version && !Document::is_lock_file(file.from)) {
+        if (version) {
           auto transfer = std::make_unique<Tsugumi::RPC::SourceTransferT>();
           transfer->from = file.from;
           transfer->from_commit = item->from_commit;
@@ -900,8 +906,6 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     put(prefix + "tsugumi.json", nested.project_json);
     put(destination + "tsugumi.json",
         PreserveProjectBytes(project, nested.external_json));
-    if (const auto lock = get(prefix + "tsugumi.lock"))
-      put(destination + "tsugumi.lock", *lock);
     link(subgraph->id);
     auto outer_layout = json::Object(read_layout(), layout_path);
     const auto positions = displayed_positions(json::Encode(outer_layout));

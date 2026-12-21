@@ -148,6 +148,8 @@ auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
   if (type == Union) {
     std::vector<std::string> alternatives;
     for (const auto* value : *Schema().enums()->Get(index)->values()) {
+      // Only the explicit pin update operation can write the root lock.
+      if (value->name()->string_view() == "SetProjectLock") continue;
       if (value->union_type() && value->union_type()->base_type() == Obj)
         alternatives.push_back(
             ObjectSchema(*Schema().objects()->Get(value->union_type()->index()),
@@ -190,7 +192,8 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
     if (type.base_type() == reflection::UType) {
       std::vector<std::string> values;
       for (const auto* value : *Schema().enums()->Get(type.index())->values())
-        if (value->value()) values.push_back(json::Quote(value->name()->str()));
+        if (value->value() && value->name()->string_view() != "SetProjectLock")
+          values.push_back(json::Quote(value->name()->str()));
       properties[name] = json::Encode(json::Members{
           {"type", json::Quote("string")}, {"enum", json::Encode(values)}});
     } else {
@@ -217,13 +220,6 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   if (object.name()->string_view() == "Tsugumi.Data.CardPath")
     properties["segments"] =
         R"({"type":"array","items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"}})";
-  // Direct lock changes are denied to Agents. Keep their published tool input
-  // unchanged; authorized host operations construct the union themselves.
-  if (object.name()->string_view() == "Tsugumi.RPC.SetProjectLock") {
-    properties.erase("content_type");
-    properties.erase("content");
-    properties["json"] = R"({"type":"string"})";
-  }
   // Agent save conveniences belong to hostd, not the project protocol.
   if (object.name()->str() == "Tsugumi.RPC.PutDefinition") {
     properties["fill_description"] =

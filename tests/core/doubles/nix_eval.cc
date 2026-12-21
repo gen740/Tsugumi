@@ -175,6 +175,7 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
   // its product, while malformed products never fall back to real Nix.
   NixResult result;
   result.evaluation_epoch = 1;
+  result.used_definitions = {0};
   if (schema::get(plan.product))
     result.plan_json = plan_text(plan, call, result);
   if (!schema::get(plan.error) && result.plan_json.empty())

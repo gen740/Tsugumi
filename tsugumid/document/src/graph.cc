@@ -218,6 +218,8 @@ class Builder {
 
   std::shared_ptr<Resolution> run() {
     res_ = std::make_shared<Resolution>();
+    for (const auto* entry : *doc_.project().nixPath())
+      res_->nix_path.push_back({entry->name()->str(), entry->url()->str()});
     scope(doc_.project(), "", {}, 0);
     connect_all();
     res_->incoming.resize(res_->nodes.size());
@@ -401,10 +403,6 @@ class Builder {
   // ("externals/<p>/", nested further inside its own externals).
   void scope(const D::Project& project, const std::string& prefix,
              const CardPath& scope_path, int depth) {
-    std::vector<NixPathEntry> sources;
-    for (const auto* entry : *project.nixPath())
-      sources.push_back({entry->name()->str(), entry->url()->str()});
-
     for (const auto* card : *project.canvas()->cards()) {
       const auto id = card->id()->str();
       Node n;
@@ -412,7 +410,6 @@ class Builder {
       n.path.push_back(id);
       n.def_dir = prefix + "definitions/" + id + "/";
       n.project_dir = prefix;
-      n.nix_path = sources;
       const DefinitionDoc* def = nullptr;
       if (prefix.empty()) {
         auto it = doc_.definitions.find(id);

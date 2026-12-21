@@ -150,8 +150,10 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
     const bool adding =
         call.name == "template_add" || call.name == "template_import";
     if (call.name == "nix_path_lock_update") {
+      if (args.contains("project_path"))
+        throw Failure(FailureCode::invalid_request,
+                      "Nix pins are shared by the whole project. Omit project_path.");
       H::ProjectUpdateNixPathLockT value;
-      value.project_path = json::Text(args, "project_path");
       value.name = json::Text(args, "name");
       request.body.Set(std::move(value));
     } else if (adding) {

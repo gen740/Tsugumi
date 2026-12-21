@@ -43,17 +43,17 @@ function session() {
   s.operateProject = async (request: H.ProjectOperateRequestT) => {
     assert.equal(request.bodyType, H.ProjectOperationBody.ProjectUpdateNixPathLock)
     const body = request.body as H.ProjectUpdateNixPathLockT
-    assert.equal(body.projectPath, calls === 0 ? null : 'externals/sub')
     assert.equal(body.name, calls === 0 ? 'science' : null)
-    const path = (calls++ === 0 ? '' : 'externals/sub/') + 'tsugumi.lock'
+    calls++
+    const path = 'tsugumi.lock'
     const delta = Object.assign(new R.DocumentDeltaT(), { baseRev: s.rev, rev: s.rev + 1n,
       sourcesUpsert: [Object.assign(new R.SourceInfoT(), { path, document: textBytes(lock) })] })
     return Object.assign(new R.SaveResultT(), { rev: delta.rev, delta })
   }
-  await s.updateNixPathLock('', 'science')
-  await s.updateNixPathLock('externals/sub/')
-  assert.equal(serialize(s.nixPathLock(''), false), lock)
-  assert.equal(serialize(s.nixPathLock('externals/sub/'), false), lock)
+  await s.updateNixPathLock('science')
+  await s.updateNixPathLock()
+  assert.equal(serialize(s.nixPathLock(), false), lock)
+  assert.equal(calls, 2)
   assert.equal(s.undoStack.length, 0)
 }
 

@@ -20,6 +20,7 @@
 #include <tuple>
 #include <vector>
 
+#include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/process.hh"
 #include "tsugumi/workerd/derivation.hh"
 
@@ -57,7 +58,7 @@ struct NixCall {
   // Confirmed definition sources, also available to alternative build backends
   // without parsing the Nix expression above.
   std::filesystem::path definition_dir;
-  std::string definition_key;  // content, project lock and build arguments
+  std::string definition_key;  // fixed arguments, lock and visible input names
   std::string card;
   std::vector<NixDefinitionScope> definitions;
   LockedNixPath locked_nix_path;
@@ -84,8 +85,22 @@ struct NixCall {
   // The CPU time this call's builds used so far, while they run and once
   // more at the end; where the build client cannot see them run, never.
   std::function<void(uint64_t cpu_ms)> on_build_cpu;
-  auto evaluation_key() const -> EvaluationKey {
-    return {system, definition_key.empty() ? args : definition_key};
+  // Prepared plans and experiment records must also work before evaluation.
+  auto evaluation_key(const std::vector<uint32_t>* used = nullptr) const
+      -> EvaluationKey {
+    const auto& base = definition_key.empty() ? args : definition_key;
+    if (definitions.empty()) return {system, base};
+    crypto::Sha256 key;
+    key.update(base);
+    if (used) {
+      for (const auto i : *used) {
+        if (i >= definitions.size()) return {};
+        key.update(definitions[i].digest);
+      }
+    } else {
+      for (const auto& def : definitions) key.update(def.digest);
+    }
+    return {system, key.finish_hex()};
   }
 };
 
@@ -99,6 +114,7 @@ struct NixResult {
   // One per implementation, in run list order; "" for an unlabeled one.
   std::vector<std::string> implementation_labels;
   uint64_t evaluation_epoch = 0;
+  std::vector<uint32_t> used_definitions;
 };
 
 struct ExpressionFile {

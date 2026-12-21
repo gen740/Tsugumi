@@ -180,14 +180,11 @@ table ProjectHostRequirementsRequest {}
 // ---- Document changes --------------------------------------------------------
 
 table SetProject { project:Tsugumi.Document.Project (id: 0, required); }
-/// Exact file content when copying a project's existing lock into an external.
-table LockFileCopy { bytes:[ubyte] (required); }
-union LockContent { Update:Tsugumi.Document.ProjectLock, LockFileCopy }
-/// An explicit pin update or file copy. No content removes the document.
+/// Explicitly update the root tsugumi.lock. No content removes it.
 table SetProjectLock {
   path:string (id: 0, required);
-  content:LockContent (id: 2);
-  base_hash:string (id: 3);
+  content:Tsugumi.Document.ProjectLock (id: 1);
+  base_hash:string (id: 2);
 }
 /// The new layout.bin; empty removes it.
 table SetLayout { layout:[ubyte] (id: 0, required); }

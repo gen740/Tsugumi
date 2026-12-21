@@ -295,8 +295,8 @@ export abstract class SessionOperations extends SessionEditing {
     this.selectOperation(H.ProjectSelectionAction.DeleteDefinitions, [], [key([id])])
   }
 
-  async updateNixPathLock(prefix: string, name?: string) {
+  async updateNixPathLock(name?: string) {
     await this.operate(H.ProjectOperationBody.ProjectUpdateNixPathLock,
-      new H.ProjectUpdateNixPathLockT(prefix ? prefix.slice(0, -1) : null, name ?? null), false)
+      new H.ProjectUpdateNixPathLockT(name ?? null), false)
   }
 }

@@ -243,9 +243,10 @@ TEST_F(AgentProjectFixture,
   Write(directory.path / "project/definitions/a/README.md", readme);
   Write(directory.path / "project/definitions/a/data.bin",
         std::string("\0\xff", 2));
+  Write(directory.path / "project/tsugumi.lock", R"({"entries":[]})");
   StartProject(
       false,
-      R"({"name":"Graph","nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"}],"connections":[]}})");
+      R"({"name":"Graph","nixPath": [{"name":"sdk","url":"github:org/sdk"}],"canvas":{"cards":[{"id":"a"},{"id":"b"}],"connections":[]}})");
   const auto conversation = Conversation("transform");
   auto connected =
       Tool(conversation, "project_connect",
@@ -269,6 +270,11 @@ TEST_F(AgentProjectFixture,
                            R"({"cards":["a","b"],"id":"group"})", "subgraph");
   ASSERT_TRUE(nested.Code().empty()) << nested.View();
   ASSERT_FALSE(JsonBool(nested.View(), "/isError")) << nested.View();
+  EXPECT_FALSE(std::filesystem::exists(directory.path / "project/externals/group/tsugumi.lock"));
+  EXPECT_EQ(Read(directory.path / "project/tsugumi.lock"), R"({"entries":[]})");
+  const auto nested_project = ::tsugumi::json::Object(
+      Read(directory.path / "project/externals/group/tsugumi.json"));
+  EXPECT_EQ(nested_project.at("nixPath"), "[]");
   EXPECT_EQ(
       Read(directory.path / "project/externals/group/definitions/a/data.bin"),
       std::string("\0\xff", 2));

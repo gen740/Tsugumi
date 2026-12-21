@@ -305,17 +305,16 @@ import TsugumiTestSupport
     calls.continuation.finish()
   }
 
-  @Test func lockUpdatesUseTheSelectedScopeWithoutAnUndoReceipt() async throws {
+  @Test func lockUpdatesUseTheRootWithoutAnUndoReceipt() async throws {
     let (session, dir) = try session()
     defer { try? FileManager.default.removeItem(at: dir) }
     let bytes = #"{"entries":[{"name":"science","url":"github:owner/repo","rev":"abcdef1234567890abcdef1234567890abcdef12","narHash":"sha256-example"}]}"#
     var calls = 0
     session.operateProject = { request in
       let body = try #require(request.body?.value as? Tsugumi_Host_ProjectUpdateNixPathLockT)
-      #expect(body.projectPath == (calls == 0 ? nil : "externals/sub"))
       #expect(body.name == (calls == 0 ? "science" : nil))
       let lock = Tsugumi_RPC_SourceInfoT()
-      lock.path = calls == 0 ? "tsugumi.lock" : "externals/sub/tsugumi.lock"
+      lock.path = "tsugumi.lock"
       lock.document = Array(bytes.utf8)
       calls += 1
       let delta = self.delta(session.rev, request.opId, "old")
@@ -325,11 +324,11 @@ import TsugumiTestSupport
       result.operationData = []
       return result
     }
-    try await session.updateNixPathLock(prefix: "", name: "science")
-    try await session.updateNixPathLock(prefix: "externals/sub/")
+    try await session.updateNixPathLock(name: "science")
+    try await session.updateNixPathLock()
     let parsed = try JSONValue.parse(bytes)
-    #expect(session.nixPathLock(prefix: "") == parsed)
-    #expect(session.nixPathLock(prefix: "externals/sub/") == parsed)
+    #expect(session.nixPathLock() == parsed)
+    #expect(calls == 2)
     #expect(session.undoStack.isEmpty)
   }
 

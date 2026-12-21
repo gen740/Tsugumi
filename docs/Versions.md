@@ -44,7 +44,7 @@ A Card's comments ([Generating Cards from comments](Usage.md#working-with-the-ag
 
 ## Nix source pins
 
-A version includes `tsugumi.json` and `tsugumi.lock` for the root project and its externals. Checking out a version restores its declarations and exact source pins. An explicit lock update reconciles one declaration or all declarations in the selected project. [Project Nix search path](design/Nix.md#project-nix-search-path)
+Each version includes one root `tsugumi.lock`. Checking out a version restores the declarations and exact source pins for all canvases together. An explicit update reconciles one declaration or all declarations at the root. [Project Nix search path](design/Nix.md#project-nix-search-path)
 
 ## Demo histories
 

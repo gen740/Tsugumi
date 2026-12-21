@@ -120,28 +120,20 @@ def test_card_settings_round_trip(client):
         "grants": {"network": False, "gui": False, "hostPaths": []},
     }
 
-def test_lock_updates_and_file_copies(client, project):
-    from Tsugumi.RPC.LockContent import LockContent
-    from Tsugumi.RPC.LockFileCopy import LockFileCopyT
-
+def test_only_the_root_lock_can_be_updated(client, project):
     path = project / "tsugumi.lock"
     revision = client.call("ProjectInspectRequest").rev
     pin = {"entries": [{"name": "sdk", "url": "github:example/sdk", "narHash": "sha256-example"}]}
-    file = LockFileCopyT()
-    file.bytes = list((json.dumps(pin, indent=4) + "\n\n").encode())
-    copied = client.call("ProjectSaveRequest", baseRev=revision, opId=new_id(), origin="test",
-                         changes=[change("SetProjectLock", path=path.name, contentType=LockContent.LockFileCopy,
-                                         content=file)])
-    assert path.read_bytes() == bytes(file.bytes)
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    source = next(source for source in copied.delta.sourcesUpsert if text(source.path) == path.name)
-    assert text(source.hash) == digest
-    updated = client.call("ProjectSaveRequest", baseRev=copied.rev, opId=new_id(), origin="test",
-                          changes=[change("SetProjectLock", path=path.name, baseHash=digest,
-                                          contentType=LockContent.Update, content=lock_table(pin))])
+    with pytest.raises(RpcFailure):
+        client.call("ProjectSaveRequest", baseRev=revision, opId=new_id(), origin="test",
+                    changes=[change("SetProjectLock", path="externals/sub/tsugumi.lock", content=lock_table(pin))])
+    assert not (project / "externals/sub/tsugumi.lock").exists()
+    updated = client.call("ProjectSaveRequest", baseRev=revision, opId=new_id(), origin="test",
+                          changes=[change("SetProjectLock", path=path.name, content=lock_table(pin))])
     assert json.loads(path.read_bytes()) == pin
-    assert path.read_bytes() != bytes(file.bytes)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    source = next(source for source in updated.delta.sourcesUpsert if text(source.path) == path.name)
+    assert text(source.hash) == digest
     client.call("ProjectSaveRequest", baseRev=updated.rev, opId=new_id(), origin="test",
                 changes=[change("SetProjectLock", path=path.name, baseHash=digest)])
     assert not path.exists()

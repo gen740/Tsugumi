@@ -62,6 +62,8 @@ table Evaluation {
   implementation_count:uint;
   implementation_labels:[string];
   epoch:ulong;
+  // Indices into the submitted scope, including reads through other Cards.
+  used_definitions:[uint];
 }
 table Reusable { value:bool; }
 table ExpressionValue {

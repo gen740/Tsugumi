@@ -76,7 +76,7 @@
     },
     {
       "name": "nix_path_lock_update",
-      "description": "Resolve nixPath declarations to their URLs' current revisions in tsugumi.lock. name: one declaration (others keep their pins); omitted: all, removing undeclared entries. Each declaration resolves on its own; failures are reported by name, and a URL without a revision or immutable URL is not locked. project_path: externals/<id>; omitted means the root.",
+      "description": "Update the project's single tsugumi.lock, shared by all nested Cards. Pass name for one root nixPath declaration or omit it for all and remove obsolete entries. Reports failures by name. A source requires a revision or immutable URL.",
       "mutating": true
     },
     {

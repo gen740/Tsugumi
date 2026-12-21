@@ -29,12 +29,10 @@ auto ReverseProjectChanges(const SavePlan& plan, const SaveBase& base,
     -> Tsugumi::Host::ProjectEditsT;
 using EditFiles = std::map<std::string, std::optional<std::string>>;
 auto ProjectPaths(const SaveBase& base) -> std::set<std::string>;
-enum class LockWrite { CopyFile, UpdatePins };
 // Convert confirmed before and after bytes into the core's save changes.
 auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
                         const EditFiles& files,
-                        const std::set<std::string>& removed_definitions,
-                        LockWrite lock_write = LockWrite::CopyFile) -> SavePlan;
+                        const std::set<std::string>& removed_definitions) -> SavePlan;
 // Prepare one atomic concrete save against a revision-pinned confirmed state.
 auto PrepareProjectEdits(
     const Tsugumi::Host::ProjectEditsT& edits, const SaveBase& base,

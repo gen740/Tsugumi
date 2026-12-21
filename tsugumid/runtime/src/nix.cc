@@ -92,10 +92,10 @@ std::string root_prefix(const CardPath& card) {
   return out + "-" + crypto::sha256_hex(k).substr(0, 8) + "--";
 }
 
-auto project_pins(const Document& doc, const Store& store, const Node& node,
+auto project_pins(const Document& doc, const Store& store,
                   std::string_view only = {})
     -> std::pair<LockedNixPath, std::string> {
-  const auto path = node.project_dir + "tsugumi.lock";
+  const std::string path = "tsugumi.lock";
   LockedNixPath entries;
   if (doc.sources.contains(path)) {
     const auto lock = parse_project_lock(path, store.read_source(doc, path));
@@ -111,7 +111,7 @@ auto project_pins(const Document& doc, const Store& store, const Node& node,
 
   LockedNixPath result;
   json::Members identity;
-  for (const auto& declaration : node.nix_path) {
+  for (const auto& declaration : doc.resolution->nix_path) {
     const auto& name = declaration.name;
     if (!only.empty() && name != only) continue;
     const auto line = entries.find(name);
@@ -298,14 +298,17 @@ auto definition_metadata(std::string_view name) -> bool {
 }
 
 auto verify_definitions(const stdfs::path& project, const Document& doc,
-                        const NixCall& call) -> void {
+                        const NixCall& call,
+                        const std::vector<uint32_t>* used) -> void {
   const auto changed = [](const std::string& path) {
     throw Failed(FailureKind::external_change,
                  path + " differs from the confirmed document",
                  {{"path", path}});
   };
   const auto root = stdfs::canonical(project);
-  for (const auto& definition : call.definitions) {
+  const auto count = used ? used->size() : call.definitions.size();
+  for (size_t i = 0; i < count; ++i) {
+    const auto& definition = call.definitions.at(used ? (*used)[i] : i);
     const auto directory = stdfs::path(definition.directory);
     const auto relative = directory.lexically_relative(root);
     std::set<std::string> expected(definition.files.begin(),
@@ -344,17 +347,18 @@ auto verify_definitions(const stdfs::path& project, const Document& doc,
 
 template <class Evaluate>
 auto checked_evaluation(const stdfs::path& project, const Document& doc,
-                        const NixCall& call, Evaluate evaluate) {
-  verify_definitions(project, doc, call);
+                        const NixCall& call, Evaluate evaluate,
+                        const std::vector<uint32_t>* used = nullptr) {
+  verify_definitions(project, doc, call, used);
   auto result = [&] {
     try {
       return evaluate();
     } catch (...) {
-      verify_definitions(project, doc, call);
+      verify_definitions(project, doc, call, used);
       throw;
     }
   }();
-  verify_definitions(project, doc, call);
+  verify_definitions(project, doc, call, used);
   return result;
 }
 
@@ -363,13 +367,13 @@ auto configure_card_sources(NixCall& call, const Document& doc,
                             const std::string& project_key,
                             bool expression_only, crypto::Sha256& key) -> void {
   const auto& graph = *doc.resolution;
+  key.update(project_key);
   const auto prepare = [&](const Node& owner) -> json::Members {
     const auto card = path_key(owner.path);
     crypto::Sha256 source_hash;
     source_hash.update(json::Quote(card));
     source_hash.update(json::Quote(owner.project_dir));
     source_hash.update(json::Quote(owner.def_dir));
-    source_hash.update(project_key);
     std::vector<std::string> sources;
     for (auto it = doc.sources.lower_bound(owner.def_dir);
          it != doc.sources.end() && it->first.starts_with(owner.def_dir);
@@ -387,7 +391,6 @@ auto configure_card_sources(NixCall& call, const Document& doc,
       if (diagnostic.code == Tsugumi::Data::DiagnosticCode::invalid_inputs)
         throw std::runtime_error(diagnostic.message);
     if (owner.generated_inputs) source_hash.update(*owner.generated_inputs);
-    const auto digest = source_hash.finish_hex();
     const auto definition = root / stdfs::path(owner.def_dir).parent_path();
 
     // inputs.<name>: the exports of one or more Cards, merged.
@@ -398,13 +401,18 @@ auto configure_card_sources(NixCall& call, const Document& doc,
     for (const auto& [name, keys] : merged)
       deps.push_back(json::Encode(json::Members{
           {"name", json::Quote(name)}, {"keys", json::Encode(keys)}}));
+    // The names of a used Card's inputs are observable even if Nix only
+    // asks for attrNames or tests for presence without forcing the values.
+    auto bindings = json::Encode(deps);
+    source_hash.update(bindings);
     call.definitions.push_back({definition.string(), card, std::move(sources),
-                                owner.generated_inputs.value_or(""), digest});
-    key.update(digest);
-    key.update(json::Encode(deps));
+                                owner.generated_inputs.value_or(""),
+                                source_hash.finish_hex()});
+    // Keep the allow-list and scope indices stable across reuse.
+    key.update(json::Quote(card));
     return {{"key", json::Quote(card)},
             {"definition", json::Quote(definition.string())},
-            {"deps", json::Encode(deps)}};
+            {"deps", std::move(bindings)}};
   };
 
   const auto self = prepare(node);
@@ -438,7 +446,7 @@ auto NixRunner::configure_call(
     NixCall& call, const Document& doc, const Node& node, bool expression_only,
     const std::optional<std::vector<std::string>>& trial_packages) -> void {
   auto [entries, project_key] =
-      project_pins(doc, svc_.store(), node, trial_packages ? "nixpkgs" : "");
+      project_pins(doc, svc_.store(), trial_packages ? "nixpkgs" : "");
   call.locked_nix_path = std::move(entries);
   call.nix_dir = nix_dir_;
   call.core_nixpkgs = {"github:NixOS/nixpkgs", TSUGUMI_CARD_NIXPKGS_REV,
@@ -475,7 +483,7 @@ auto NixRunner::recording_definition(const Document& doc, const Node& node)
   if (node.kind == CardType::Code) {
     NixCall call;
     configure_call(call, doc, node);
-    hash.update(call.definition_key);
+    hash.update(std::get<1>(call.evaluation_key()));
   }
   hash.update(node.project_dir.empty()
                   ? doc.definitions.at(node.path.back()).card_json
@@ -549,7 +557,6 @@ auto NixRunner::configure_plan(NixCall& call, const BuildRequest& req) -> void {
 
 auto NixRunner::evaluate_plan(const BuildRequest& req, const NixCall& call,
                               bool allow_unbuilt) -> NixResult {
-  const auto key = call.evaluation_key();
   const auto& doc = *req.doc;
   const auto card = std::tuple{call.card, call.system, call.probe_only,
                                req.trial_packages.has_value()};
@@ -559,19 +566,26 @@ auto NixRunner::evaluate_plan(const BuildRequest& req, const NixCall& call,
     std::erase_if(evaluations_, [&](const auto& item) {
       return !doc.resolution->index.contains(std::get<0>(item.first));
     });
-    auto found = evaluations_.find(card);
-    if (!call.views_only && found != evaluations_.end() &&
-        found->second.first == key)
-      earlier = found->second.second;
+    const auto found = evaluations_.find(card);
+    if (!call.views_only && found != evaluations_.end()) {
+      const auto& [key, result] = found->second;
+      if (key == call.evaluation_key(&result.used_definitions))
+        earlier = result;
+    }
   }
   if (call.on_phase) call.on_phase(false);
+  // A miss can take a new branch and read any visible export. Only narrow
+  // verification for the already observed plan, never for a full evaluation.
+  if (earlier && checked_evaluation(
+                     svc_.store().root(), doc, call,
+                     [&] { return evaluator().reuse(call, *earlier, allow_unbuilt); },
+                     &earlier->used_definitions)) {
+    enforce_implementation_limit(earlier->implementation_count,
+                                 call.max_implementations);
+    earlier->built = false;
+    return std::move(*earlier);
+  }
   auto res = checked_evaluation(svc_.store().root(), doc, call, [&] {
-    if (earlier && evaluator().reuse(call, *earlier, allow_unbuilt)) {
-      enforce_implementation_limit(earlier->implementation_count,
-                                   call.max_implementations);
-      earlier->built = false;
-      return std::move(*earlier);
-    }
     uint64_t count;
     {
       std::lock_guard l(evaluations_mu_);
@@ -594,7 +608,7 @@ auto NixRunner::evaluate_plan(const BuildRequest& req, const NixCall& call,
     std::lock_guard lock(evaluations_mu_);
     if (evaluations_.size() >= 256 && !evaluations_.contains(card))
       evaluations_.erase(evaluations_.begin());
-    evaluations_[card] = {key, res};
+    evaluations_[card] = {call.evaluation_key(&res.used_definitions), res};
   }
   return res;
 }

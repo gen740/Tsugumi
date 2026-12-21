@@ -18,7 +18,6 @@ from tsugumi_client import RpcFailure, change, enum_name, new_id, path, text
 from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.RunState import RunState
 from harness.daemon import StartupFailure
-from harness.nix_path import declarations, test_lock_entries as fixture_locks, write_lock
 
 
 def project_json(c) -> tuple[int, dict]:
@@ -37,12 +36,10 @@ def diagnostics(c, card: list[str]) -> list[str]:
 def external(root: Path, name: str, text_value: str) -> None:
     """externals/<name>: a Code Card with its message as the boundary output."""
     ext = root / "externals" / name
-    pins = fixture_locks()
     put(ext / "tsugumi.json", json.dumps(project_document(
-        name=name, nixPath=declarations(pins),
+        name=name, nixPath=[],
         canvas={"cards": [{"id": "say"}], "connections": []},
         boundary={"inputs": [], "outputs": [{"name": "said", "card": "say", "port": "msg"}]})))
-    write_lock(ext, pins)
     put(ext / "definitions" / "say" / "default.nix", MSG_SOURCE_NIX)
     put(ext / "definitions" / "say" / "_card.json", json.dumps(card_document({"type": "code"})))
     put(ext / "definitions/say/README.md", card_readme("Say"))
