@@ -17,7 +17,7 @@ Switch to the deep observation ObsID 114 (50 ks, about 15 million photons in the
 
 ### Seeing the whole flow
 
-A sticky note states the aim of the analysis, and below it runs the flow `load` → `bands` → `rgb` / `spectrum`.
+A sticky note states the aim of the analysis. Two branches leave the `start` Trigger. `load` pins the observation and `ciao` supplies the analysis tool. They meet at `bands`, which feeds `rgb` and `spectrum`.
 When it runs, each Card shows its progress on the Canvas, and the table of photon counts per band, the RGB image and the spectrum appear in the Cards' views as they are made.
 The spectrum shows that the green band (1.65–2.25 keV) contains exactly the Si line, while S, Ar, Ca and Fe fall in blue. What the colours of the image mean can be checked on the same screen.
 From the chat on the right you can ask the Agent to implement or change things.

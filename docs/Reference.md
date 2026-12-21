@@ -99,10 +99,11 @@ Each Card definition requires a `README.md` beginning with front matter containi
 
 A Code Card can publish Nix values with [`run = null;`](CardGuide.md#sharing-nix-definitions-without-a-worker). Omit `_outputs.fbs` in this case. Its only output is `out` of type `tsugumi.builtin.Empty`. A run derivation or run list requires `_outputs.fbs`.
 
-`inputs.<card_id>` holds the `exports` of an upstream Card at the same project level, and what that Card itself sees passes on downstream. Built-in Cards pass exports on as follows.
+`inputs.<card_id>` holds the `exports` of an upstream Code Card at the same project level, and what that Card itself sees passes on downstream. Built-in Cards pass exports on as follows.
 
 - **Subgraph**: a downstream Card sees `inputs.<subgraph Card id>`, which holds the exports of the inner Cards wired to the subgraph's boundary outputs. When several inner Cards feed boundary outputs, their attribute sets are merged, and the same attribute name from two of them is an evaluation error. Inner Card ids never appear outside, and Cards inside a child project receive no Nix inputs from the parent. Wires across project boundaries still carry runtime data.
 - **Merge** exposes only the upstream exports common to all of its inputs.
 - **Collect** exposes the exports of the Card it collects from, and a **checkpoint** those of the Card it passes on.
 - A **feedback wire** exposes nothing, so a Card never depends on its own exports.
+- A **Trigger** sends `Empty` at runtime. It has no `default.nix` and adds no entry to Nix `inputs`.
 - A **Draft** exposes nothing.

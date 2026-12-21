@@ -44,8 +44,8 @@ call must emit. Edit the literal in params.nix to change a build-time value; a C
 
 A Code Card's default.nix receives { params, inputs }, where inputs contains upstream Nix exports by Card id within
 the same project level. A subgraph upstream appears under its own id with the merged exports of the inner Cards wired
-to its outputs; Merge passes on the exports all its inputs share, Collect those of its source, and feedback wires and
-Drafts nothing.
+to its outputs. Merge passes on the exports all its inputs share. Collect and Checkpoint pass on those of their source.
+Feedback wires, Drafts and Triggers expose nothing. A Trigger has no default.nix and only sends Empty on `out`.
 
 To share Nix exports without a worker, use a Code Card with explicit `run = null;` and no _outputs.fbs or SDK.
 It emits one tsugumi.builtin.Empty on `out` per input combination. `run = [];` is a zero-member batch.

@@ -85,14 +85,15 @@ def test_null_run_emits_trigger_empty_and_exports_without_a_worker(core_factory,
     client = core_factory().connect()
     graph = Project(project).card("start", {"type": "trigger"})
     graph.card("data", {"type": "code", "inputs": [{"name": "go"}], "recordIO": "on"},
-               sources={"default.nix": """{ params, inputs }: {
+               sources={"default.nix": """{ params, inputs }: assert inputs == {}; {
                  run = null;
                  exports.message = "from Nix";
                  exports.unused = throw "unused exports must remain lazy";
                  probe = throw "a null run must skip worker selection";
                }"""})
     graph.card("work", definition(inputs=[{"name": "data"}], recordIO="on"),
-               outputs=EMPTY_OUTPUTS, sources=sources(expression("inputs.data.message")))
+               outputs=EMPTY_OUTPUTS, sources=sources(expression(
+                   'assert builtins.attrNames inputs == [ "data" ]; inputs.data.message')))
     graph.connect("start", "out", "data", "go").connect("data", "out", "work", "data")
     graph.save(client)
 

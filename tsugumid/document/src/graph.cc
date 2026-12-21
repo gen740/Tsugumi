@@ -442,8 +442,13 @@ class Builder {
           load_catalog(n);
           break;
         case CardType::Trigger:
-          n.outputs.push_back(
-              {"out", false, types::empty_type()});
+          if (doc_.sources.contains(n.def_dir + "default.nix"))
+            n.exec_diags.push_back(diag(
+                n.path, Code::invalid_setting,
+                "A Trigger cannot have default.nix. Move its exports to a "
+                "connected Code Card with run = null.",
+                true, n.def_dir + "default.nix"));
+          n.outputs.push_back({"out", false, types::empty_type()});
           break;
         case CardType::Merge:
           n.outputs = {{"out", false, nullptr}};
@@ -818,8 +823,7 @@ class Builder {
                            : own[source]);
       }
       switch (node.kind) {
-        case CardType::Code:
-        case CardType::Trigger: {
+        case CardType::Code: {
           Exposed references;
           for (auto& wire : wires)
             for (auto& [name, targets] : wire)
@@ -861,7 +865,7 @@ class Builder {
           }
           break;
         default:
-          // Drafts expose nothing; a subgraph's wires end on its inner Cards.
+          // Triggers and Drafts expose nothing. Subgraph wires end on inner Cards.
           break;
       }
     }

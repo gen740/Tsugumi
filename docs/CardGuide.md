@@ -288,9 +288,11 @@ The folder id identifies the Card in the project. The README's `title` is the na
 
 ### Card types
 
-Use Code for processing and Trigger to start
-the workflow. A Trigger can also supply Nix exports through its ordinary wires. Merge and Collect route and aggregate arrivals. Draft is a
-placeholder, and Subgraph embeds a project from `externals/<id>/`.
+Use a Trigger to start the workflow. It sends `Empty` on `out` and has no
+`default.nix`. Use a Code Card for processing or for
+[sharing Nix definitions](#sharing-nix-definitions-without-a-worker).
+Merge and Collect route and aggregate arrivals. Draft is a placeholder,
+and Subgraph embeds a project from `externals/<id>/`.
 
 ### Parameters
 
@@ -373,6 +375,11 @@ slot. A Collect after one such invocation receives one item. A Card with
 `run = [];` and a declared output produces an empty batch instead. Omitting
 `run` from a Code Card is an error.
 
+If a project defines exports on a Trigger, keep its id and change it to a
+Code Card with one input. Add `run = null;` to its `default.nix` and wire
+a new Trigger to that input. Existing `inputs.<id>` references and the
+wires from `out` stay valid.
+
 ### Run lists and connected Nix exports
 
 A Code Card can map a list of parameter values into named variants.
@@ -391,13 +398,14 @@ Variants from different Cards form batch axes. Collect turns a batch into one
 `Collected` envelope list. Runtime port values flow between Cards independently
 of their derivation inputs.
 
-Set `exports` to publish Nix values to guaranteed downstream Cards. A downstream
+Set `exports` in a Code Card to publish Nix values to guaranteed downstream Cards. A downstream
 definition reads them as `inputs.<card_id>.<attr>`. For example, C can see both
 A and B in `A → B → C`. A subgraph upstream appears as `inputs.<subgraph Card id>`,
 holding the merged exports of the inner Cards wired to its outputs; inner ids
 never appear outside, and Cards inside a child project receive no parent `inputs`.
-Merge passes on only the exports all its inputs share, Collect those of the Card
-it collects from, and feedback wires and Drafts nothing. See
+Merge passes on only the exports all its inputs share. Collect and Checkpoint
+pass on the exports of their source. Feedback wires, Triggers and Drafts
+expose nothing. See
 [Nix inputs across Cards](Reference.md#nix-inputs-across-cards).
 
 ### Data fixed by Nix

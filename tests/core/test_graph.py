@@ -2,8 +2,9 @@
 
 import pytest
 
+from harness.scenario import run
 from projects import card, card_in_card, conn, write
-from tsugumi_client import change, enum_name, new_id, path, text
+from tsugumi_client import RpcFailure, change, enum_name, new_id, path, text
 from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 
 
@@ -151,3 +152,29 @@ def test_nix_reference_inventory_depends_on_wires_not_source_text(core_factory, 
         result = next(r for r in snap.resolution if [text(s) for s in r.card.segments] == ["result"])
         assert not codes(result)
         assert_reference(result)
+
+
+def test_trigger_emits_empty_but_never_supplies_nix_references(core_factory, project):
+    _, resolved = inspect_graph(core_factory, project, {
+        "start": {"type": "trigger"},
+        "checkpoint": {"type": "checkpoint"},
+        "sink": code(["in"]),
+    }, [conn("start", "out", "checkpoint", "in"), conn("checkpoint", "out", "sink", "in")])
+    assert not codes(resolved["start"])
+    assert text(resolved["sink"].inputs[0].rootType) == "tsugumi.builtin.Empty"
+    assert not resolved["sink"].nixReferences
+
+
+def test_trigger_with_default_nix_reports_where_to_move_exports(core_factory, project):
+    client, resolved = inspect_graph(core_factory, project, {
+        "start": {"type": "trigger", "_nix": '{ params, inputs }: { exports.message = "old"; }'},
+        "sink": code(["go"]),
+    }, [conn("start", "out", "sink", "go")])
+    assert not resolved["sink"].nixReferences
+    assert codes(resolved["start"]) == {"invalid_setting"}
+    diagnostic, = resolved["start"].diagnostics
+    assert text(diagnostic.path) == "definitions/start/default.nix"
+    assert "run = null" in text(diagnostic.message)
+    with pytest.raises(RpcFailure, match="run = null") as error:
+        run(client, "start", propagate=True)
+    assert error.value.kind == "validation_failed"
