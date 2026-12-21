@@ -3,7 +3,7 @@
 ## Layout
 
 A Card lives in definitions/<id>/: _card.json, README.md (front matter title and description, then Markdown),
-_comments.json and, for a Code Card, default.nix, _outputs.fbs, its sources and params.nix; Tsugumi writes
+_comments.json and, for a Code Card, default.nix, _outputs.fbs (omit for `run = null;`), its sources and params.nix. Tsugumi writes
 _inputs.fbs. A Card in Card (type "subgraph") has its own project at externals/<id>/. An input takes one wire; Merge
 joins sources.
 
@@ -46,6 +46,9 @@ A Code Card's default.nix receives { params, inputs }, where inputs contains ups
 the same project level. A subgraph upstream appears under its own id with the merged exports of the inner Cards wired
 to its outputs; Merge passes on the exports all its inputs share, Collect those of its source, and feedback wires and
 Drafts nothing.
+
+To share Nix exports without a worker, use a Code Card with explicit `run = null;` and no _outputs.fbs or SDK.
+It emits one tsugumi.builtin.Empty on `out` per input combination. `run = [];` is a zero-member batch.
 
 A Code Card's PATH holds only the programs declared to its SDK builder (for example tools = [ pkgs.bash
 pkgs.coreutils ]); there is no /bin/sh, so a program that runs /bin/sh by path needs that path replaced in its Nix

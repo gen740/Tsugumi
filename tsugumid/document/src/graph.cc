@@ -341,9 +341,15 @@ class Builder {
   void load_catalog(Node& n) {
     std::string rel = n.def_dir + "_outputs.fbs";
     if (!doc_.sources.contains(rel)) {
-      if (n.kind == CardType::Code)
+      // Wiring must be available before Nix evaluation. A Code Card can
+      // omit the catalog only if its definition evaluates to run = null.
+      if (doc_.sources.contains(n.def_dir + "default.nix")) {
+        n.nix_only = true;
+        n.outputs.push_back({"out", false, types::empty_type()});
+      } else {
         n.exec_diags.push_back(
             diag(n.path, Code::missing_outputs, rel + " is missing", true, rel));
+      }
       return;
     }
     // Included definition schemas participate in the same cache key.

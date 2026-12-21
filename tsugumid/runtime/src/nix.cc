@@ -273,16 +273,20 @@ auto NixRunner::build(const BuildRequest& req) -> CardBuildPlan {
   return build_plan(req, false);
 }
 
+auto BuildRequest::use_native_store() -> void {
+  static const SharedStoreDerivationTransport local;
+  target = {WorkerKind::native, native_system()};
+  transport = &local;
+}
+
 auto NixRunner::declared_views(const BuildRequest& req)
     -> std::vector<schema::CardView> {
   if (const auto* packed = svc_.packed_builds())
     return packed->build(req).common.views;
-  const SharedStoreDerivationTransport transport;
   auto view_request = req;
-  view_request.target = {WorkerKind::native, native_system()};
-  view_request.transport = &transport;
+  view_request.use_native_store();
   // Exported projects get their declarations from the prepared plan.
-  if (prepared_ && !req.node->settings.systems.empty())
+  if (prepared_ && req.node->uses_worker() && !req.node->settings.systems.empty())
     view_request.target.system = run_system(req.node->settings, native_system());
   return build_plan(view_request, !prepared_).common.views;
 }
@@ -577,6 +581,15 @@ auto NixRunner::evaluate_plan(const BuildRequest& req, const NixCall& call,
     log::info("Card full evaluation " + std::to_string(count));
     return evaluator().evaluate(call);
   });
+  if (!call.views_only && !call.probe_only && !req.trial_packages) {
+    const bool null_run = !res.execution_list && res.implementation_count == 0;
+    if (req.node->nix_only != null_run)
+      throw std::runtime_error(
+          null_run ? "run = null uses the built-in Empty output. Remove "
+                     "_outputs.fbs or provide a run implementation."
+                   : "_outputs.fbs is missing. Declare output ports or use "
+                     "run = null for the built-in Empty output.");
+  }
   if (!call.views_only && res.evaluation_epoch) {
     std::lock_guard lock(evaluations_mu_);
     if (evaluations_.size() >= 256 && !evaluations_.contains(card))

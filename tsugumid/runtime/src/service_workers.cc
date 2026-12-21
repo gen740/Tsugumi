@@ -201,7 +201,12 @@ auto Service::card_dependencies(RequestIn& req) -> void {
   const auto& settings = build.node->settings;
   // Placement can build and run a Card probe. Inspect only a plan shared by
   // all eligible targets, without reserving a worker or measuring a probe.
-  for (auto& target : remote_targets(build.cancel)) {
+  std::vector<RemoteTarget> targets;
+  if (build.node->nix_only)
+    build.use_native_store();
+  else
+    targets = remote_targets(build.cancel);
+  for (auto& target : targets) {
     if (!target.available || !supports_target(settings, target)) continue;
     const auto local = target.id == kLocalExecutionService;
     if (!local) {
@@ -495,8 +500,7 @@ void Service::worker_probe_measure(RequestIn& req) {
   BuildRequest build;
   build.doc = store_->current();
   build.node = build.doc->resolution->find(wire::card_arg(request->card()));
-  if (!build.node || build.node->kind != CardType::Code ||
-      build.node->is_virtual)
+  if (!build.node || !build.node->uses_worker() || build.node->is_virtual)
     throw Failed(FailureKind::not_found,
                  "The Card with this probe is unavailable");
   build.timeout_seconds = build.node->settings.build_timeout_seconds;
@@ -843,7 +847,7 @@ auto Service::execution_diagnostic(const Node& node,
                                    const std::vector<RemoteTarget>& targets)
     -> std::optional<Diag> {
   const auto& settings = node.settings;
-  if (node.kind != CardType::Code) return std::nullopt;
+  if (!node.uses_worker()) return std::nullopt;
   const auto error = [&](std::string message) -> Diag {
     return {true, Tsugumi::Data::DiagnosticCode::invalid_setting,
             std::move(message), node.path, {}, {}};

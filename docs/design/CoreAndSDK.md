@@ -45,7 +45,7 @@ In the Tsugumi guest, the shared Nix daemon requires the sandbox, disables sandb
 
 The result of a Card's `default.nix` may define only these attributes:
 
-- `run`: a derivation containing `lib/card.so`, or a list of `{ label; run; }`;
+- `run` is required for Code Cards. Supply a derivation containing `lib/card.so`, a list of `{ label; run; }`, or [`null` for an implicit Empty output](../CardGuide.md#sharing-nix-definitions-without-a-worker).
 - `views`: the Card's [views](#views);
 - `exports`: values that downstream Cards may read.
 - `api`: the optional code-generation derivation.

@@ -276,7 +276,7 @@ The worker sets the working directory, `HOME`, `TMPDIR` and the environment at l
 | File | Role |
 | --- | --- |
 | `_card.json` | Card type, input names and execution settings |
-| `_outputs.fbs` | Output ports and their types |
+| `_outputs.fbs` | Output ports and their types. Omit for `run = null;` |
 | `_inputs.fbs` | Generated input schema for connected ports |
 | `params.nix` | Current parameter literals; absent when the Card has no params |
 | `default.nix` | Nix definition receiving `{ params, inputs }` |
@@ -347,6 +347,31 @@ password = os.environ["database_password"]
 The value is not in the project, its parameters, its Nix build or the run history; the history records only that `database_password` was provided. A Card whose secret is not set fails before it runs and names the missing one. The values are fixed when the run starts: every call of that run receives the same values, and a change in Settings reaches the next run. A [remote worker](design/RemoteWorker.md#card-secrets) receives secrets at launch too.
 
 What the Card does with the value is its author's responsibility: child processes inherit the environment, and a value the Card prints, logs or writes to an output is recorded like any other. Pass it on only where it is needed (to a subprocess, in its environment rather than its command line), and never send it to a view or write it to an output. See [Card secrets](design/security.md#card-secrets).
+
+### Sharing Nix definitions without a worker
+
+Use a Code Card with `run = null;` to share a pinned dataset or tool. Omit
+`_outputs.fbs` so the canvas can show the built-in `out` port before Nix
+evaluation. No SDK or program is needed. For example, connect a Trigger to
+a Code Card named `data` whose `params.nix` supplies `url` and `hash`.
+
+```nix
+{ params, inputs }:
+let
+  pkgs = import <nixpkgs> { };
+in {
+  run = null;
+  exports.events = pkgs.fetchurl { inherit (params) url hash; };
+}
+```
+
+A downstream Card can use `inputs.data.events` in its build. The fetch runs
+only when a build needs the file. At runtime, each input combination causes
+the core to send one `tsugumi.builtin.Empty` value on `out`, just like a
+Trigger. This signal carries no file or input payload and takes no worker
+slot. A Collect after one such invocation receives one item. A Card with
+`run = [];` and a declared output produces an empty batch instead. Omitting
+`run` from a Code Card is an error.
 
 ### Run lists and connected Nix exports
 

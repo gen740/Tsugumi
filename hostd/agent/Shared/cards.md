@@ -7,7 +7,7 @@ action `save` to write the definition, sources and replacement wire ends togethe
 When a project VM provides `project_shell`, one successful command can also save the changes together.
 
 A wire end on the implemented Card names its port: an incoming end the input's name in _card.json `inputs`, an
-outgoing end a field of `Outputs` in _outputs.fbs. A trigger's output port is `out`.
+outgoing end a field of `Outputs` in _outputs.fbs. A trigger or a Code Card with `run = null;` has one output, `out`.
 
 ## Implementing a Code Card from a language template
 

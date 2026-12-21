@@ -105,6 +105,10 @@ let
       probeRuns
     else if viewsOnly then
       [ ]
+    # A null run has no worker implementation and is scalar. The empty
+    # list also has no implementations, but keeps its batch dimension.
+    else if run == null then
+      [ ]
     else if executionList then
       map checkEntry run
     else if isDerivation run then
@@ -115,7 +119,7 @@ let
         }
       ]
     else
-      throw "run must be a derivation or a list of labelled derivations";
+      throw "run must be a derivation, a list of labelled derivations, or null";
   # Only the pinned package set and command names affect the shell.
   # The worker supplies the script and recorded values in private scratch.
   trial =

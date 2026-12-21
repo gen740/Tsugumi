@@ -131,6 +131,12 @@ struct Node {
   std::vector<Diag> diags;       // structure diagnostics
   std::vector<Diag> exec_diags;  // additional diagnostics for executable mode
   bool is_virtual = false;       // subgraph container, never executed
+  // Code without an output catalog requires run = null and emits Empty.
+  bool nix_only = false;
+
+  auto uses_worker() const -> bool {
+    return kind == CardType::Code && !nix_only;
+  }
 
   const types::PortType* input(const std::string& n) const;
   const types::PortType* output(const std::string& n) const;

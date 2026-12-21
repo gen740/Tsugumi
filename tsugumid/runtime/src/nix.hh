@@ -63,6 +63,9 @@ struct CardBuildPlan {
 };
 
 struct BuildRequest {
+  // A local Nix plan with no execution target to select.
+  auto use_native_store() -> void;
+
   const Node* node = nullptr;
   DocumentPtr doc;
   std::optional<uint32_t> jobs;

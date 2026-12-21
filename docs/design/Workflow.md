@@ -8,7 +8,7 @@ Every Card states its kind in `_card.json` as `"type"`: `code`, `draft`, `trigge
 
 | Kind | Role |
 | --- | --- |
-| Code Card (`code`) | Builds its processing in `default.nix` with a language SDK into `lib/card.so` (C++, Python, Go, Rust, C#, Julia, R, Ruby, Java, JavaScript or an SDK of your own) |
+| Code Card (`code`) | Builds `lib/card.so` with a language SDK in `default.nix`. With [`run = null;`](../CardGuide.md#sharing-nix-definitions-without-a-worker) the core emits Empty on `out` without starting a worker. |
 | trigger | Starts a Workflow and emits an empty value on `out`. May supply Nix exports to its downstream Cards |
 | checkpoint | Tells the person that a run got this far, and passes what reached it on to `out` unchanged ([Checkpoints](#checkpoints)) |
 | Merge | Forwards every arriving envelope to `out` |

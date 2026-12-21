@@ -233,6 +233,17 @@ for (const action of ['create', 'import', 'copy', 'duplicate', 'convert', 'move'
   assert.equal(s.redoStack.length, 1)
 }
 
+// Port previews must be available before the Card is evaluated.
+{
+  const { CardEditorModel } = await import('../src/model/cardEditor')
+  const editor = new CardEditorModel(new ProjectSession('/test', 'preview', 'test'), 'data')
+  editor.implementAs('code')
+  editor.createFile('default.nix', '{ params, inputs }: { run = null; }')
+  assert.deepEqual(editor.editedOutputs, { ports: [{ name: 'out', typeName: 'tsugumi.builtin.Empty' }] })
+  editor.createFile('_outputs.fbs', 'table Outputs {} root_type Outputs;')
+  assert.deepEqual(editor.editedOutputs, { ports: [] })
+}
+
 // The remaining editor/form/selection paths share the operation transport.
 {
   const { CardEditorModel } = await import('../src/model/cardEditor')

@@ -117,6 +117,22 @@ def test_native_manifest_contains_resolved_leaves(project, core_factory, tmp_pat
     assert json.loads(Path(card.plan.decode()).read_text())["runs"] == [package]
 
 
+def test_native_export_keeps_null_run_scalar_without_an_implementation(project, core_factory, tmp_path):
+    write_project(project, {"data": {"type": "code", "systems": ["aarch64-linux"]}}, "app_data")
+    definition = project / "definitions/data"
+    (definition / "_outputs.fbs").unlink()
+    (definition / "default.nix").write_text("{ params, inputs }: { run = null; }")
+    (definition / "mock-build.json").write_text(json.dumps(mock_plan([])))
+    manifest = tmp_path / "export-plan.bin"
+    result, diagnostics = export(core_factory(mocked_builds=True), manifest)
+
+    assert result == 0, diagnostics
+    card, = read_plan(manifest).cards
+    assert card.card == b"data" and card.executionList is False
+    assert not card.implementationLabels
+    assert json.loads(Path(card.plan.decode()).read_text())["runs"] == []
+
+
 def packed_daemon(project, tmp_path, manifest):
     """Start the core on an exported app's native-builds.bin, as its launcher does."""
     control = tmp_path / "control"

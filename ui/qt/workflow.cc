@@ -151,6 +151,10 @@ auto ReadCard(const QDir& dir, const QString& id, const L::CardPlace* place)
   } else if (c.kind == "code") {
     // Only discover labels here. Schema resolution and type checking belong
     // to the project daemon, including includes and partially written Cards.
+    if (!dir.exists(prefix + "_outputs.fbs") && dir.exists(prefix + "default.nix")) {
+      AddPort(c.outputs, "out");
+      return c;
+    }
     auto text = QString::fromUtf8(Read(dir, prefix + "_outputs.fbs", true));
     static const QRegularExpression comment(R"(//[^\n]*|/\*[\s\S]*?\*/)");
     static const QRegularExpression table(

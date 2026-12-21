@@ -22,6 +22,7 @@ from harness.host import Host
 from harness.nix_path import test_lock_entries as fixture_locks, write_lock
 from harness.real_cards import nix_string
 from harness.scenario import Project, run, wait_run
+from harness.values import collected_items
 from projects import card, card_in_card, conn, write_nix_project as write
 from tsugumi_client import RpcFailure, change, new_id, path, text
 from Tsugumi.Data.FailureKind import FailureKind
@@ -78,6 +79,67 @@ def test_minimal_card_saves_and_runs_with_default_settings(core_factory, project
     assert dependencies.built and text(dependencies.output) == str(plan)
     requisites = subprocess.check_output(["nix-store", "--query", "--requisites", plan], text=True)
     assert [text(p) for p in dependencies.paths] == sorted(requisites.splitlines())
+
+
+def test_null_run_emits_trigger_empty_and_exports_without_a_worker(core_factory, project):
+    client = core_factory().connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    graph.card("data", {"type": "code", "inputs": [{"name": "go"}], "recordIO": "on"},
+               sources={"default.nix": """{ params, inputs }: {
+                 run = null;
+                 exports.message = "from Nix";
+                 exports.unused = throw "unused exports must remain lazy";
+                 probe = throw "a null run must skip worker selection";
+               }"""})
+    graph.card("work", definition(inputs=[{"name": "data"}], recordIO="on"),
+               outputs=EMPTY_OUTPUTS, sources=sources(expression("inputs.data.message")))
+    graph.connect("start", "out", "data", "go").connect("data", "out", "work", "data")
+    graph.save(client)
+
+    output, _, invocation = completed_definition(client, project, start="start")
+    assert "from Nix" in output
+    record = client.call("RunRecordRequest", runId=text(invocation.runId), card=path("data")).record
+    before, = record.inputs
+    after, = record.outputs
+    assert text(after.name) == "out"
+    assert text(after.rootType) == text(before.rootType) == "tsugumi.builtin.Empty"
+    assert bytes(after.schemaBfbs) == bytes(before.schemaBfbs)
+    assert bytes(after.inlineBytes) == bytes(before.inlineBytes) != b""
+    assert not record.summary.executionJobId
+
+
+@pytest.mark.parametrize("value,outputs,expected", [
+    ("null", None, [{}]),
+    ("[]", "table Value {} table Outputs { out:Value; } root_type Outputs;", []),
+])
+def test_collect_distinguishes_null_run_from_empty_list(core_factory, project, tmp_path,
+                                                       value, outputs, expected):
+    client = core_factory().connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    graph.card("work", {"type": "code", "inputs": [{"name": "in"}]}, outputs=outputs,
+               sources={"default.nix": "{ params, inputs }: { run = " + value + "; }"})
+    graph.card("collect", {"type": "collect", "recordIO": "on"})
+    graph.connect("start", "out", "work", "in").connect("work", "out", "collect", "in")
+    graph.save(client)
+    run_id = run(client, "start", propagate=True)
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
+    assert collected_items(client, tmp_path / "decode", run_id) == expected
+
+
+@pytest.mark.parametrize("body,outputs,diagnostic", [
+    ("", None, "a Card needs run"),
+    ("run = [];", None, "_outputs.fbs"),
+    ("run = null;", EMPTY_OUTPUTS, "_outputs.fbs"),
+])
+def test_null_run_must_match_the_static_output_contract(core_factory, project, body, outputs, diagnostic):
+    client = core_factory().connect()
+    Project(project).card("work", {"type": "code"}, outputs=outputs, sources={
+        "default.nix": "{ params, inputs }: { " + body + " }",
+    }).save(client)
+    status = wait_run(client, run(client))
+    assert status.state == RunState.failed
+    assert diagnostic in text(status.failure.diagnostic)
 
 
 @pytest.mark.parametrize("probe_body,score,diagnostic", [

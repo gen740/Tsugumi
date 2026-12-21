@@ -282,6 +282,11 @@ export class CardEditorModel extends Observable {
   get editedOutputs(): OutputCatalogResult | undefined {
     const p = this.outputsPath
     if (!p) return undefined
+    const nix = this.prefix + 'default.nix'
+    if (this.kind === 'code' && (this.removed.has(p) || this.created.has(nix))) {
+      const files = this.files
+      if (!files.includes(p) && files.includes(nix)) return { ports: [{ name: 'out', typeName: 'tsugumi.builtin.Empty' }] }
+    }
     if (this.removed.has(p)) return { ports: [] }
     const t = this.texts.get(p)
     if (!this.isEdited(p) || t === undefined) return undefined

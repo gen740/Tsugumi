@@ -81,8 +81,8 @@ auto plan_text(const BuildPlan& plan, const NixCall& call, NixResult& result)
       schema::get(plan.execution_list) && *schema::get(plan.execution_list);
   result.implementation_count =
       static_cast<uint32_t>(product.runs->value().size());
-  if (!result.execution_list && result.implementation_count != 1)
-    throw std::runtime_error("mock scalar Card plan needs exactly one run");
+  if (!result.execution_list && result.implementation_count > 1)
+    throw std::runtime_error("mock scalar Card plan has more than one run");
   enforce_implementation_limit(result.implementation_count,
                                call.max_implementations);
   if (const auto* labels = schema::get(plan.labels))

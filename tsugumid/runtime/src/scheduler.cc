@@ -1011,8 +1011,14 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     request.timeout_seconds = node.settings.build_timeout_seconds;
     request.max_implementations = max_implementations;
     request.cancel = work.cancellation->stop_event.get_token();
-    prepared = svc_.prepare_execution(
-        node, invocation_dir(node, work.invocation), request);
+    if (node.nix_only) {
+      // The core emits Empty. It needs a Nix plan but no worker selection,
+      // probe, staging directory or reservation.
+      request.use_native_store();
+    } else {
+      prepared = svc_.prepare_execution(
+          node, invocation_dir(node, work.invocation), request);
+    }
     const bool reuses_builds = request.target.kind == WorkerKind::native;
     if (rt.build && reuses_builds && rt.build_target &&
         rt.build_target->kind == request.target.kind &&
@@ -1025,7 +1031,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       } catch (const NixImplementationLimit& error) {
         throw batch_limit(node, error.what());
       }
-      if (!rt.build->implementations.empty()) card_status(s, true);
+      if (node.nix_only || !rt.build->implementations.empty()) card_status(s, true);
       return *rt.build;
     }
     // Until evaluation identifies a member, keep its diagnostics off the
@@ -1087,7 +1093,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       svc_.history().set_live(s);
     };
     request.on_plan = [&](uint32_t implementations) {
-      if (implementations == 0) return;
+      if (implementations == 0 && !node.nix_only) return;
       published = true;
       card_status(s, true);
       flush_evaluation_log();
@@ -1107,7 +1113,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     }
     s.building.clear();
     rt.build_target = request.target;
-    if (rt.build->implementations.empty()) {
+    if (!node.nix_only && rt.build->implementations.empty()) {
       svc_.history().clear_live(s);
       if (!pending_logs.empty() || pending_budget.truncated()) {
         std::string diagnostics;
@@ -1274,7 +1280,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     std::string signature;
     std::optional<History::Recording> recording;
     uint32_t implementations_per_input = 1;
-    const bool code = node.kind == CardType::Code;
+    const bool worker = node.uses_worker();
     std::optional<FailureData> failure;
     try {
       if (work.activation > node.settings.max_runs)
@@ -1303,22 +1309,24 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         count *= implementations_per_input;
         batch.execution_list = recording->execution_list;
         rt.reused_outputs = true;
-      } else if (code && count != 0) {
+      } else if (node.kind == CardType::Code && count != 0) {
         work.prepared = new_invocation(work);
         auto& s = *work.prepared;
         s.state = CardState::running;
         stage_begin(s, Phase::prepare);
         const auto& plan = prepare_build(
             rt, work, kMaxExecutionBatchSize / count, lane, prepared);
-        batch.execution_list |= plan.execution_list;
-        for (size_t index = 0; index < plan.implementations.size(); ++index)
-          implementations.push_back(plan.implementation(index));
-        implementations_per_input =
-            static_cast<uint32_t>(implementations.size());
-        count *= implementations_per_input;
+        if (worker) {
+          batch.execution_list |= plan.execution_list;
+          for (size_t index = 0; index < plan.implementations.size(); ++index)
+            implementations.push_back(plan.implementation(index));
+          implementations_per_input =
+              static_cast<uint32_t>(implementations.size());
+          count *= implementations_per_input;
+        }
       }
       batch.invocation_count = count;
-      if (code && !recording) {
+      if (worker && !recording) {
         std::lock_guard lock(mu_);
         // Required by the document (parse_external_project).
         const auto limit = *doc_->project().runWorkerLimit();
@@ -1358,7 +1366,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       if (index == 0) member.prepared = std::move(work.prepared);
       if (recording)
         member.recording = &recording->members.at(index);
-      else if (code)
+      else if (worker)
         member.implementation =
             &implementations.at(index % implementations.size());
       const auto inputs_index = index / implementations_per_input;
@@ -1401,7 +1409,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       invoke(work, lane);
       ++rt.invocations;
       ++rt.recorded_invocations;
-    } else if (!code || recording) {
+    } else if (!worker || recording) {
       for (uint32_t index = 0; index < count && !work.cancellation->stop.load();
            ++index)
         execute(index, lane);
@@ -1560,9 +1568,10 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         if (w.recording) {
           stage_begin(s, Phase::execute, StageOutcome::reused);
           out.outputs = std::move(w.recording->outputs);
-        } else if (node.kind == CardType::Code)
+        } else if (w.implementation)
           out = run_code(rt, w, s, inputs, sources, lane);
         else {
+          if (node.nix_only) stage_begin(s, Phase::execute);
           out = run_builtin(rt, w, s, inputs);
         }
       } catch (const ExecutionDetached&) {
@@ -1574,7 +1583,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       } catch (const std::exception& e) {
         out.failure = FailureData::make(FailureKind::internal_error, e.what());
       }
-      if (!out.failure && !w.recording && node.kind != CardType::Code) {
+      if (!out.failure && !w.recording && !w.implementation) {
         stage_begin(s, Phase::validate);
         const auto now = now_ms();
         svc_.server()->broadcast(timeline_note(run_id_, node.path, w.invocation,
@@ -1706,6 +1715,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     Produced p;
     int64_t t0 = now_ms();
     switch (node.kind) {
+      case CardType::Code:  // run = null
       case CardType::Trigger: {
         FBB b;
         b.Finish(flatbuffers::Offset<void>(b.EndTable(b.StartTable())));
@@ -2442,6 +2452,7 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   }
   for (const auto& path : plan.build_candidates) {
     const auto& node = *doc->resolution->find(path);
+    if (!node.uses_worker()) continue;
     svc_.host_path_binds(node);
     svc_.device_binds(node);
   }
