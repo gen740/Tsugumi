@@ -145,7 +145,6 @@ class History {
   auto read(F&& f) -> decltype(f(std::declval<sql::Db&>()));
 
   // --- write helpers (call inside a Work) ---
-  static auto next_run_id(sql::Db& db) -> std::string;
   static void insert_run(sql::Db& db, const RunSummaryData& s);
   static void update_run(sql::Db& db, const RunStatusData& s);
   static auto start_execution(sql::Db& db, const InvocationSummaryData& s)

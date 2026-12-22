@@ -19,7 +19,7 @@ Keep live views in dedicated rendering Cards with `"recordIO": "off"` in `_card.
 
 Use `edit` for one replacement. Save related definitions, sources and wiring together with `tools` (family `project`, action `save`). Omit the action to see the family's schemas. Use the latest `rev` as `base_rev`, including after layout changes. Preserve unrelated work and delete Run records only on request.
 
-Use a full `workflow` Run to establish a result. Label partial Runs, reused outputs and probes as exploratory. Follow a pending Run by ID with `run_status`.
+Use a full `workflow` Run to establish a result. Label partial Runs, reused outputs and probes as exploratory. Use the full Run UUID in links and in `run_status`.
 
 Design correctness checks to report discrepancies and fail the checking Card unless the user requests a report only. A measured value outside a target range or a rejected hypothesis is a valid outcome.
 

@@ -28,6 +28,7 @@ from Tsugumi.Data.Failure import FailureT
 from Tsugumi.Data.FailureKind import FailureKind
 from tsugumi.Artifact import ArtifactT
 from tsugumi.ArtifactId import ArtifactIdT
+from tsugumi.builtin.Collected import CollectedT
 from Tsugumi.Worker.WorkerArtifactCreate import WorkerArtifactCreateT
 from Tsugumi.Worker.WorkerArtifactOpen import WorkerArtifactOpenT
 from Tsugumi.Worker.ViewControlKind import ViewControlKind
@@ -255,10 +256,17 @@ class Worker:
                 sources = {"calls": self.calls, "pid": os.getpid(), "call_id": self.call_id}
                 value = sources[action["source"]] if "source" in action else action["value"]
                 outputs[action["port"]] = WorkerOutputT(name=action["port"], bytes=scalar(action["type"], value))
-            elif operation == "echo":
+            elif operation in ("echo", "wrap_bytes"):
                 value = next(v for v in self.call.inputs if text(v.name) == action["input"])
-                outputs[action["port"]] = WorkerOutputT(
-                    name=action["port"], bytes=bytes(value.bytes) if value.bytes is not None else b"")
+                data = bytes(value.bytes) if value.bytes is not None else b""
+                if operation == "wrap_bytes":
+                    builder = flatbuffers.Builder(64)
+                    payload = builder.CreateByteVector(data)
+                    builder.StartObject(1)
+                    builder.PrependUOffsetTRelativeSlot(0, payload, 0)
+                    builder.Finish(builder.EndObject())
+                    data = bytes(builder.Output())
+                outputs[action["port"]] = WorkerOutputT(name=action["port"], bytes=data)
             elif operation in ("file", "directory"):
                 reply = self.artifact_request(
                     WorkerPayload.WorkerArtifactCreate,
@@ -289,7 +297,12 @@ class Worker:
                 if "uuid_file" in action:
                     Path(action["uuid_file"]).write_text(str(UUID(bytes=bytes(artifact.bytes))))
             elif operation == "open_artifact":
-                key = ArtifactIdT(bytes=list(UUID(Path(action["uuid_file"]).read_text()).bytes))
+                if "collected_input" in action:
+                    value = next(v for v in self.call.inputs if text(v.name) == action["collected_input"])
+                    item, = CollectedT.InitFromPackedBuf(bytes(value.bytes)).items
+                    key = ArtifactT.InitFromPackedBuf(bytes(item.bytes)).id
+                else:
+                    key = ArtifactIdT(bytes=list(UUID(Path(action["uuid_file"]).read_text()).bytes))
                 reply = self.artifact_request(WorkerPayload.WorkerArtifactOpen,
                     WorkerArtifactOpenT(id=key), WorkerPayload.WorkerArtifactOpened)
                 if reply.path is None:

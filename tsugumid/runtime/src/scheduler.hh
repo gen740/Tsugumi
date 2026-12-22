@@ -74,6 +74,9 @@ class Scheduler {
   auto start_remote_cleanup() -> void;
   static RunPlanData plan(const Resolution& res, const CardPath& card,
                           bool propagate);
+  // Shared by the plan preview and the scheduler before consulting history.
+  static auto reuse_policy(const Node& node, bool packed)
+      -> Tsugumi::RPC::ExperimentReuse;
   /// Drafts and the Cards that need their outputs (they do not run).
   // Accepts a run (durable before returning) and starts it. Returns the
   // OperationReceipt bytes of the RunAccepted result.

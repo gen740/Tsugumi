@@ -113,11 +113,10 @@ final class ProjectSession {
   var reloadingExternal = false
 
   @ObservationIgnored let documentRevisions = DocumentRevisions()
-  @ObservationIgnored var operationTask: Task<Tsugumi_RPC_SaveResultT, Error>?
+  var pendingOperations: [Task<Tsugumi_RPC_SaveResultT, Error>] = []
   var operateProject: (Tsugumi_Host_ProjectOperateRequestT) async throws -> Tsugumi_RPC_SaveResultT = {
     try await CoreHostClient.shared.operateProject($0)
   }
-  var submittedOperations = 0
 
   // View state saved with ViewSave: the active tab's scope and selection.
   private(set) var initialScope: [String] = []

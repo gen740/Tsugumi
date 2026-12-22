@@ -4,16 +4,23 @@ Run records and evidence links identify a Card by its definition folder ID, incl
 
 Open a run to see what its Cards received, produced and kept. A run can contain more than one invocation of a Card. The run record describes the execution, and the [version history](Versions.md) holds the saved project code and settings. Every run starts from a version (a project becomes a git repository when it opens), so a run's parameters, ports and secret names are read from its version; the run record does not copy them.
 
-An exploratory run (**部分実行**) can reuse recorded Card outputs. Enable **Record input and output values** for a Card or its project, then click the workflow icon beside the run clock to enter **Experiment Mode** and start the workflow. Each activation compares its current definition and arriving inputs with the latest recorded activation at that position. A match forwards its outputs without evaluating or executing the Card. A failed Card executes again. Cards using a resident worker execute normally so later invocations see the correct process state. Successful steps from a workflow that failed later are eligible. Missing recordings or unavailable output artifacts cause ordinary execution. Invocation Info identifies the original run and invocation. Use a normal whole run to settle a result.
+**Experiment Mode** can reuse recorded Card outputs. Enable **Record input and output values** for a Card or its project, then click the workflow icon beside the run clock to enter **Experiment Mode** and start the workflow. Each eligible activation compares its current definition and arriving inputs with the latest recorded activation at that position. A match forwards its outputs without evaluating or executing the Card. A failed Card executes again. Successful steps from a workflow that failed later are eligible. Missing recordings or unavailable [typed artifact references](design/CardABI.md#artifact-references-in-experiment-mode) rule out reuse. Invocation Info identifies the original run and invocation.
 
-The RPC exposes `RunStatus.partial_run` and `RunStatus.uses_partial_result` in status replies, `RunSummary.status` in run lists, and run events. These flags are stored with the run in the primary history, independently of whether input/output bytes or artifacts are kept.
+A successful run from the root Trigger with downstream propagation settles a result when it used no saved inputs or recorded outputs. This includes an experiment that recomputed every reached step. Reusing a Nix build is fine.
 
-From the CLI, `tsugumi runs history --project <folder>` returns one page, newest
-first. Pass the returned `next_cursor` as `--cursor` for the next page.
-The Agent uses the runs family's `history` action with the same cursor. Both
-default to eight runs.
-Use `run_status` for a run's failure diagnostic and `run_record` for an
-invocation's details.
+When you start a Code Card directly, it executes fresh. With no incoming wires it needs no previous run, even if it declares input ports. Otherwise the saved inputs must match the current wiring. The [version record](design/VersionRecords.md) identifies the source run and invocation when saved inputs were used.
+
+Collect bundles the current arrivals, Merge forwards each arrival unchanged and Checkpoint records each arrival in the current run. All three run every time they are reached, even with I/O recording enabled. Downstream Cards can still reuse matching results. Cards using a resident worker execute normally so later invocations see the correct process state.
+
+The RPC reports the requested Experiment Mode in `RunStatus.partial_run` and actual reuse of saved inputs or outputs in `RunStatus.uses_partial_result`. Both flags appear in status replies, run lists and events. They remain in history even if the recorded values or artifacts are removed.
+
+The CLI and MCP use the `history` action in the `runs` family. The first page contains up to eight runs by default, newest first. Pass the returned `next_cursor` as `arguments.cursor` to read the next page.
+
+```sh
+tsugumi tool tools '{"family":"runs","action":"history","arguments":{}}' --project /path/to/project
+```
+
+Use `run_status` for a run's failure diagnostic and `read` with `path` set to `run:<id>/<card>#<n>` for a specific invocation.
 
 ## Inspect an invocation
 
@@ -41,7 +48,7 @@ The **Info** tab shows the execution service recorded for a Code Card, and the r
 
 ## Checkpoints in a run
 
-A run records each checkpoint it reached: the time, the expanded title and body, and the sound ([Checkpoints](Usage.md#checkpoints)). The bottom timeline marks each one with a flag at the time it was reached, labelled with its title; click the flag to select the checkpoint and open that invocation's log. The checkpoint's run history shows the same record above its other information. A checkpoint that an upstream failure kept from running records nothing. The records belong to the run and are deleted with it.
+Even when an upstream Card reuses a result, each arrival at a [Checkpoint](Usage.md#checkpoints) produces one notification and one record in the current run. The record shows the time, the expanded title and body, and the sound. Click its flag on the timeline to select the Checkpoint and open that invocation's log. A skipped or blocked Checkpoint produces no notification or arrival record. Deleting the run removes its Checkpoint records.
 
 ## Keep and open artifacts
 
@@ -63,11 +70,12 @@ Opening a file preserves the original seal.
 A Card may create an artifact without KEEP for intermediate data. Later Cards
 can open it during the same run. At run end, including recovery of an interrupted
 run, its directory and database row are removed. A recorded value keeps its
-original UUID and shows the artifact as unavailable. Opening that UUID in a later run fails.
+original UUID. Run History marks typed references to the expired artifact
+as unavailable. Opening that UUID in a later run fails.
 
 ## Follow evidence from chat
 
-When the Agent cites a result in a chat reply, open its evidence link to inspect the referenced Card, run, invocation, log or artifact in that project. For example, ask which invocation produced a result and use the linked log to check it. A link becomes unavailable when the underlying record cannot be found in the project.
+When the Agent cites a result in a chat reply, open its evidence link to inspect the referenced Card, run, invocation, log or artifact in that project. For example, ask which invocation produced a result and use the linked log to check it. Every run has its own UUID, even when you run the same version twice. Some labels show just the first eight characters. A link uses the full UUID. If you restore a backup or copy only the Git repository, a note may still name a run whose records are missing. Its link stays unavailable until the original records are restored.
 
 ## Copy or delete history
 
@@ -77,7 +85,7 @@ In a Card's **Run History**, use **Delete Records…** to remove a finished run'
 logs, recorded values, artifacts or view pictures. Selecting a run there also
 shows that run's view pictures in the views' places. Deleting a category preserves the run summary.
 Deleting the Artifacts category removes the run's artifact directories and their
-database rows. Values that contain their UUIDs show them as unavailable. Project Run History can delete complete runs, including
+database rows. Run History marks typed references to those artifacts as unavailable. Project Run History can delete complete runs, including
 their owned artifact directories. Build cache removal is a separate action.
 Recorded runs remain until a person deletes them.
 

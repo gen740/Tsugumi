@@ -24,6 +24,5 @@ set(_tsugumi_host_agent_sources
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tool_views.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/run_wakes.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/turns.cc
-  ${PROJECT_SOURCE_DIR}/hostd/agent/src/version_find.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/helper_scope.cc
 )

@@ -292,7 +292,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     std::vector<Token> members;
     uint64_t seq = 0;
     int64_t arrived_at = now_ms();
-    bool partial_result = false;
   };
   struct BatchCancellation {
     explicit BatchCancellation(std::stop_token run)
@@ -327,7 +326,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     bool blocked_input = false;
     bool empty_collect_ready = false;
     bool halted = false;  // failed hard (e.g. maxRuns) and no longer scheduled
-    bool reused_outputs = false;
     CardState last = CardState::not_started;
     std::optional<FailureData> last_failure;
     std::optional<CardBuildPlan> build;
@@ -594,7 +592,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
 
   auto injected_group(const Value& input) -> TokenGroup {
     TokenGroup group{input.name, false, {}, ++token_seq_};
-    group.partial_result = !p_.input_run.empty();
     group.members.push_back(
         {std::make_shared<const Value>(input), input.name, {}, 0});
     return group;
@@ -1204,10 +1201,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     auto hit = svc_.history().read(
         [&](sql::Db& db) { return History::recording(db, batch, signature); });
     if (!hit || inputs == 0 || hit->members.size() % inputs != 0) return {};
-    const auto expected =
-        nodes_[work.node].node->kind == CardType::Collect
-            ? (work.groups.empty() ? 0 : work.groups.front().members.size())
-            : work.groups.size();
     std::set<ArtifactKey> checked;
     for (const auto& group : work.groups)
       for (const auto& token : group.members)
@@ -1217,7 +1210,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
               !svc_.recorded_artifact_available(ref.id))
             return {};
     for (const auto& member : hit->members) {
-      if (member.inputs.size() != expected) return {};
+      if (member.inputs.size() != work.groups.size()) return {};
       for (const auto& ref : member.summary.artifact_outputs)
         if (checked.insert(ref.id).second &&
             !svc_.recorded_artifact_available(ref.id))
@@ -1227,13 +1220,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   }
 
   auto route_batch(NodeRt& rt, const RunBatchData& batch,
-                   std::vector<Produced>& members, uint64_t first,
-                   bool partial_result) -> void {
+                   std::vector<Produced>& members, uint64_t first) -> void {
     for (const auto& output : batch.outputs) {
       const auto edge = out_edges_.find({rt.idx, output.port});
       if (edge == out_edges_.end()) continue;
       TokenGroup group{output.port, output.execution_list, {}};
-      group.partial_result = partial_result;
       for (size_t index = 0; index < members.size(); ++index) {
         const auto value = std::ranges::find(members[index].outputs,
                                              output.port, &Value::name);
@@ -1256,13 +1247,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   auto invoke_batch(Work& work, uint32_t lane) -> void {
     auto& rt = nodes_[work.node];
     const auto& node = *rt.node;
-    if (std::ranges::any_of(work.groups, &TokenGroup::partial_result)) {
-      std::lock_guard lock(mu_);
-      if (!summary_.status.uses_partial_result) {
-        summary_.status.uses_partial_result = true;
-        persist_status_locked();
-      }
-    }
     const auto first = rt.invocations + 1;
     work.invocation = first;
     RunBatchData batch;
@@ -1290,13 +1274,13 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             {{"card", path_key(node.path)},
              {"max_runs", std::to_string(node.settings.max_runs)}});
       count = input_combinations(node, work.groups);
-      if (count && node.settings.record_io && !node.settings.reuse_worker &&
-          !svc_.packed_builds()) {
+      const auto policy =
+          Scheduler::reuse_policy(node, svc_.packed_builds() != nullptr);
+      if (count && policy == R::ExperimentReuse::candidate) {
         try {
           signature = recording_signature(rt, work);
-          if (p_.reuse_recorded &&
-              (p_.input_run.empty() || node.path != p_.card) &&
-              !signature.empty())
+          // Always execute the selected Card, even with no connected inputs.
+          if (p_.reuse_recorded && node.path != p_.card && !signature.empty())
             recording = recorded_batch(batch, signature, count, work);
         } catch (const std::exception& error) {
           // A missing history payload or unavailable tree is a cache miss.
@@ -1308,7 +1292,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             static_cast<uint32_t>(recording->members.size()) / count;
         count *= implementations_per_input;
         batch.execution_list = recording->execution_list;
-        rt.reused_outputs = true;
       } else if (node.kind == CardType::Code && count != 0) {
         work.prepared = new_invocation(work);
         auto& s = *work.prepared;
@@ -1468,6 +1451,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     // to run during the write.
     std::lock_guard publish(publication_mu_);
     std::unique_lock lock(mu_);
+    // Count reuse at its source, even if the batch has no downstream consumer.
+    if (recording && started.load() && !summary_.status.uses_partial_result) {
+      summary_.status.uses_partial_result = true;
+      persist_status_locked();
+    }
     if (cancel_.load())
       failure = FailureData::make(FailureKind::cancelled, "run cancelled");
 
@@ -1498,10 +1486,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       if (failure->kind == FailureKind::execution_limit) rt.halted = true;
     } else {
       rt.last = CardState::succeeded;
-      route_batch(
-          rt, batch, members, first,
-          recording.has_value() ||
-              std::ranges::any_of(work.groups, &TokenGroup::partial_result));
+      route_batch(rt, batch, members, first);
     }
   }
 
@@ -1923,13 +1908,18 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   // One line for the note of the run's commit, from what this run did rather
   // than what it planned. Failure messages and logs stay out of git, as the
   // outputs do: they are in the run's record.
-  auto record(const std::vector<CardState>& final) const -> std::string {
+  auto record(const std::vector<CardState>& final, const RunStatusData& status)
+      const -> std::string {
     const auto* target = doc_->resolution->find(p_.card);
     Tsugumi::RPC::VersionRunFactsT record;
-    record.saved_inputs = !p_.input_run.empty();
-    record.whole = !p_.reuse_recorded &&
-                   (p_.card.empty() || (p_.propagate && target &&
-                                        target->kind == CardType::Trigger));
+    record.saved_inputs = status.uses_partial_result;
+    if (!p_.input_run.empty()) {
+      record.input_run = p_.input_run;
+      record.input_invocation = p_.input_invocation;
+    }
+    record.whole = p_.propagate && p_.card.size() == 1 && target &&
+                   target->kind == CardType::Trigger && !p_.injected_inputs &&
+                   !record.saved_inputs;
     record.card = path_key(p_.card);
     record.propagate = p_.propagate;
     for (const auto& n : nodes_) {
@@ -1941,7 +1931,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         count->card = key;
         count->count = n.recorded_invocations;
         record.ran.push_back(std::move(count));
-        record.saved_inputs |= n.reused_outputs;
       }
       if (n.last_failure && n.last_failure->kind != FailureKind::cancelled) {
         auto failure = std::make_unique<Tsugumi::RPC::VersionRunFailureT>();
@@ -2071,7 +2060,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     if (st.failure)
       journal("run", st.state == RunState::cancelled ? "cancelled" : "failed",
               std::nullopt, std::nullopt, st.failure->diagnostic.value_or(""));
-    sched_.finished(std::move(sum), record(final));
+    auto facts = record(final, st);
+    sched_.finished(std::move(sum), std::move(facts));
   }
 
   Service& svc_;
@@ -2288,7 +2278,19 @@ auto find_draft_waiting(const Resolution& res, const PlanEdges& edges)
 
 }  // namespace
 
-
+auto Scheduler::reuse_policy(const Node& node, bool packed)
+    -> R::ExperimentReuse {
+  using Reason = R::ExperimentReuse;
+  if (packed) return Reason::rerun_packed;
+  // Route this run's values even when we record I/O. Equal file contents can
+  // carry different Artifact IDs, and each checkpoint arrival is a new event.
+  if (node.kind == CardType::Collect || node.kind == CardType::Merge ||
+      node.kind == CardType::Checkpoint)
+    return Reason::rerun_routing;
+  if (!node.settings.record_io) return Reason::rerun_recording_off;
+  if (node.settings.reuse_worker) return Reason::rerun_shared_worker;
+  return Reason::candidate;
+}
 
 RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
                             bool propagate) {
@@ -2474,9 +2476,10 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
         version_record::commit(version_record::Kind::run, path_key(p.card)), doc.get());
     svc_.hold_run_definition(*s.status.commit, *doc);
   }
-  // The accepted sequence and receipt commit together, before any processing.
+  // Evidence links can outlive the entire history database.
+  s.status.run_id = crypto::uuid4();
+  // The run and its receipt commit together before any processing.
   svc_.history().write_sync([&](sql::Db& db) {
-    s.status.run_id = History::next_run_id(db);
     FBB b;
     auto st = wire::run_status(b, s.status);
     auto ra = R::CreateRunAccepted(b, b.CreateString(p.op_id), st, false);

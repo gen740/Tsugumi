@@ -234,7 +234,7 @@ Dialog {
             Label { text: browser.l("実行履歴") }
             ComboBox {
                 id: run; Layout.fillWidth: true
-                model: browser.runs.map(r => "#" + r.run_id + "    " + Qt.formatDateTime(new Date(Number(r.accepted_at)),"yyyy/MM/dd hh:mm:ss") + "    " + browser.host.runLabel(r.state))
+                model: browser.runs.map(r => browser.host.runTitle(r))
                 onActivated: browser.load("")
             }
             ActionButton { text: browser.l("続きを表示"); visible: !!browser.moreRuns; onClicked: browser.history(browser.moreRuns) }

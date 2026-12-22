@@ -34,7 +34,7 @@ A Card in Card uses full Card paths to distinguish state and history; visual gro
 - When a connected input cannot arrive because its producer omitted the output or skipped, the downstream Card is recorded as `skipped`. Merge skips once all of its inputs are exhausted without any arrival. A Card downstream of a failed, blocked or cancelled Card is `blocked`, with a reason. A Draft, and the Cards that need only its outputs, do not run and get no state; the canvas marks them as not run because of a Draft. Independent paths keep running.
 - A feedback cycle that has no initial value waits for one from a Card, for example an input view. An empty Collect output does not seed it.
 - The core selects a worker for each Code Card invocation. See [Worker selection](RemoteWorker.md#worker-selection) and [run recovery](RunStorage.md#interrupted-runs).
-- In recorded-I/O mode the scheduler forwards outputs only for matching recorded activations. Ordinary runs require their connected inputs to arrive within the run. A downstream Merge consumes the values that arrive. [Run history](../RunHistory.md) describes provenance and recording.
+- In Experiment Mode the scheduler can reuse matching recorded activations. Collect, Merge and Checkpoint always route the current arrivals, preserving their Artifact IDs. The scheduler omits all three from the reuse index even when it records their I/O. Ordinary runs require their connected inputs to arrive within the run. [Run history](../RunHistory.md) describes provenance and recording.
 
 ## Checkpoints
 

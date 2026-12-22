@@ -87,6 +87,10 @@ ApplicationWindow {
         return ({idle: l("待機中"), queued: l("待機列"), cancelling: l("停止中"),
                  cancelled: l("停止済み")})[state] || states[state] || state
     }
+    function runTitle(run) {
+        const time = Qt.formatDateTime(new Date(Number(run.accepted_at)), "yyyy/MM/dd hh:mm:ss")
+        return run.run_id.slice(0, 8) + " · " + time + " · " + runLabel(run.state)
+    }
     function count(id) {
         return session.counts[(session.scope ? session.scope + "/" : "") + id] ?? ""
     }

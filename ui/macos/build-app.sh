@@ -106,7 +106,7 @@ done
 vm_bin="$(cd "$repo/vm/macos/runtime" && "${swiftenv[@]}" swift build "${build_opts[@]}" --show-bin-path)"
 # hostd starts tsugumi-agentd from its own folder.
 cp "$vm_bin/tsugumi-vmhost" "$repo/build-host/hostd/tsugumi-hostd" "$repo/build-host/hostd/tsugumi-agentd" "$app/Contents/MacOS/"
-# The tsugumi command (MCP server for Codex and Claude Code, tool subcommands).
+# The tsugumi command (MCP server for Codex and Claude Code, Agent tool calls).
 # It reaches this app's host (cli/src/launch.cc). Not in MacOS: there it would
 # be the app's own Tsugumi on a case-insensitive volume.
 cp "$repo/build-host/cli/tsugumi" "$app/Contents/Helpers/tsugumi"

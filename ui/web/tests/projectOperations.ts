@@ -1,4 +1,4 @@
-import { cardFixture, layoutBytes, projectFixture, wireProjectFixture } from './documentFixture'
+import { cardFixture, definitionFixture, layoutBytes, projectFixture, wireProjectFixture } from './documentFixture'
 // Run this file alone with esbuild; the transport is advanced explicitly.
 import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
@@ -14,6 +14,7 @@ page.window ??= globalThis
 page.matchMedia ??= () => ({ matches: false, addEventListener() {} })
 page.EventSource ??= class { addEventListener() {} close() {} }
 const { ProjectSession } = await import('../src/model/session')
+const { runAll } = await import('../src/ui/actions')
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -32,6 +33,54 @@ function result(d: R.DocumentDeltaT) {
   return Object.assign(new R.SaveResultT(), { delta: d, rev: d.rev, operationData: Array.from(builder.asUint8Array()) })
 }
 
+// A run depends on every edit already submitted when the user pressed Run.
+for (const scenario of ['reject', 'reject-first', 'reconnect', 'newer-rev', 'removed-trigger', 'success'] as const) {
+  const s = new ProjectSession('/test', 'run-' + scenario, 'test') as any
+  const runs: unknown[][] = []
+  const client = { run: async (...args: unknown[]) => { runs.push(args); return { run: new R.RunStatusT() } } }
+  s.client = client; s.projectId = 'p'; s.connected = true
+  s.refreshDerivedLayout = () => {}
+  const project = (name: string) => wireProjectFixture({ name, canvas: { cards: [{ id: 'go' }], connections: [] } })
+  s.apply(Object.assign(new R.ProjectSnapshotT(), {
+    rev: 0n, project: project('old'), layout: [], definitions: [definitionFixture('go', cardFixture('trigger'))],
+  }))
+  const gate = deferred<void>()
+  let count = 0
+  s.operateProject = async (request: H.ProjectOperateRequestT) => {
+    await gate.promise
+    if (++count === 1 && scenario.startsWith('reject')) throw new Error('Rejected edit')
+    const d = delta(0n, String(request.opId), 'new')
+    d.project = project('new')
+    if (scenario === 'removed-trigger') d.project = wireProjectFixture({ name: 'no trigger' })
+    if (scenario === 'reconnect') s.client = { ...client }
+    if (scenario === 'newer-rev') {
+      s.applyDelta(d)
+      s.applyDelta(Object.assign(delta(1n, 'other', 'other'), { project: project('other') }))
+    }
+    return result(d)
+  }
+  const edit = () => s.operateFields([s.fieldEdit('tsugumi.json', ['name'], 'old', 'new')])
+  const saved = scenario.startsWith('reject') ? assert.rejects(edit(), /Rejected edit/) :
+    scenario === 'reconnect' ? assert.rejects(edit(), { code: 'disconnected' }) : edit()
+  const next = scenario === 'reject-first' ? edit() : undefined
+  const attempt = runAll(s, true)
+  assert.equal(runs.length, 0)
+  gate.resolve()
+  await Promise.all([saved, next, attempt])
+  assert.equal(runs.length, scenario === 'success' ? 1 : 0, scenario)
+  if (scenario === 'success') {
+    assert.deepEqual(runs[0].slice(2), [['go'], true, 'ui', true])
+    await runAll(s)
+    assert.deepEqual(runs[1].slice(2), [['go'], true, 'ui', undefined])
+  } else assert.ok(s.notice, scenario)
+  if (scenario.startsWith('reject')) assert.match(s.notice, /Rejected edit/)
+  if (scenario === 'reject-first') {
+    await runAll(s, false)
+    assert.deepEqual(runs[0].slice(2), [['go'], true, 'ui', false])
+  }
+  for (const run of runs) assert.equal(run[0], 1n)
+}
+
 // Both orderings use the real session operation completion path, immediately
 // after opening. There are no save bases, sleeps, timers or document merges.
 for (const echoFirst of [false, true]) {
@@ -42,13 +91,18 @@ for (const echoFirst of [false, true]) {
     rev: 0n, project: wireProjectFixture({"name":"old","canvas":{"cards":[],"connections":[]}}), layout: [],
   }))
   const entered = deferred<H.ProjectOperateRequestT>(), reply = deferred<R.SaveResultT>()
+  let displayedState = s.syncState.kind
+  const unsubscribe = s.subscribe(() => { displayedState = s.syncState.kind })
   s.operateProject = (request: H.ProjectOperateRequestT) => { entered.resolve(request); return reply.promise }
   const action = s.operateFields([s.fieldEdit('tsugumi.json', ['name'], 'old', 'new')])
   const request = await entered.promise
+  assert.equal(displayedState, 'saving')
   const d = delta(0n, String(request.opId), 'new')
   if (echoFirst) s.applyDelta(d)
   reply.resolve(result(d))
   await action
+  assert.equal(displayedState, 'saved')
+  unsubscribe()
   if (!echoFirst) s.applyDelta(d)
   s.applyDelta(d) // Duplicate echo.
   assert.equal(s.rev, 1n)
@@ -122,7 +176,7 @@ for (const echoFirst of [false, true]) {
     second.resolve(request); return secondReply.promise
   }
   s.setBoundaryPosition([], 'inputs', { x: 1, y: 1 }); s.setBoundaryPosition([], 'inputs', { x: 2, y: 2 })
-  const complete = s.operationTask
+  const complete = s.save()
   const one = await first.promise
   const field = (r: H.ProjectOperateRequestT) => (r.body as H.ProjectEditsT).edits[0].value as H.ProjectFieldEditT
   assert.deepEqual(JSON.parse(String(field(one).oldValue!.json)), { x: 0, y: 0 })

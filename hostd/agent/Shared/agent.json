@@ -84,10 +84,6 @@
       "description": "Read a version's diff of tsugumi.json, Card definitions and code against its first parent or from_commit; data files and layout.bin are left out. Long diffs are truncated."
     },
     {
-      "name": "version_find",
-      "description": "List versions that changed card (newest first; kinds narrows the change kinds), their runs (whole and saved_inputs mark runs that settle a result) and the content hashes of observe's (default card) latest outputs in each, compared with the previous settling run: same, changed or unknown. limit: versions, default 10, max 30."
-    },
-    {
       "name": "tool_result_read",
       "description": "Read a page of saved tool output by call_id; offsets are UTF-8 bytes, pages at most 2048 bytes."
     },
@@ -616,10 +612,6 @@
           {
             "name": "diff",
             "tool": "version_diff"
-          },
-          {
-            "name": "find",
-            "tool": "version_find"
           },
           {
             "name": "checkout",

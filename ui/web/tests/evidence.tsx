@@ -9,13 +9,13 @@ const cases = JSON.parse(fs.readFileSync(path.join(process.argv[2], 'tests/fixtu
 for (const c of cases) {
   const target = parseEvidence(c.href)
   assert.equal(target?.kind, c.kind, c.href)
-  if (c.kind) for (const field of ['card', 'invocation', 'offset', 'artifact', 'member', 'file', 'lineStart', 'lineEnd']) {
+  if (c.kind) for (const field of ['run', 'card', 'invocation', 'offset', 'artifact', 'member', 'file', 'lineStart', 'lineEnd']) {
     const value = target![field as keyof typeof target]
     assert.deepEqual(typeof value === 'bigint' ? String(value) : value, c[field], `${c.href} ${field}`)
   }
 }
 const artifactId = '0f8c2a4e-5b1d-4c3e-9a7f-2d6b8e1c4f90'
-const run = '12'
+const run = 'b8f65325-3c3c-4415-bd77-0bea910f4b27'
 const calls: string[] = []
 const source: EvidenceSource = {
   cardExists: card => card.join('/') === 'spectrum',
@@ -36,7 +36,7 @@ assert.equal(await evidenceExists(parseEvidence(`artifact:11111111-2222-4333-844
 assert.equal(await evidenceExists(parseEvidence(`run:${run}`)!, { ...source, runExists: async () => { throw Error('offline') } }), false)
 assert.ok(calls.every(value => value === `run:${run}`))
 let touchedOtherRecord = false
-assert.equal(await evidenceExists(parseEvidence('run:999/spectrum#2')!, {
+assert.equal(await evidenceExists(parseEvidence('run:b8f65325-3c3c-4415-bd77-0bea910f4b28/spectrum#2')!, {
   ...source, recordExists: async () => { touchedOtherRecord = true; return true },
 }), false)
 assert.equal(touchedOtherRecord, false, 'A run outside the current project is rejected before any record lookup')

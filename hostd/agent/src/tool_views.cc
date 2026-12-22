@@ -82,6 +82,7 @@ auto ReadableValue(json::Members value) -> std::string {
     value["value_note"] = json::Quote("Value is not inline.");
   }
   value.erase("schema_bfbs");
+  value.erase("content_hash");
   return json::Encode(value);
 }
 
@@ -165,7 +166,8 @@ auto RunSummary(const std::string& raw) -> std::string {
   for (const auto* field : {"run_id", "state", "failure", "commit"})
     if (const auto value = json::Get(run, field); value != "null" && value != "\"\"")
       out[field] = value;
-  if (json::Bool(json::Get(run, "partial_run"))) out["partial_run"] = "true";
+  for (const auto* field : {"partial_run", "uses_partial_result"})
+    if (json::Bool(json::Get(run, field))) out[field] = "true";
   return json::Encode(out);
 }
 

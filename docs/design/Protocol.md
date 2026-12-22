@@ -268,7 +268,7 @@ No fields.
 | `propagate` | `bool` |  |  |
 | `inputs` | `[PackedRunInput]` |  | Starting values of a packed debug run. |
 | `reuse_recorded` | `bool` |  | Override recorded output reuse for this run. When omitted, a propagating run from a root trigger follows the project's reuseWorkflowOutputs setting. |
-| `from_run` | `string` |  | Start the selected Card fresh from this run's saved inputs. |
+| `from_run` | `string` |  | Supply the selected Code Card's connected inputs from this run. Ignored with no incoming wires. |
 | `invocation` | `uint64` |  | Input invocation in from_run. Defaults to the last recorded invocation. |
 
 ### RunCancel

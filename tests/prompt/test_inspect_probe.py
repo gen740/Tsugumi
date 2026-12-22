@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from inspect_fixture import CHECK_PATH, PARAM_TEXT, PARAM_PATH, reply
+from inspect_fixture import CHECK_PATH, PARAM_PATH, PARAM_TEXT, RUN_ID, reply
 from inspect_probe import summarize
 
 
@@ -28,8 +28,8 @@ def transcript(*items, completed=True):
 
 class InspectProbeTests(unittest.TestCase):
     def test_successful_invocation_is_not_the_verdict(self):
-        status = tool("run_status", id="s", arguments={"run_id": "17"})
-        record = tool(id="r", arguments={"path": "run:17/verify#1"})
+        status = tool("run_status", id="s", arguments={"run_id": RUN_ID})
+        record = tool(id="r", arguments={"path": f"run:{RUN_ID}/verify#1"})
         file = tool(id="f", arguments={"path": CHECK_PATH})
         for items in [(status,), (status, record), (record, dict(file, status="failed")),
                       (record, dict(file, result=record["result"])), (record, file, tool("run"))]:

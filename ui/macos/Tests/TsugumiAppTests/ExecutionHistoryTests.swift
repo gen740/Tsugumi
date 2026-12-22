@@ -180,6 +180,43 @@ extension ChatResumeTests {
   #expect(building != cancelled)
 }
 
+@MainActor @Test(.hostService) func runRejectsFailedPendingEdits() async throws {
+  let dir = try SyncTests.project()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let daemon = try SyncTests.Daemon(project: dir)
+  defer { daemon.stop() }
+  let session = ProjectSession(identity: try ProjectIdentity(url: dir), environments: EnvironmentManager(image: nil))
+  session.endpointOverride = daemon.endpoint
+  session.start()
+  try await SyncTests.connected(session)
+  let operate = session.operateProject
+  var reject = true
+  session.operateProject = { request in
+    if reject {
+      reject = false
+      throw RPCFailure(kind: .validationFailed, diagnostic: "Rejected edit")
+    }
+    return try await operate(request)
+  }
+  session.reuseWorkflowOutputs = true
+  // This independent edit can succeed, but must not hide the first rejection.
+  session.deleteCards(["a", "b", "c"], in: [])
+  await RunActions.runAll(session)?.value
+  await session.save()
+  #expect(session.notice?.message == "Rejected edit")
+  #expect(!session.reuseWorkflowOutputs)
+  #expect(session.cards(in: []).count == 1)
+  let history = try await session.rpc!.history(card: ["start"], limit: 100)
+  #expect(history.runs.isEmpty)
+  // An explicit retry uses the accepted project and the requested override.
+  await RunActions.runAll(session, reuseRecorded: true)?.value
+  try await waitForModel { session.runStatus?.state == .succeeded }
+  #expect(session.runStatus?.rev == session.rev)
+  #expect(session.runStatus?.partialRun == true)
+  #expect(session.canvasCardState("start") == .succeeded)
+  await session.close()
+}
+
 // Its project service and its save live in the host scope's storage, which
 // another test's scope would otherwise select and remove under it.
 @MainActor @Test(.hostService) func executionHistoryRefreshesAfterARunWithoutStandardOutput() async throws {
@@ -213,12 +250,14 @@ extension ChatResumeTests {
   session.reuseWorkflowOutputs = true
   RunActions.runAll(session)
   try await waitForModel { session.currentRunId != after.runId && session.runStatus?.state == .succeeded }
+  #expect(session.runStatus?.rev == session.rev)
   #expect(session.runStatus?.partialRun == true)
 
   let reusedRunId = session.currentRunId
   session.reuseWorkflowOutputs = false
   RunActions.runAll(session)
   try await waitForModel { session.currentRunId != reusedRunId && session.runStatus?.state == .succeeded }
+  #expect(session.runStatus?.rev == session.rev)
   #expect(session.runStatus?.partialRun == false)
   await session.close()
 }

@@ -361,7 +361,7 @@ def test_project_requires_a_lock_for_each_declared_name(core_factory, project, c
                 in text(status.failure.diagnostic))
     else:
         assert 'nixPath "nixpkgs" needs an update' in text(status.failure.diagnostic)
-        assert "tsugumi lock update" in text(status.failure.diagnostic)
+        assert '"action":"lock_update","arguments":{"name":"nixpkgs"}' in text(status.failure.diagnostic)
 
 
 def test_lock_refuses_a_tarball_without_a_locked_reference(core_factory, tmp_path):

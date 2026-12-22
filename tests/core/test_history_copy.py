@@ -3,6 +3,7 @@ disk) keeps the project's .tsugumi/runs.sqlite as its copy."""
 
 import sqlite3
 import time
+import uuid
 from contextlib import closing
 
 from harness.fixtures import worker_project
@@ -69,14 +70,15 @@ def test_a_newer_database_on_the_vm_disk_becomes_the_copy(core_factory, project,
     # A core that stopped without copying: commits after its last copy exist
     # only on the VM's disk.
     (live / "runs.sqlite.copied").unlink()
+    newer = str(uuid.uuid4())
     with closing(sqlite3.connect(live / "runs.sqlite")) as db, db:
         target = db.execute("SELECT target FROM runs").fetchone()[0]
-        db.execute("INSERT INTO runs(run_id, state, target, propagate, partial_run, uses_partial_result) VALUES('99', ?, ?, 1, 0, 0)",
-                   (RunState.succeeded, target))
-    assert "99" not in copied_runs(project)
+        db.execute("INSERT INTO runs(run_id, state, target, propagate, partial_run, uses_partial_result) VALUES(?, ?, ?, 1, 0, 0)",
+                   (newer, RunState.succeeded, target))
+    assert newer not in copied_runs(project)
     client = daemon.start().connect()
-    assert "99" in copied_runs(project)
-    assert {"99", run_id} <= listed_runs(client)
+    assert newer in copied_runs(project)
+    assert {newer, run_id} <= listed_runs(client)
 
 
 def test_a_copy_from_elsewhere_replaces_the_database_on_the_vm_disk(core_factory, project, tmp_path):

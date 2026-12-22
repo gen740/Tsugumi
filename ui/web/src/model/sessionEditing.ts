@@ -27,9 +27,9 @@ export abstract class SessionEditing extends SessionDocument {
   redoStack: UndoEntry[] = []
   saveError?: string
   operateProject = projectOperation
-  private operationTask?: Promise<R.SaveResultT>
+  protected readonly pendingOperations: Promise<R.SaveResultT>[] = []
 
-  get dirty(): boolean { return !!this.operationTask }
+  get dirty(): boolean { return this.pendingOperations.length > 0 }
   get syncState(): SyncState {
     if (!this.connected) return { kind: 'offline' }
     if (this.saveError) return { kind: 'failed', message: this.saveError }
@@ -127,7 +127,7 @@ export abstract class SessionEditing extends SessionDocument {
 
   /** Submit one action, then complete only after its reply is in the confirmed state. */
   async operate(bodyType: H.ProjectOperationBody, body: H.ProjectOperateRequestT['body'] | (() => H.ProjectOperateRequestT['body']), record = true, applied?: (result: R.SaveResultT) => void): Promise<R.SaveResultT> {
-    const previous = this.operationTask
+    const previous = this.pendingOperations.at(-1)
     const task = (async () => {
       await previous?.catch(() => undefined)
       const client = this.client
@@ -148,12 +148,15 @@ export abstract class SessionEditing extends SessionDocument {
       }
       applied?.(result)
       this.saveError = undefined
-      this.changed()
       return result
     })()
-    this.operationTask = task
+    this.pendingOperations.push(task)
+    if (!previous) this.changed()
     try { return await task }
-    finally { if (this.operationTask === task) this.operationTask = undefined }
+    finally {
+      this.pendingOperations.shift()
+      this.changed()
+    }
   }
 
   /** Field values are captured at the gesture, never diffed against an editor save base. */
@@ -171,7 +174,7 @@ export abstract class SessionEditing extends SessionDocument {
   }
 
   /** Wait for submitted actions; editors retain any rejected text themselves. */
-  async save() { await this.operationTask?.catch(e => { this.saveError = rpcErrorText(e) }) }
+  async save() { await this.pendingOperations.at(-1)?.catch(e => { this.saveError = rpcErrorText(e) }) }
 
   reloadApproval?: { baseRev: bigint; permissions: string[] }
   reloadingExternal = false

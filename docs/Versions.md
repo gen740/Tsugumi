@@ -21,7 +21,7 @@ Choosing data here fixes it as part of the computation's definition. Removing a 
 
 In the Mac app, open it with "Version History…" (⌥⌘Y) in the Workflow menu; in the Web UI, with the button at the bottom of the sidebar.
 
-- Each version shows its tags, branches, changed Cards and Run count. Workflow and Experiment runs both count. The row lists successes and failures, and the dot shows the latest Run's status. Select the version to see each Run's scope and whether it used saved inputs.
+- Each version shows its tags, branches, changed Cards and Run count. Workflow and Experiment runs both count. The row lists successes and failures, and the dot shows the latest Run's status. Select the version to see each Run's scope and whether it reused outputs or started with inputs from a specific Run and invocation.
 - Hover a version's dot or row to see a short note on what changed in that version and a minimap of that version's Cards and connections, in which the Cards that changed in that version are highlighted.
 - Select a version to see its message, its note and its runs' results and summaries. "Start from This Version" keeps the current definitions and additional selected paths as a version and then returns to that version's content.
 - From chat or MCP, ask the Agent to return to the version used by a particular run. It can use the run’s commit with the **versions → checkout** action. The default exclusions for repository internals and Finder metadata apply to file access and allow this action. A checkout that would change the project’s Agent exclusions or an excluded file is refused.
@@ -30,7 +30,7 @@ In the Mac app, open it with "Version History…" (⌥⌘Y) in the Workflow menu
 
 ## Run summaries and version notes
 
-Version History shows run summaries and a list of changed Cards. For values and logs, open [Run History](RunHistory.md). Ask the Agent to find a past trial by naming the changed Card and the result you remember. [Version records](design/VersionRecords.md) describes what the summaries and trial search use.
+Version History shows run summaries and a list of changed Cards. For values and logs, open [Run History](RunHistory.md). To compare two trials, give the Agent their Run IDs or name the Card you changed and the output you want to inspect. For example, ask “What peak heights did Fit report before and after I changed the background correction?” The Agent can [read the recorded results](design/VersionRecords.md#finding-a-past-trial) without switching versions or rerunning the Workflow.
 
 ## Comments
 

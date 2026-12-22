@@ -116,9 +116,10 @@ auto project_pins(const Document& doc, const Store& store,
     if (!only.empty() && name != only) continue;
     const auto line = entries.find(name);
     if (line == entries.end() || line->second.url != declaration.url)
-      throw std::runtime_error("nixPath " + json::Quote(name) +
-                               " needs an update to " + path +
-                               "; run tsugumi lock update");
+      throw std::runtime_error(
+          "nixPath " + json::Quote(name) + " needs an update to " + path +
+          R"(. Run tsugumi tool tools '{"family":"sdk","action":"lock_update","arguments":{"name":)" +
+          json::Quote(name) + "}}'");
     const auto& source = line->second;
     // A pin without a locked reference names content that its URL may no
     // longer serve; it cannot be fetched again.

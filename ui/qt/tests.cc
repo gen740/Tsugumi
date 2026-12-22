@@ -169,7 +169,9 @@ int Reply(const QStringList& args) {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
     const auto item = QJsonDocument::fromJson(input.readAll()).object();
-    if (args.last() == "services")
+    if (args.last() == "show" && !item["path"].toString().isEmpty())
+      puts(R"({"project_id":"sample-project"})");
+    else if (args.last() == "services")
       puts(
           R"({"host_public_key":"test","services":[{"id":"local","name":"Local","capabilities":{"native_system":"test"}}]})");
     else if (args.last() == "binaryCaches")
@@ -226,13 +228,6 @@ int Reply(const QStringList& args) {
         R"({"conversation":{"id":"sample","title":"Sent","rows":[{"role":"user","text":"Qt test"}]}})");
     return 0;
   }
-  if (args.size() == 3 && args[0] == "call") {
-    if (args[1] == "ShowRequest")
-      puts(R"({"project_id":"sample-project"})");
-    else
-      return 2;
-    return 0;
-  }
   if (args.size() < 3 || args.at(args.size() - 2) != "--project" ||
       !QFile::exists(args.last() + "/tsugumi.json"))
     return 2;
@@ -250,9 +245,9 @@ int Reply(const QStringList& args) {
         return 2;
       return 0;
     }
-    if (command.last() == "artifacts" && body["run_id"] == "123") {
+    if (command.last() == "artifacts" && body["run_id"] == "b8f65325-3c3c-4415-bd77-0bea910f4b27") {
       puts(
-          R"({"artifacts":[{"artifact_id":"e215332b-509d-4961-a2f7-76809db2a2da","run_id":"123","card":{"segments":["generate"]},"invocation":1,"label":"1.1","members":[{"path":"sales.csv","hash":"h","size_bytes":27}],"outputs":[{"port":"csv"}]},{"artifact_id":"damaged","card":{"segments":["generate"]},"invocation":2,"broken":true,"members":[{"path":"other.txt","hash":"k","size_bytes":3}]},{"artifact_id":"45432e34-6b2d-4ef4-9f48-7f657702062b","run_id":"123","card":{"segments":["generate"]},"invocation":3,"members":[{"path":"utf8.txt","hash":"u","size_bytes":65540},{"path":"report.html","hash":"t","size_bytes":233}]}]})");
+          R"({"artifacts":[{"artifact_id":"e215332b-509d-4961-a2f7-76809db2a2da","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","card":{"segments":["generate"]},"invocation":1,"label":"1.1","members":[{"path":"sales.csv","hash":"h","size_bytes":27}],"outputs":[{"port":"csv"}]},{"artifact_id":"damaged","card":{"segments":["generate"]},"invocation":2,"broken":true,"members":[{"path":"other.txt","hash":"k","size_bytes":3}]},{"artifact_id":"45432e34-6b2d-4ef4-9f48-7f657702062b","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","card":{"segments":["generate"]},"invocation":3,"members":[{"path":"utf8.txt","hash":"u","size_bytes":65540},{"path":"report.html","hash":"t","size_bytes":233}]}]})");
       return 0;
     }
     if (command.last() == "member") {
@@ -293,31 +288,40 @@ int Reply(const QStringList& args) {
     }
     return 2;
   }
-  if (command ==
-      QStringList{"project", "inspect", "--json", R"({"sections":["run"]})"})
+  if (command.size() != 3 || command.first() != "tool" || command.last() != "-")
+    return 2;
+  QFile input;
+  if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
+  const auto body = QJsonDocument::fromJson(input.readAll()).object();
+  const auto name = command[1];
+  const auto runs = [&](const QString& action, const QJsonObject& arguments) {
+    return name == "tools" && body == QJsonObject{{"family", "runs"},
+                                                  {"action", action},
+                                                  {"arguments", arguments}};
+  };
+  const QString run = "b8f65325-3c3c-4415-bd77-0bea910f4b27";
+  if (name == "project_inspect" &&
+      body == QJsonObject{{"sections", QJsonArray{"run"}}})
     puts(
         R"({"reply":"ProjectSnapshot","value":{"rev":"21","run":{"state":"idle"}}})");
-  else if (command ==
-           QStringList{"run", "--base-rev", "21", "--mode", "workflow"})
+  else if (name == "run" &&
+           body == QJsonObject{{"base_rev", "21"}, {"mode", "workflow"}})
     puts(
-        R"({"reply":"RunAccepted","value":{"run":{"state":"running","run_id":"123","active":[{"card":{"segments":["start"]},"stage":"execute"}]}}})");
-  else if (command == QStringList{"runs", "cancel", "--run-id", "123"})
+        R"({"reply":"RunAccepted","value":{"run":{"state":"running","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","active":[{"card":{"segments":["start"]},"stage":"execute"}]}}})");
+  else if (runs("cancel", {{"run_id", run}}))
     puts(
-        R"({"reply":"RunStatus","value":{"state":"cancelled","run_id":"123"}})");
-  else if (command == QStringList{"run", "status", "--run-id", "123",
-                                  "--wait-seconds", "1"})
+        R"({"reply":"RunStatus","value":{"state":"cancelled","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27"}})");
+  else if (name == "run_status" &&
+           body == QJsonObject{{"run_id", run}, {"wait_seconds", 1}})
     puts(
-        R"({"reply":"RunStatus","value":{"state":"succeeded","run_id":"123"},"finished_cards":[{"card":{"segments":["start"]},"state":"succeeded"}]})");
-  else if (command ==
-               QStringList{"runs", "history", "--json", R"({"limit":40})"} ||
-           command ==
-               QStringList{
-                   "runs", "history", "--json",
-                   R"({"artifacts_only":true,"card":"generate","limit":40})"})
+        R"({"reply":"RunStatus","value":{"state":"succeeded","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27"},"finished_cards":[{"card":{"segments":["start"]},"state":"succeeded"}]})");
+  else if (runs("history", {{"limit", 40}}) ||
+           runs(
+               "history",
+               {{"artifacts_only", true}, {"card", "generate"}, {"limit", 40}}))
     puts(
-        R"({"reply":"RunPage","value":{"runs":[{"status":{"run_id":"123","state":"succeeded","accepted_at":"500","ended_at":"700"}}]}})");
-  else if (command ==
-           QStringList{"runs", "latest", "--json", R"({"run_id":"123"})"})
+        R"({"reply":"RunPage","value":{"runs":[{"status":{"run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","state":"succeeded","accepted_at":"500","ended_at":"700"}}]}})");
+  else if (runs("latest", {{"run_id", run}}))
     puts(
         R"({"reply":"InvocationPage","value":{"records":[{"card":{"segments":["start"]},"state":"succeeded","invocation":1,"stages":[{"phase":"execute","start":"500","end":"699"}]}]}})");
   else
@@ -473,10 +477,11 @@ int main(int argc, char** argv) {
     bool csv = false;
     archive_entry* entry;
     int state;
+    const auto run = live ? session.runId() : QStringLiteral("b8f65325-3c3c-4415-bd77-0bea910f4b27");
     while ((state = archive_read_next_header(zip.get(), &entry)) ==
            ARCHIVE_OK) {
       const auto name = QString::fromUtf8(archive_entry_pathname(entry));
-      if (!name.startsWith(live ? "1/" : "123/") || name.contains("other.txt"))
+      if (!name.startsWith(run + "/") || name.contains("other.txt"))
         return false;
       QByteArray contents(archive_entry_size(entry), Qt::Uninitialized);
       if (archive_read_data(zip.get(), contents.data(), contents.size()) !=
@@ -888,9 +893,7 @@ int main(int argc, char** argv) {
       return QJsonDocument::fromJson(cli.readAllStandardOutput()).object();
     };
     const auto opened =
-        invoke({"call", "ShowRequest", "-"}, {{"path", session.directory()},
-                                              {"hold_only", true},
-                                              {"browser", false}});
+        invoke({"desktop", "show"}, {{"path", session.directory()}});
     const auto projectId = opened["project_id"].toString();
     if (projectId.isEmpty()) return 1;
     const auto conversation = invoke({"desktop", "ConversationCreateRequest"},

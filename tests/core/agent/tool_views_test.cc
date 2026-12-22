@@ -32,6 +32,7 @@ auto RecordedValue(const std::string& data_json) -> std::string {
   EXPECT_TRUE(data.Parse(kSchema) && data.Parse(data_json.c_str())) << data.error_;
   return json::Encode(json::Members{{"name", json::Quote("summary")},
                                     {"root_type", json::Quote("report.Summary")},
+                                    {"content_hash", json::Quote("digest")},
                                     {"schema_bfbs", Base64(bfbs)},
                                     {"inline_bytes", Base64(Bytes(data.builder_))},
                                     {"size_bytes", json::Quote("40")}});
@@ -46,6 +47,7 @@ TEST(ToolViews, RecordedValuesReadAsJsonWithoutTheirBinarySchema) {
                                    {"inputs", "[]"}})}})}});
   const auto text = ModelView("run_record", {}, record);
   EXPECT_FALSE(text.contains("schema_bfbs")) << text;
+  EXPECT_FALSE(text.contains("content_hash")) << text;
   EXPECT_FALSE(text.contains("inline_bytes")) << text;
   const auto value = json::Object(json::Get(
       json::Object(json::Array(json::Get(
@@ -64,6 +66,7 @@ TEST(ToolViews, NonInlineValueNamesItsCallableReadForTheRole) {
     return json::Object(json::Array(record.at("outputs")).front());
   };
   EXPECT_FALSE(port(false).contains("read"));
+  EXPECT_FALSE(port(true).contains("content_hash"));
   const auto call = json::Object(port(true).at("read"));
   EXPECT_EQ(json::Text(call, "tool"), "tools");
   const auto action = json::Object(call.at("arguments"));
@@ -79,7 +82,7 @@ TEST(ToolViews, ALargeValueShowsItsBeginningAndTheReadForAllOfIt) {
       {"reply", json::Quote("RecordResult")},
       {"value", json::Encode(json::Members{
                     {"record", json::Encode(json::Members{
-                                   {"summary", R"({"run_id":"7","card":{"segments":["outer","agg"]},"invocation":"3"})"},
+                                   {"summary", R"({"run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","card":{"segments":["outer","agg"]},"invocation":"3"})"},
                                    {"outputs", "[" + RecordedValue(R"({"region":")" + region + R"(","total":5})") + "]"},
                                    {"inputs", "[]"}})}})}});
   const auto text = ModelView("run_record", {}, record);
@@ -92,10 +95,10 @@ TEST(ToolViews, ALargeValueShowsItsBeginningAndTheReadForAllOfIt) {
   EXPECT_TRUE(json::Text(port, "value_head").contains("xxxxxxxx")) << json::Text(port, "value_head").substr(0, 80);
   const auto note = json::Text(port, "value_note");
   EXPECT_TRUE(note.starts_with("The first 4096 of 100")) << note;
-  EXPECT_TRUE(note.contains(R"({"path":"run:7/outer/agg#3/output/summary"})")) << note;
+  EXPECT_TRUE(note.contains(R"({"path":"run:b8f65325-3c3c-4415-bd77-0bea910f4b27/outer/agg#3/output/summary"})")) << note;
 
   // That read gives the whole value, indented, from the unshaped record.
-  const auto read = RecordValueRead("run:7/outer/agg#3/output/summary");
+  const auto read = RecordValueRead("run:b8f65325-3c3c-4415-bd77-0bea910f4b27/outer/agg#3/output/summary");
   ASSERT_TRUE(read);
   EXPECT_EQ(read->first, "output");
   EXPECT_EQ(read->second, "summary");
@@ -104,8 +107,8 @@ TEST(ToolViews, ALargeValueShowsItsBeginningAndTheReadForAllOfIt) {
   EXPECT_TRUE(whole->contains("\n  \"region\": \"" + region + "\",\n")) << *whole;
   EXPECT_EQ(RecordValueText(record, "input", "summary").error(),
             "The record holds no value for input summary");
-  EXPECT_FALSE(RecordValueRead("run:7/outer/agg#3"));
-  EXPECT_FALSE(RecordValueRead("run:7/agg.log"));
+  EXPECT_FALSE(RecordValueRead("run:b8f65325-3c3c-4415-bd77-0bea910f4b27/outer/agg#3"));
+  EXPECT_FALSE(RecordValueRead("run:b8f65325-3c3c-4415-bd77-0bea910f4b27/agg.log"));
 }
 
 TEST(ToolViews, AValueThatDoesNotMatchItsSchemaSaysSo) {
@@ -125,7 +128,7 @@ TEST(ToolViews, InspectSummaryListsCardsWiresFilesAndTheLastRun) {
     "sources":[{"path":"definitions/sum/params.nix","hash":"h","exists":true}],
     "resolution":[{"card":{"segments":["sum"]},"inputs":[{"name":"go","root_type":"tsugumi.builtin.Empty","schema_bfbs":{"base64":"AA=="}}],
                    "outputs":[{"name":"total","root_type":"report.Summary"}],"parameters":[{"name":"seed","type":"int","value":42}],"diagnostics":[]}],
-    "diagnostics":[],"run":{"run_id":"1","state":"failed","failure":{"diagnostic":"KeyError"},"started_at":"9"}})");
+    "diagnostics":[],"run":{"run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","state":"failed","failure":{"diagnostic":"KeyError"},"started_at":"9"}})");
   const auto summary = InspectSummary(snapshot);
   EXPECT_EQ(json::Get(summary, "wires"), R"(["start.out -> sum.go"])");
   EXPECT_EQ(json::Get(summary, "files"), R"(["definitions/sum/params.nix"])");
@@ -189,25 +192,25 @@ TEST(ToolViews, ASaveReportsWhatChangedAndItsDiagnostics) {
 }
 
 TEST(ToolViews, AStillRunningRunNamesTheCallThatWaitsAgain) {
-  const auto reply = R"({"reply":"RunAccepted","still_running":true,"wait_reason":"timeout","value":{"run":{"run_id":"7","state":"running"}}})";
+  const auto reply = R"({"reply":"RunAccepted","still_running":true,"wait_reason":"timeout","value":{"run":{"run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","state":"running"}}})";
   const auto text = ModelView("run", {{"wait_seconds", "55"}}, reply);
   const auto next = json::Object(json::Get(json::Object(text), "continue"));
   EXPECT_EQ(json::Text(next, "tool"), "run_status");
   const auto arguments = json::Object(json::Get(next, "arguments"));
-  EXPECT_EQ(json::Text(arguments, "run_id"), "7");
+  EXPECT_EQ(json::Text(arguments, "run_id"), "b8f65325-3c3c-4415-bd77-0bea910f4b27");
   EXPECT_EQ(json::Get(arguments, "wait_seconds"), "300");
-  const auto ended = R"({"reply":"RunStatus","still_running":false,"value":{"run_id":"7","state":"succeeded"}})";
+  const auto ended = R"({"reply":"RunStatus","still_running":false,"value":{"run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","state":"succeeded"}})";
   EXPECT_FALSE(json::Object(ModelView("run_status", {}, ended)).contains("continue"));
 }
 
 TEST(ToolViews, ARunAcceptedWithoutAWaitNamesTheCallThatWaits) {
-  const auto reply = R"({"reply":"RunAccepted","value":{"op_id":"x-1","replayed":false,"run":{"run_id":"22","state":"queued"}}})";
+  const auto reply = R"({"reply":"RunAccepted","value":{"op_id":"x-1","replayed":false,"run":{"run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","state":"queued"}}})";
   const auto envelope = json::Object(ModelView("run", {}, reply));
   EXPECT_EQ(json::Get(envelope, "still_running"), "true");
   const auto next = json::Object(json::Get(envelope, "continue"));
   EXPECT_EQ(json::Text(next, "tool"), "run_status");
   const auto arguments = json::Object(json::Get(next, "arguments"));
-  EXPECT_EQ(json::Text(arguments, "run_id"), "22");
+  EXPECT_EQ(json::Text(arguments, "run_id"), "b8f65325-3c3c-4415-bd77-0bea910f4b27");
   EXPECT_EQ(json::Get(arguments, "wait_seconds"), "300");
 }
 

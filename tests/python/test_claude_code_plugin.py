@@ -18,7 +18,9 @@ import threading
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -245,8 +247,7 @@ def plugin(tmp_path):
     yield from plugin_at(tmp_path)
 
 
-@pytest.fixture
-def waiting_plugin(tmp_path):
+def mock_core(tmp_path):
     # Keep the production core/host/MCP path; only replace Nix evaluation
     # with the same deterministic build gate as the public C++ RPC tests.
     mock = Path(os.environ["TSUGUMI_MOCK_DAEMON"])
@@ -256,6 +257,11 @@ def waiting_plugin(tmp_path):
     wrapper.write_text("#!/bin/sh\nexport TSUGUMI_MOCK_CONTROL=" + shlex.quote(str(control)) +
                        "\nexec " + shlex.quote(str(mock)) + ' "$@"\n')
     wrapper.chmod(0o700)
+    return str(wrapper)
+
+
+@pytest.fixture
+def waiting_plugin(tmp_path):
     write_project(tmp_path / "proj", {"name": "wait", "nixPath": [],
                                       "canvas": {"cards": [{"id": "start"}, {"id": "work"}],
                                                  "connections": [conn("start", "out", "work", "go")]}})
@@ -269,7 +275,7 @@ def waiting_plugin(tmp_path):
                        "_outputs.fbs": "table Outputs {} root_type Outputs;",
                        "mock-build.json": '{"gate":"web-wait","error":"fixture completion"}'}.items():
         (definition / name).write_text(text)
-    yield from plugin_at(tmp_path, TSUGUMID=str(wrapper))
+    yield from plugin_at(tmp_path, TSUGUMID=mock_core(tmp_path))
 
 
 def test_inspect_card_dependencies_without_running_it(waiting_plugin):
@@ -620,7 +626,7 @@ def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
             ("edit", dict(path="definitions/start/README.md", old_string="start", new_string="wrong")),
             ("run", dict(base_rev=rev, mode="experiment", card="other")),
             ("tools", dict(family="runs", action="probe", arguments=dict(
-                base_rev=rev, card="other", run_id="1", script="echo denied"))),
+                base_rev=rev, card="other", run_id="b8f65325-3c3c-4415-bd77-0bea910f4b27", script="echo denied"))),
             ("tools", dict(family="sdk", action="prefetch", arguments=dict(
                 worker="local", urls=["https://example.org/file"])))]:
         text, error = mcp.call(name, args)
@@ -698,10 +704,17 @@ def test_agent_selects_its_run_mode_independently_of_the_ui(plugin):
         return result
 
     call("tsugumi_open", folder=str(project), browser=False)
+    seen = set()
+
     def run(mode):
         result = call("run", base_rev=revision, mode=mode, wait_seconds=10)
         status = json.loads(result)["value"]["run"]
         assert status["state"] == "succeeded", status
+        run_id = status["run_id"]
+        assert UUID(run_id).version == 4 and run_id not in seen
+        seen.add(run_id)
+        record = json.loads(call("read", path=f"run:{run_id}/start#1"))["value"]["record"]
+        assert record["summary"]["run_id"] == run_id
         return status.get("partial_run", False)
 
     revision = json.loads(call("project_inspect"))["value"]["rev"]
@@ -718,6 +731,74 @@ def test_agent_selects_its_run_mode_independently_of_the_ui(plugin):
     revision = saved["rev"]
     assert not run("workflow")
     assert run("experiment")
+
+
+def test_read_trial_results_from_version_history(plugin):
+    from harness.daemon import Daemon
+    from harness.fixtures import add_worker
+    from harness.scenario import Project, worker_launcher
+    from projects import run_and_wait
+    from test_versions import notes
+    from tsugumi_client import new_id, text
+    from Tsugumi.Data.RunState import RunState
+    from Tsugumi.RPC.RunRecordCategory import RunRecordCategory
+
+    mcp, root = plugin
+    project = root / "project"
+    write_project(project)
+    with Daemon(project, mocked_builds=True, worker=worker_launcher(root)) as daemon:
+        client = daemon.connect()
+        graph = Project(project).card("start", {"type": "trigger"})
+        graph.connect("start", "out", "prepare", "go").connect("prepare", "out", "fit", "input")
+
+        def trial():
+            run_id, status = run_and_wait(client, "start")
+            assert status.state == RunState.succeeded
+            notes(client, project, text(status.commit), run_ids=[run_id])
+            return run_id
+
+        # The same bytes and root type represent different values in the two schemas.
+        runs = []
+        for field in ("long", "ulong"):
+            add_worker(graph, "prepare", root / "prepare", [
+                {"op": "output", "port": "out", "type": "string", "value": field},
+            ], inputs=[{"name": "go"}], params={"format": field})
+            schema = f"table Metrics {{ value:{field}; }} table Outputs {{ out:Metrics; }} root_type Outputs;"
+            add_worker(graph, "fit", root / "fit", [
+                {"op": "output", "port": "out", "type": "int64", "value": -1},
+            ], inputs=[{"name": "input"}], outputs=schema)
+            graph.save(client)
+            runs.append(trial())
+        deleted = trial()
+        client.call("RunCategoryDeleteRequest", runId=deleted, category=RunRecordCategory.Values, opId=new_id())
+
+    def call(tool, **arguments):
+        result, error = mcp.call(tool, arguments)
+        assert not error, result
+        return result
+
+    call("tsugumi_open", folder=str(project), browser=False)
+    actions = json.loads(call("tools", family="versions"))
+    assert "find" not in {a["action"] for a in actions}
+    versions = json.loads(call("tools", family="versions", action="graph", arguments={}))["value"]
+    latest, earlier = [v for v in versions["commits"] if v.get("runs")]
+    assert "prepare" in latest["changed"]
+    assert {r["run_id"] for r in latest["runs"]} == {runs[1], deleted}
+    assert earlier["runs"][0]["run_id"] == runs[0]
+    diff = call("tools", family="versions", action="diff",
+                arguments={"commit": latest["id"], "from_commit": earlier["id"]})
+    assert "prepare/params.nix" in json.loads(diff)["value"]["text"]
+
+    def record(run_id):
+        return json.loads(call("read", path=f"run:{run_id}/fit#1"))["value"]["record"]
+
+    for run_id, expected in zip(runs, (-1, 2**64 - 1), strict=True):
+        output, = record(run_id)["outputs"]
+        assert output["name"] == "out" and output["value"] == {"value": expected}
+        assert "content_hash" not in output
+    missing = record(deleted)
+    assert missing["summary"]["outputs_sent"] == ["out"]
+    assert not missing.get("outputs")
 
 
 def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
@@ -848,6 +929,10 @@ def test_open_shows_the_project_without_taking_another_tab_away(plugin):
         # A page URL opens nothing without its key: the text names the app and `tsugumi web` instead.
         assert "http" not in text and f"`tsugumi web {a}`" in text, text
         assert told(on_a) == a
+        # Background tools must leave Home available for the next explicit open.
+        inspected = subprocess.run([str(CLI), "tool", "project_inspect", "{}", "--project", c],
+                                   env=isolated_environment(root), text=True, capture_output=True, timeout=30)
+        assert inspected.returncode == 0, inspected.stderr
         # Another project: the page on Home takes it.
         text, error = mcp.call("tsugumi_open", {"folder": "b", "browser": False})
         assert not error and "page shows it now" in text, text
@@ -863,10 +948,8 @@ def test_open_shows_the_project_without_taking_another_tab_away(plugin):
         assert told(on_a) == c
 
 
-def test_tool_subcommands_work_as_the_external_principal(tmp_path):
-    """`tsugumi <tool>` is the MCP server's catalog on the command line: the
-    same tools, typed options from their schemas, JSON out, and the same
-    tools as Claude Code's (only the user answers decisions)."""
+def test_cli_calls_published_tools_as_the_external_principal(tmp_path):
+    """CLI and MCP share tool names and JSON, including family actions."""
     for card in ("a", "b"):
         write_card(tmp_path / "proj/definitions" / card, "draft")
     write_project(tmp_path / "proj", {"canvas": {
@@ -874,55 +957,128 @@ def test_tool_subcommands_work_as_the_external_principal(tmp_path):
         "connections": [{"from": {"card": "a"}, "to": {"card": "b"}}]}})
     env = isolated_environment(tmp_path)
 
-    def tsugumi(*arguments, cwd=tmp_path / "proj"):
-        return subprocess.run([str(CLI), *arguments], capture_output=True, text=True, env=env, cwd=cwd, timeout=300)
+    def tsugumi(*arguments, cwd=tmp_path / "proj", stdin=None):
+        return subprocess.run([str(CLI), *arguments], input=stdin, capture_output=True,
+                              text=True, env=env, cwd=cwd, timeout=60)
+
+    def action(family, name, **args):
+        payload = json.dumps({"family": family, "action": name, "arguments": args})
+        return tsugumi("tool", "tools", "-", "--project", str(tmp_path / "proj"), cwd=tmp_path, stdin=payload)
 
     try:
-        listed = tsugumi("--help")
+        listed = tsugumi("tool", "--help", cwd=tmp_path)
         assert listed.returncode == 0, listed.stderr
-        assert "  project inspect - " in listed.stdout and "  runs <action> - " in listed.stdout
-        assert "  agent decision list - " in listed.stdout
-        assert "agent decision resolve" not in listed.stdout
-        # A family action's options come from its schema in the `tools` listing.
-        plan = tsugumi("runs", "plan", "--help")
-        assert plan.returncode == 0 and "--card <object> (required)" in plan.stdout, plan.stdout + plan.stderr
-        assert tsugumi("project", "inspect", "--bogus", "1").returncode == 1
-        raw = tsugumi("call", "DecisionResolveRequest", json.dumps({"request_id": "any", "allow": True}))
-        assert raw.returncode == 1 and json.loads(raw.stdout)["code"] == "permission_denied"
-        inspected = tsugumi("project", "inspect")
+        names = set(re.findall(r"^  (\w+) - ", listed.stdout, re.M))
+        assert {"project_inspect", "tools", "agent_decision_list"} <= names
+        assert {n for n in names if n.startswith("agent_")} == {
+            "agent_decision_list", "agent_conversation_list", "agent_conversation_get"}
+        decisions = tsugumi("tool", "agent_decision_list", "{}", cwd=tmp_path)
+        # The external caller can only inspect decisions for its own conversation.
+        assert decisions.returncode == 1
+        assert json.loads(decisions.stdout)["value"]["kind"] == "permission_denied"
+        schema = tsugumi("tool", "run", "--help", cwd=tmp_path)
+        assert schema.returncode == 0, schema.stderr
+        assert json.loads(schema.stdout)["properties"]["propagate"]["type"] == "boolean"
+        for old in (("call", "DecisionResolveRequest", "{}"), ("run", "--mode", "workflow"),
+                    ("project", "inspect"), ("runs", "history"), ("lock", "update"), ("agent", "decision", "list")):
+            assert tsugumi(*old).returncode == 64
+        for name in ("delegate", "agent_configure", "agent_decision_resolve", "ShowRequest", "run_history"):
+            assert name not in names
+            assert tsugumi("tool", name, "{}").returncode != 0
+        for invalid in ("[]", "null", "bad json", "{} trailing"):
+            assert tsugumi("tool", "project_inspect", invalid).returncode != 0
+        assert tsugumi("tool", "project_inspect", "--json", "{}").returncode == 64
+        inspected = tsugumi("tool", "project_inspect", "{}")
         assert inspected.returncode == 0, inspected.stdout
         assert json.loads(inspected.stdout)["reply"] == "ProjectSnapshot"
-        status = tsugumi("run", "status")
+        status = tsugumi("tool", "run_status", "{}")
         assert status.returncode == 0, status.stdout
         assert json.loads(status.stdout)["reply"] == "RunStatus"
-        # A family action (`tsugumi runs cancel`), typed from the project's `tools` listing.
-        actions = tsugumi("runs", "--help")
-        assert actions.returncode == 0 and "  runs cancel - " in actions.stdout
-        # The project family's delete (`tsugumi project delete cards`) takes the
-        # Card's wire with it, beside the listed `tsugumi project inspect`.
-        canvas = tsugumi("project", "--help")
-        assert canvas.returncode == 0 and "  project delete cards - " in canvas.stdout, canvas.stdout
+        actions = tsugumi("tool", "tools", '{"family":"runs"}')
+        assert actions.returncode == 0, actions.stderr
+        assert {"cancel", "plan"} <= {item["action"] for item in json.loads(actions.stdout)}
         rev = json.loads(inspected.stdout)["value"]["rev"]
-        versions = tsugumi("versions", "graph")
+        versions = action("versions", "graph")
         assert versions.returncode == 0, versions.stdout
         before = json.loads(versions.stdout)["value"]["head"]
-        deleted = tsugumi("project", "delete", "cards", "--base-rev", str(rev), "--cards", "a")
+        deleted = action("project", "delete_cards", base_rev=str(rev), cards=["a"])
         assert deleted.returncode == 0, deleted.stdout
         assert not (tmp_path / "proj/definitions/a").exists()
         document = json.loads((tmp_path / "proj/tsugumi.json").read_text())
         assert document["canvas"]["cards"] == [{"id": "b"}]
         assert document["canvas"]["connections"] == []
-        stale = tsugumi("project", "delete", "cards", "--base-rev", str(rev), "--cards", "b")
+        stale = action("project", "delete_cards", base_rev=str(rev), cards=["b"])
         assert stale.returncode == 1 and "revision_conflict" in stale.stdout, stale.stdout
         # The default .git exclusion hides repository files; the Agent can
         # still restore a known version over the remote tool interface.
-        current = json.loads(tsugumi("project", "inspect").stdout)["value"]["rev"]
-        restored = tsugumi("versions", "checkout", "--commit", before[:7], "--base-rev", str(current))
+        current = json.loads(tsugumi("tool", "project_inspect", "{}").stdout)["value"]["rev"]
+        restored = action("versions", "checkout", commit=before[:7], base_rev=str(current))
         assert restored.returncode == 0, restored.stdout
         assert (tmp_path / "proj/definitions/a/_card.json").is_file()
         assert json.loads((tmp_path / "proj/tsugumi.json").read_text())["agentExclude"] == [".git", ".DS_Store"]
     finally:
         stop_resident_services(tmp_path)
+
+
+def test_cli_and_mcp_only_propagate_a_card_start_on_explicit_true(tmp_path):
+    from harness.daemon import Daemon, WORKERD, write_project as create_project
+    from harness.fixtures import add_worker
+    from harness.scenario import Project, worker_launcher
+    from projects import run_and_wait
+    from Tsugumi.Data.RunState import RunState
+
+    project = tmp_path / "proj"
+    create_project(project)
+    worker = worker_launcher(tmp_path)
+    (tmp_path / "tsugumi-workerd").symlink_to(WORKERD)
+    graph = Project(project).card("start", {"type": "trigger"})
+    add_worker(graph, "fit", tmp_path / "fit", [
+        {"op": "output", "type": "string", "value": "ok", "port": "out"}
+    ], inputs=[{"name": "go"}])
+    graph.card("after", {"type": "collect", "recordIO": "off"})
+    graph.connect("start", "out", "fit", "go").connect("fit", "out", "after", "in")
+    with Daemon(project, mocked_builds=True, worker=worker) as daemon:
+        client = daemon.connect()
+        graph.save(client)
+        seed, status = run_and_wait(client, "start")
+        assert status.state == RunState.succeeded
+
+    settings = dict(TSUGUMID=mock_core(tmp_path), TSUGUMI_WORKER=str(worker))
+    env = isolated_environment(tmp_path, **settings)
+
+    def cli(tool, args):
+        result = subprocess.run([str(CLI), "tool", tool, json.dumps(args)], cwd=project, env=env,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode in (0, 1), result.stderr
+        return result.stdout, result.returncode != 0
+
+    with contextmanager(plugin_at)(tmp_path, **settings) as (mcp, _):
+        def value(tool, **args):
+            text, error = mcp.call(tool, args)
+            assert not error, text
+            return json.loads(text)["value"]
+
+        opened, error = mcp.call("tsugumi_open", {"folder": str(project), "browser": False})
+        assert not error, opened
+        start = dict(base_rev=str(value("project_inspect")["rev"]), mode="experiment",
+                     card="fit", from_run=str(seed), wait_seconds=8)
+        accepted = [str(seed)]
+        for call in (cli, mcp.call):
+            for flag in (None, 0, 1, "false", "true", "off", ""):
+                text, error = call("run", dict(start, propagate=flag))
+                assert error and "propagate" in text, (flag, text)
+            for option in ({}, {"propagate": False}, {"propagate": True}):
+                text, error = call("run", {**start, **option})
+                assert not error, text
+                run = json.loads(text)["value"]["run"]
+                assert run["state"] == "succeeded", run
+                accepted.append(run["run_id"])
+                page = value("tools", family="runs", action="latest", arguments={"run_id": run["run_id"]})
+                cards = [item["card"]["segments"] for item in page["records"]]
+                assert ["fit"] in cards
+                assert (["after"] in cards) == option.get("propagate", False), (option, cards)
+        history = value("tools", family="runs", action="history", arguments={})
+        assert [row["status"]["run_id"] for row in history["runs"]] == accepted[::-1]
 
 
 def test_cli_pages_run_history_before_diagnostics_expand_to_json(tmp_path):
@@ -950,8 +1106,9 @@ def test_cli_pages_run_history_before_diagnostics_expand_to_json(tmp_path):
 
     env = isolated_environment(tmp_path)
 
-    def page(*arguments):
-        result = subprocess.run([str(CLI), "runs", "history", "--project", str(project), *arguments],
+    def page(cursor=None):
+        request = {"family": "runs", "action": "history", "arguments": {"cursor": cursor} if cursor else {}}
+        result = subprocess.run([str(CLI), "tool", "tools", json.dumps(request), "--project", str(project)],
                                 capture_output=True, text=True, env=env, timeout=60)
         assert result.returncode == 0, result.stderr
         assert len(result.stdout) < 16_384
@@ -960,7 +1117,7 @@ def test_cli_pages_run_history_before_diagnostics_expand_to_json(tmp_path):
     try:
         first = page()
         assert len(first["runs"]) == 8
-        second = page("--cursor", first["next_cursor"])
+        second = page(first["next_cursor"])
         assert [row["status"]["run_id"] for row in first["runs"] + second["runs"]] == run_ids[::-1]
         assert not second.get("next_cursor")
     finally:

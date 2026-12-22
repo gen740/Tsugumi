@@ -15,7 +15,7 @@ over Project RPC. User and imported demo messages remain opaque text.
 
 The host service (`tsugumi-hostd`) turns these records into Japanese or English on each request, so the same saved commit and run can be read in either language later. The Mac app and Web UI use `HostVersionGraphRequest`; the Agent uses the same host presentation logic. For example, a run can read `whole: load, bands ×3, rgb` or `全体: load、bands ×3、rgb`. No model is used for this presentation.
 
-- **Where it started**: `whole` (a run from a trigger or a Workflow), `from <Card>` (that Card and downstream), `only <Card>`. When any Card that ran used saved inputs from an earlier run, `(with saved inputs)` is added.
+- **Scope**. A `whole` run follows a root Trigger downstream with no saved inputs or reused outputs. Its outcome is recorded separately. Other starts show `from <Card>` or `only <Card>`. The `saved_inputs` flag covers actual reuse, including a leaf Card's output. When a Card starts on saved inputs, `input_run` and `input_invocation` identify the exact source.
 - **Cards that ran**: the Cards actually invoked. One invoked several times gets `×count`. The trigger of a whole run is not included.
 - **Failed**: the Cards that failed and the kind of failure (the kind of `Failure`). The failure's text and logs are not put in git; see them in the run's record.
 - **Not run**: Cards not invoked because something upstream failed or stopped.
@@ -29,17 +29,17 @@ The project RPC returns typed commit, run and change facts. Its binary Git note 
 
 The core stores the language-neutral record in `refs/notes/tsugumi-record`: added and removed Card IDs, changed Card IDs with change kinds, and whether Workflow settings changed. It contains no sentence templates.
 
-To learn what a change did in more detail, ask the Agent. It reads the version's diff with `version_diff` (in the `versions` tool family) and answers from it. The diff covers `tsugumi.json` and regular text files anywhere in a Card definition. Files in `data/`, CSV files, symbolic links, files over 1 MiB and files with a NUL byte in the first 8 KiB are excluded. `layout.bin` is also excluded. Long diffs are cut (4,000 bytes per file, 12,000 in all). Parameter values and values written in code are included.
+To learn what a change did in more detail, ask the Agent. It reads the definition changes with `versions / diff`. The diff covers `tsugumi.json` and regular text files anywhere in a Card definition. Files in `data/`, CSV files, symbolic links, files over 1 MiB and files with a NUL byte in the first 8 KiB are excluded. `layout.bin` is also excluded. Long diffs are cut (4,000 bytes per file, 12,000 in all). Parameter values and values written in code are included.
 
 ### Finding a past trial
 
-A person may remember a trial but not its run: "the run where I changed the background correction and the peak disappeared". The Agent's `version_find` (the `versions` family's `find`) narrows the recorded history to candidates. It reads no new data and stores nothing; it composes the reads the Agent could make one at a time:
+For a question such as “Did the peak disappear when I changed the background correction?”, the person or Agent chooses the trials and interprets the observations. MCP exposes the recorded evidence.
 
-1. `version_graph`: the versions (newest first, up to 500) whose changed Cards include the named Card or a Card inside it, and the runs recorded for each.
-2. The change record above: how the Card changed (`source`, `parameters`, `definition`, `wiring`, `added`, `removed`); `kinds` narrows to some of them.
-3. `run_record` (latest invocation) of the observed Card, by default the changed Card, in each run of a candidate and in the newest whole run of the nearest earlier version that recorded it. Only a whole run without saved inputs settles a result, so the trial before the change is never a partial run; each listed run carries `whole` and `saved_inputs` so the Agent can tell a settled result from a check.
+1. Use `versions / graph` to locate the changed Card and its commits. Check the actual change with `versions / diff`. If the relevant Runs are already known, go straight to their records.
+2. Pick the Run IDs for the conditions in question. Multiple Runs may share one commit. The graph gives each Run's outcome and, when available, its `whole` and `saved_inputs` facts. `runs / history` can also list Runs for a Card.
+3. Find the invocation of the Card that measured the peak with `runs / invocations`. Read `run:<id>/<card>#<n>` for each Run and inspect the values or the relevant `artifact:<id>/<member>`. Check the units, inputs and recorded checks before drawing a conclusion.
 
-Each output port is reported as `same`, `changed` or `unknown` against that earlier run, by kind, type and recorded content hash (a File's or Directory's own content hash). A missing hash, a deleted run, a Card that did not run, or no earlier run gives `unknown` or an `unverified` note, never `same`. The result carries `card:`, `run:<id>` and `run:<id>/<card>#<invocation>` links for the Agent to cite. A different hash says only that the content differs: whether "the peak disappeared" is read from the values (`run_record`, `run_value_read`). Candidates default to 10 versions (at most 30), and one call reads at most 40 records; the rest are left for `run_record`.
+The record uses each value's own schema. Identical bytes can have different meanings under different schemas. If `summary.outputs_sent` lists a port whose recording was deleted, the port carried a value and that value is now unknown. Cite the specific invocations and explain any gaps.
 
 ## Working-tree status
 

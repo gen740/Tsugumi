@@ -568,13 +568,13 @@ enum RunActions {
     }?["id"]?.string
   }
 
-  static func runAll(_ s: ProjectSession, reuseRecorded: Bool? = nil) {
+  @discardableResult
+  static func runAll(_ s: ProjectSession, reuseRecorded: Bool? = nil) -> Task<Void, Never>? {
     guard let id = rootTrigger(s) else {
       s.notice = .info(String(localized: "全体を実行するには最上位の Workflow に開始 Card（trigger）を置いてください。"))
-      return
+      return nil
     }
-    Task {
-      if s.dirty { await s.save() }
+    return Task.immediate {
       do { try await s.run(card: [id], propagate: true, reuseRecorded: reuseRecorded) } catch { s.notice = .error(error.localizedDescription) }
     }
   }

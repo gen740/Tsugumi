@@ -33,8 +33,7 @@ void Session::query(const QString& operation, const QVariantMap& data,
   auto* engine = qjsEngine(this);
   if (!engine || !callback.isCallable()) return;
   const auto project = directory();
-  const auto json =
-      QJsonDocument::fromVariant(data).toJson(QJsonDocument::Compact);
+  auto payload = QJsonObject::fromVariantMap(data);
   static const QSet<QString> desktop{"draft",
                                      "reload",
                                      "trust",
@@ -50,49 +49,56 @@ void Session::query(const QString& operation, const QVariantMap& data,
                                      "dependencies",
                                      "cache",
                                      "clearCache"};
-  static const QSet<QString> settings{"services",
-                                      "putService",
-                                      "removeService",
-                                      "measureService",
-                                      "binaryCaches",
-                                      "putCaches",
-                                      "providerStatus",
-                                      "putProvider",
-                                      "ConversationCreateRequest",
-                                      "ConversationListRequest",
-                                      "ConversationGetRequest",
-                                      "ConversationSendRequest",
-                                      "ConversationCancelRequest"};
-  const bool input = settings.contains(operation) ||
-                     desktop.contains(operation) || operation == "shell" ||
-                     operation == "note";
-  const auto payload = input ? QStringLiteral("-") : QString::fromUtf8(json);
-  static const QHash<QString, QStringList> commands{
+  static const QSet<QString> host{"show",
+                                  "services",
+                                  "putService",
+                                  "removeService",
+                                  "measureService",
+                                  "binaryCaches",
+                                  "putCaches",
+                                  "providerStatus",
+                                  "putProvider",
+                                  "ConversationCreateRequest",
+                                  "ConversationListRequest",
+                                  "ConversationGetRequest",
+                                  "ConversationSendRequest",
+                                  "ConversationCancelRequest"};
+  static const QHash<QString, QString> tools{{"shell", "project_shell"},
+                                             {"inspect", "project_inspect"},
+                                             {"read", "read"}};
+  static const QHash<QString, QPair<QString, QString>> actions{
       {"latest", {"runs", "latest"}},
       {"invocations", {"runs", "invocations"}},
       {"history", {"runs", "history"}},
       {"versions", {"versions", "graph"}},
       {"validate", {"project", "validate"}},
       {"arrange", {"project", "layout"}},
-      {"note", {"project", "add", "note"}},
-      {"delete", {"project", "delete", "cards"}},
-      {"shell", {"project", "shell"}},
+      {"note", {"project", "add_note"}},
+      {"delete", {"project", "delete_cards"}},
       {"copy", {"project", "copy"}},
-      {"id", {"project", "card", "id"}},
-      {"inspect", {"project", "inspect"}},
-      {"read", {"read"}}};
-  auto args = commands.value(operation);
-  if (settings.contains(operation)) {
+      {"id", {"project", "card_id"}}};
+  QStringList args;
+  if (host.contains(operation)) {
     args = {"desktop", operation};
-  } else if (desktop.contains(operation) && !project.isEmpty()) {
-    args = {"desktop", operation, "--project", project};
-  } else if (!args.isEmpty() && !project.isEmpty()) {
-    args << "--json" << payload << "--project" << project;
-  } else if (operation == "ShowRequest") {
-    args = {"call", operation, payload};
-  } else {
+  } else if (project.isEmpty()) {
     callback.call({label("失敗"), QJSValue(QJSValue::NullValue)});
     return;
+  } else if (desktop.contains(operation)) {
+    args = {"desktop", operation, "--project", project};
+  } else {
+    auto name = tools.value(operation);
+    if (const auto action = actions.constFind(operation);
+        action != actions.cend()) {
+      name = "tools";
+      payload = {{"family", action->first},
+                 {"action", action->second},
+                 {"arguments", payload}};
+    }
+    if (name.isEmpty()) {
+      callback.call({label("失敗"), QJSValue(QJSValue::NullValue)});
+      return;
+    }
+    args = {"tool", name, "-", "--project", project};
   }
   if (!canConnect()) {
     callback.call({label("未接続"), QJSValue(QJSValue::NullValue)});
@@ -142,8 +148,6 @@ void Session::query(const QString& operation, const QVariantMap& data,
             if (e == QProcess::FailedToStart) finish(-1);
           });
   connect(task, &QProcess::finished, engine, finish);
-  task->start(cli_, args);
-  if (input) task->write(json);
-  task->closeWriteChannel();
+  startRequest(*task, args, payload);
 }
 }  // namespace tsugumi::qt

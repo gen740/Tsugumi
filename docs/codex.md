@@ -51,26 +51,26 @@ Ask Codex to work on a Tsugumi project folder (a folder with `tsugumi.json`). It
 
 ## Trying one Card
 
-Read the current revision with `project_inspect`. The following calls use revision 42 and input recorded for `fit_model` in Run 17. They require a Code Card with retained inputs, including any referenced Artifacts. If the input names or wire types have changed, record a new baseline.
+Read the current revision with `project_inspect`. The following calls use revision 42 and input recorded for `fit_model`. Replace the example UUID with the full `run_id` from the run history. Connected inputs require compatible retained values, including any referenced Artifacts.
 
 To run the current Card once, call `run` with these arguments.
 
 ```json
-{"base_rev":"42","mode":"experiment","card":"fit_model","from_run":"17","propagate":false}
+{"base_rev":"42","mode":"experiment","card":"fit_model","from_run":"b8f65325-3c3c-4415-bd77-0bea910f4b27","propagate":false}
 ```
 
-This creates an experimental Run. Omit `from_run` to select the latest Run for that Card. The last completed invocation is the default. Use `"invocation":"3"` to pick a particular iteration. The selected Card runs fresh. Set `propagate` to true to continue downstream where the required inputs are available. Use a full workflow Run to establish a result.
+The selected Code Card runs fresh and stops there by default. With no incoming wires it ignores `from_run` and `invocation` and can run immediately, even on a new project. Otherwise `from_run` defaults to the latest Run for that Card and `invocation` to the last completed invocation. Set `propagate` to true to continue downstream where the required inputs are available.
 
 For a short calculation on saved inputs, call `tools`. Omit `action` to see the family's argument schemas.
 
 ```json
-{"family":"runs","action":"probe","arguments":{"base_rev":"42","card":"fit_model","run_id":"17","script":"input_json events"}}
+{"family":"runs","action":"probe","arguments":{"base_rev":"42","card":"fit_model","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","script":"input_json events"}}
 ```
 
 Every Code Card uses the same Bash interface. The Worker prepares Bash, coreutils and flatc with the project's locked nixpkgs. Add commands by package attribute path in `pkgs`. For example, this counts rows in an input Artifact.
 
 ```json
-{"family":"runs","action":"probe","arguments":{"base_rev":"42","card":"fit_model","run_id":"17","pkgs":["python3"],"script":"python3 -c 'import csv,sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1]))))' \"$TSUGUMI_INPUTS/events/artifacts/0/events.csv\""}}
+{"family":"runs","action":"probe","arguments":{"base_rev":"42","card":"fit_model","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","pkgs":["python3"],"script":"python3 -c 'import csv,sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1]))))' \"$TSUGUMI_INPUTS/events/artifacts/0/events.csv\""}}
 ```
 
 - `input_json events` decodes the FlatBuffer. Its original bytes and schema are `$TSUGUMI_INPUTS/events/value.bin` and `schema.bfbs` in the same directory. Each line of `artifact-paths.txt` identifies a read-only Artifact by field path, starting with `artifacts/0`.

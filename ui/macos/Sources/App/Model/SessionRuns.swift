@@ -208,18 +208,29 @@ extension ProjectSession {
   }
 
   func run(card: [String], propagate: Bool, reuseRecorded: Bool? = nil) async throws {
-    _ = await finishDraftEdit()
-    guard inlineDraft == nil else {
+    guard connected, let client else { throw RPCError.disconnected }
+    // A later edit can succeed after an earlier one failed. Check every edit
+    // that was pending at the gesture, including a Draft already being saved.
+    let pending = pendingOperations
+    let draft = inlineDraft?.revision
+    let trigger = card.count == 1 && kind(key(card)) == .trigger
+    var baseRev = rev
+    if draft != nil { _ = await finishDraftEdit() }
+    for edit in pending {
+      guard let saved = try await edit.value.rev else { throw RPCError.protocolViolation("Missing save revision") }
+      baseRev = saved
+    }
+    if let saved = draft?.savedRev { baseRev = max(baseRev, saved) }
+    guard connected, self.client === client else { throw RPCError.disconnected }
+    guard !dirty, inlineDraft == nil else {
       throw RPCFailure(kind: .validationFailed, diagnostic: String(localized: "変更を保存できないため実行できません。"))
     }
-    guard let client else { throw RPCError.disconnected }
-    if dirty { await save() }
-    if dirty {
-      throw RPCFailure(kind: .validationFailed, diagnostic: saveError ?? String(localized: "変更を保存できないため実行できません。"))
+    guard rev == baseRev, !trigger || (instance(key(card)) != nil && kind(key(card)) == .trigger) else {
+      throw RPCFailure(kind: .revisionConflict, diagnostic: String(localized: "保存中にプロジェクトが変更されました。内容を確認して、もう一度実行してください。"))
     }
     let op = UUID()
     do {
-      let accepted = try await client.run(baseRev: rev, opId: op, card: card, propagate: propagate, reuseRecorded: reuseRecorded)
+      let accepted = try await client.run(baseRev: baseRev, opId: op, card: card, propagate: propagate, reuseRecorded: reuseRecorded)
       // A fast or empty run may already have reported newer state.
       if currentRunId != accepted.run.runId {
         runStatus = accepted.run

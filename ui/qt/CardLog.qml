@@ -64,7 +64,7 @@ ColumnLayout {
     RowLayout {
         ComboBox {
             id: run; Layout.fillWidth: true
-            model: log.runs.map(r => "#" + r.run_id + "    " + Qt.formatDateTime(new Date(Number(r.accepted_at)),"yyyy/MM/dd hh:mm:ss") + "    " + log.host.runLabel(r.state))
+            model: log.runs.map(r => log.host.runTitle(r))
             onActivated: log.invocations(false)
         }
         ActionButton { visible: !!log.nextRun; enabled: !log.waiting; text: log.editor.l("続きを表示"); onClicked: log.history(true) }

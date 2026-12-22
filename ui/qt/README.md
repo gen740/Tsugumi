@@ -38,7 +38,7 @@ Opening a folder reads its definitions and layout locally. It does not start a h
 
 ## Host operations
 
-The Nix packages for Linux and macOS select the matching CLI. Set `TSUGUMI_CLI` to override it. Standalone builds look on `PATH` and then in the installed Mac app. Browsing a workflow works without a CLI. Editing and artifact previews require the matching `tsugumi desktop` adapter. It uses the local user's Host connection for saves and opens a Project connection for reads. The adapter accepts JSON over standard input and streams artifact bytes over standard output.
+The Nix packages for Linux and macOS select the matching CLI. Set `TSUGUMI_CLI` to override it. Standalone builds look on `PATH` and then in the installed Mac app. Browsing a workflow works without a CLI. Runs, history and other Agent operations pass JSON on standard input to [`tsugumi tool`](../../docs/claude-code.md#from-a-shell). The private `tsugumi desktop` adapter handles project opening, desktop edits, chat, settings and artifact previews. It uses the local user's Host connection for desktop saves and opens a Project connection for reads. The adapter accepts JSON over standard input and streams artifact bytes over standard output.
 
 The start Card and Workflow menu inspect the project if needed, then run against the inspected revision. Experiment mode may reuse recorded outputs. Stop asks the host to cancel. Closing the window leaves the host in charge of an active run.
 

@@ -168,7 +168,9 @@ class Session : public QObject {
   QVariantMap preferences_;
   bool load(const QDir& root, const QStringList& path);
   void fail(const QString& message);
-  void call(Request request, QStringList args);
+  void startRequest(QProcess& task, const QStringList& args,
+                    const QJsonObject& input) const;
+  void call(Request request, const QString& name, const QJsonObject& input);
   void complete(int code);
   void status();
   void updateRun(const QJsonObject& run, const QJsonObject& reply);

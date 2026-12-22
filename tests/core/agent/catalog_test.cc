@@ -61,6 +61,29 @@ TEST(AgentCatalog, InvalidArgumentsIdentifyTheField) {
       "bytes: invalid base64");
 }
 
+TEST(AgentCatalog, PropagationRequiresAnExplicitBooleanWhenProvided) {
+  const Catalog catalog;
+  const auto request = [&](std::string_view value) {
+    return catalog.Request(
+        "run_plan",
+        std::string(R"({"card":{"segments":["fit"]},"propagate":)") +
+            std::string(value) + "}",
+        1);
+  };
+  for (const auto* value : {"true", "false"}) {
+    const auto frame = request(value);
+    const auto* plan = Tsugumi::RPC::GetMessage(frame.data())
+                           ->payload_as_Request()
+                           ->value_as_RunPlanRequest();
+    ASSERT_NE(plan, nullptr);
+    ASSERT_TRUE(plan->propagate().has_value());
+    EXPECT_EQ(*plan->propagate(), std::string_view(value) == "true");
+  }
+  for (const auto* value :
+       {"null", "0", "1", R"("false")", R"("true")", R"("")"})
+    EXPECT_THROW(request(value), host::Failure) << value;
+}
+
 TEST(AgentCatalog, HostLayoutArgumentsUseTheHostSchema) {
   namespace H = Tsugumi::Host;
   const Catalog catalog;
@@ -206,6 +229,27 @@ TEST(AgentCatalog, BinaryArgumentsAndRepliesKeepFullWidthIntegersAndBytes) {
   EXPECT_EQ(json::Text(value, "offset"), "0");
   EXPECT_EQ(value.at("next_offset"), "null");
   EXPECT_EQ(value.at("bytes"), R"({"base64":"AP8="})");
+}
+
+TEST(AgentCatalog, VersionChangeKindsAreEnumNamesEvenWithByteStorage) {
+  namespace R = Tsugumi::RPC;
+  flatbuffers::FlatBufferBuilder b;
+  const auto kinds = b.CreateVector(
+      std::vector{R::VersionChangeKind::source, R::VersionChangeKind::wiring});
+  const auto change = R::CreateVersionCardChange(b, b.CreateString("fit"), kinds);
+  const auto empty = b.CreateVectorOfStrings(std::vector<std::string>{});
+  const auto changes =
+      R::CreateVersionChanges(b, empty, empty, b.CreateVector(&change, 1), false);
+  const auto note = R::CreateVersionNote(b, changes, b.CreateString("commit"));
+  const auto reply = R::CreateReply(b, R::ReplyPayload::VersionNote, note.Union());
+  R::FinishMessageBuffer(b, R::CreateMessage(b, 1, R::Payload::Reply, reply.Union()));
+
+  const auto result = json::Object(Catalog{}.Reply(
+      {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()}));
+  const auto value = json::Object(result.at("value"));
+  const auto changed = json::Array(json::Object(value.at("changes")).at("changed"));
+  ASSERT_EQ(changed.size(), 1u);
+  EXPECT_EQ(json::Object(changed.front()).at("kinds"), R"(["source","wiring"])");
 }
 
 TEST(AgentCatalog, InternalVersionNoteRequestsAreNotTools) {
@@ -358,20 +402,22 @@ TEST(AgentCatalog, ReadPathsNameTheRecordTheyRead) {
   EXPECT_EQ(json::Text(ref_args, "path"), "cards.md");
   EXPECT_EQ(resolve("result:12").first, "tool_result_read");
   EXPECT_EQ(resolve("run:").first, "run_history");
-  EXPECT_EQ(resolve("run:7").first, "run_status");
-  const auto [record, record_args] = resolve("run:7/outer/inner");
+  const std::string run = "run:b8f65325-3c3c-4415-bd77-0bea910f4b27";
+  EXPECT_EQ(resolve(run).first, "run_status");
+  const auto [record, record_args] = resolve(run + "/outer/inner");
   EXPECT_EQ(record, "run_record");
+  EXPECT_EQ(json::Text(record_args, "run_id"), run.substr(4));
   EXPECT_EQ(json::Get(record_args, "card"), R"({"segments":["outer","inner"]})");
   EXPECT_EQ(json::Get(record_args, "follow_latest"), "true");
-  EXPECT_EQ(json::Text(resolve("run:7/a#3").second, "invocation"), "3");
-  const auto [log, log_args] = resolve("run:7/a#3.build");
+  EXPECT_EQ(json::Text(resolve(run + "/a#3").second, "invocation"), "3");
+  const auto [log, log_args] = resolve(run + "/a#3.build");
   EXPECT_EQ(log, "log_range");
   EXPECT_EQ(json::Text(log_args, "stream"), "build");
-  EXPECT_EQ(json::Text(resolve("run:7.log").second, "stream"), "journal");
+  EXPECT_EQ(json::Text(resolve(run + ".log").second, "stream"), "journal");
   EXPECT_EQ(resolve("artifact:u").first, "artifact_list");
   EXPECT_EQ(json::Text(resolve("artifact:u/plots/a.png").second, "member"),
             "plots/a.png");
-  EXPECT_THROW(resolve("run:7/Bad"), host::Failure);
+  EXPECT_THROW(resolve(run + "/Bad"), host::Failure);
 }
 
 TEST(AgentCatalog, EditAndRunTakeTheirShortForms) {

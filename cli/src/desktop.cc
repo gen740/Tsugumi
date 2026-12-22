@@ -7,6 +7,7 @@
 #include <iterator>
 #include <type_traits>
 
+#include "agent_tools.hh"
 #include "commands.hh"
 #include "desktop_events.hh"
 #include "launch.hh"
@@ -536,8 +537,18 @@ auto RunDesktop(const std::filesystem::path& executable,
     throw std::runtime_error("Unknown desktop operation");
   const auto data =
       json::Object(std::string(std::istreambuf_iterator<char>(std::cin), {}));
-  auto readyHost =
-      EnsureHost(LaunchFromEnvironment(executable, "tsugumi desktop"));
+  auto launch = LaunchFromEnvironment(executable, "tsugumi desktop");
+  if (args.size() == 2 && action == "show") {
+    const auto result = AgentTools(std::move(launch)).Show(
+        json::String(data.at("path")), json::Bool(json::Get(data, "create")),
+        AgentTools::Display::Hold);
+    std::cout << json::Encode(json::Members{
+                     {"path", json::Quote(result.path)},
+                     {"project_id", json::Quote(result.project_id)}})
+              << '\n';
+    return 0;
+  }
+  auto readyHost = EnsureHost(launch);
   if (args.size() == 2 && action.starts_with("Conversation")) {
     Conversation(readyHost, action, data);
     return 0;

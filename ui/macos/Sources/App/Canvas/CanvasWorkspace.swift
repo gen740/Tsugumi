@@ -525,7 +525,7 @@ private struct ExperimentPlanView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text("実験の実行予定").font(.headline)
-      Text("各 Card の初回実行の見通しです。定義と入力が一致すれば保存済みの出力を使います。")
+      Text("各 Card の初回実行の見通しです。再利用候補は、定義と入力が一致すれば保存済みの出力を使います。")
         .font(.caption).foregroundStyle(.secondary)
       if let message {
         Text(message)
@@ -578,6 +578,8 @@ private struct ExperimentPlanView: View {
     case .rerunNoRecording: return String(localized: "再実行 · 記録なし")
     case .rerunSharedWorker: return String(localized: "再実行 · ワーカー共有")
     case .rerunPacked: return String(localized: "再実行 · 配布アプリ")
+    case .rerunRouting: return String(localized: "今回の入力で毎回実行")
+    case .rerunSelected: return String(localized: "指定した Card を再実行")
     @unknown default: return String(localized: "不明")
     }
   }

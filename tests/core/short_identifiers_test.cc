@@ -1,24 +1,11 @@
 #include <gtest/gtest.h>
 
-#include <algorithm>
-#include <filesystem>
-#include <set>
-
-#include "history.hh"
 #include "host/agent_policy.hh"
 #include "host/identifiers.hh"
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/fs.hh"
 
 namespace tsugumi {
 namespace {
-struct IdentifierDirectory {
-  std::filesystem::path path = std::filesystem::temp_directory_path() /
-                               ("identifiers-" + crypto::uuid4());
-  IdentifierDirectory() { std::filesystem::create_directories(path); }
-  ~IdentifierDirectory() { std::filesystem::remove_all(path); }
-};
-
 TEST(ShortIdentifiers,
      ReservationsRetryForcedCollisionsAndOutliveDeletedObjects) {
   sql::Db db(":memory:");
@@ -47,44 +34,32 @@ TEST(ShortIdentifiers, OrdinalsCheckOccupiedReferencesAndReserveAcrossClients) {
 }
 
 TEST(ShortIdentifiers, RejectsUnsafeOrAmbiguousRunIdentifiers) {
+  const auto id = crypto::uuid4();
+  EXPECT_TRUE(crypto::is_run_id(id));
   for (const auto* invalid :
-       {"", "0", "01", "-1", "../1", "1/2", "9223372036854775808"})
+       {"", "12", "../1", "1/2", "aabbccdd", "AABBCCDD-0000-4000-8000-000000000000",
+        "aabbccdd-0000-4000-8000-00000000000/"})
     EXPECT_FALSE(crypto::is_run_id(invalid)) << invalid;
-  EXPECT_TRUE(crypto::is_run_id("12"));
-}
-
-TEST(ShortIdentifiers, RunSequenceSurvivesRestartAndDeletion) {
-  IdentifierDirectory directory;
-  const auto local = directory.path / "runs.sqlite";
-  {
-    History history(local);
-    history.write_sync([](sql::Db& db) {
-      EXPECT_EQ(History::next_run_id(db), "1");
-      EXPECT_EQ(History::next_run_id(db), "2");
-      db.exec("DELETE FROM runs");
-    });
-  }
-  History restarted(local);
-  restarted.write_sync(
-      [](sql::Db& db) { EXPECT_EQ(History::next_run_id(db), "3"); });
 }
 
 TEST(ShortIdentifiers, ModelMetadataPreservesIntegrityContentAndGitPrefixes) {
   namespace j = ::tsugumi::json;
   const std::string digest(64, 'a'), commit(40, 'b');
+  const auto run = crypto::uuid4(), artifact = crypto::uuid4();
   const auto raw =
       j::Encode(j::Members{{"hash", j::Quote(digest)},
                            {"source_hash", j::Quote(digest)},
                            {"bytes", j::Quote(digest)},
                            {"commit", j::Quote(commit)},
-                           {"run_id", j::Quote("12")},
-                           {"artifact_id", j::Quote("12/lorenz/1/image")}});
+                           {"run_id", j::Quote(run)},
+                           {"artifact_id", j::Quote(artifact)}});
   const auto result = j::Object(host::AgentReferences(raw));
   EXPECT_EQ(j::Text(result, "hash"), digest);
   EXPECT_EQ(j::Text(result, "source_hash"), digest);
   EXPECT_EQ(j::Text(result, "bytes"), digest);
   EXPECT_EQ(j::Text(result, "commit"), commit.substr(0, 12));
-  EXPECT_EQ(j::Text(result, "artifact_id"), "12/lorenz/1/image");
+  EXPECT_EQ(j::Text(result, "run_id"), run);
+  EXPECT_EQ(j::Text(result, "artifact_id"), artifact);
 }
 }  // namespace
 }  // namespace tsugumi

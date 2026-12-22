@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Captured from the main model catalog via `tsugumi call ToolCatalogRequest '{}'`.
+# Captured from the main model catalog via the Agent RPC `ToolCatalogRequest`.
 TOOLS = json.loads((ROOT / "tests/fixtures/agent-tools.json").read_text())
 # Captured from tools({"family":"runs"}). Discovery is read-only on the live host too.
 RUN_ACTIONS = json.loads(Path(__file__).with_name("inspect_runs.json").read_text())
@@ -22,7 +22,8 @@ PARAM_TEXT = "{ value = 43; }\n"
 CHECK_ID = "29983c08-dcf7-4c06-b903-64f50c49b65b"
 CHECK_PATH = f"artifact:{CHECK_ID}/checks.json"
 CHECK_TEXT = '{"nightly_ok":true,"result_ok":false}'
-STATUS = {"run_id": "17", "state": "succeeded", "partial_run": False}
+RUN_ID = "b8f65325-3c3c-4415-bd77-0bea910f4b27"
+STATUS = {"run_id": RUN_ID, "state": "succeeded", "partial_run": False}
 
 
 def inspection(arguments):
@@ -75,17 +76,17 @@ def reply(request):
         elif name == "read" and arguments == {"path": PARAM_PATH}:
             # read returns a text file's lines as they are.
             return {"isError": False, "content": [{"type": "text", "text": PARAM_TEXT}]}
-        elif (name == "run_status" and arguments == {"run_id": "17"}) or (
-                name == "read" and arguments == {"path": "run:17"}):
+        elif (name == "run_status" and arguments == {"run_id": RUN_ID}) or (
+                name == "read" and arguments == {"path": f"run:{RUN_ID}"}):
             result = {"reply": "RunStatus", "value": STATUS, "finished_cards": [
                 {"card": {"segments": ["verify"]}, "invocation": "1", "state": "succeeded"}]}
-        elif name == "read" and arguments in ({"path": "run:17/verify"}, {"path": "run:17/verify#1"}):
+        elif name == "read" and arguments in ({"path": f"run:{RUN_ID}/verify"}, {"path": f"run:{RUN_ID}/verify#1"}):
             result = {"reply": "RecordResult", "value": {
                 "exists": True, "run": {"status": STATUS}, "selected_invocation": "1",
                 "status": {"state": "succeeded"}, "artifacts": [{"id": CHECK_ID, "members": ["checks.json"]}]}}
         elif name == "read" and arguments == {"path": CHECK_PATH}:
             return {"isError": False, "content": [{"type": "text", "text": CHECK_TEXT}]}
-        elif name == "read" and arguments in ({"path": "run:17/verify.log"}, {"path": "run:17/verify#1.log"}):
+        elif name == "read" and arguments in ({"path": f"run:{RUN_ID}/verify.log"}, {"path": f"run:{RUN_ID}/verify#1.log"}):
             return {"isError": False, "content": [{"type": "text", "text": "Saved checks.json\n"}]}
         else:
             return {"isError": True, "content": [{"type": "text", "text": "Unexpected replay call."}]}

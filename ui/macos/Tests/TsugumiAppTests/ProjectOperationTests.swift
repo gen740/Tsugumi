@@ -111,6 +111,34 @@ import TsugumiTestSupport
     }
   }
 
+  @Test(arguments: [false, true])
+  func runCannotFollowAnotherWriterOrConnection(reconnect: Bool) async throws {
+    let (session, dir) = try session()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let endpoint = try #require(URL(string: "ws://127.0.0.1:0"))
+    session.client = RPCClient(endpoint: endpoint)
+    session.operateProject = { [unowned session] request in
+      let mine = delta(0, request.opId, "mine")
+      session.applyDelta(mine)
+      if reconnect {
+        session.client = RPCClient(endpoint: endpoint)
+      } else {
+        session.applyDelta(delta(1, "other", "other"))
+      }
+      return result(mine)
+    }
+    session.edit { $0.setProjectField("name", .string("mine")) }
+    do {
+      try await session.run(card: ["start"], propagate: true)
+      Issue.record("Started on a different revision or connection")
+    } catch RPCError.disconnected {
+      #expect(reconnect)
+    } catch let failure as RPCFailure {
+      #expect(!reconnect && failure.kind == .revisionConflict)
+    }
+    #expect(session.rev == (reconnect ? 1 : 2))
+  }
+
   @Test func undoWaitsForPendingReplyAndRevisionGap() async throws {
     let (session, dir) = try session()
     defer { try? FileManager.default.removeItem(at: dir) }

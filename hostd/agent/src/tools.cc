@@ -11,7 +11,6 @@
 #include "agent/helpers.hh"
 #include "agent/tool_images.hh"
 #include "agent/tool_views.hh"
-#include "agent/version_find.hh"
 #include "agent/wire.hh"
 #include "host/agent_policy.hh"
 #include "host/attached_folder.hh"
@@ -657,23 +656,6 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     for (const auto& path : json::Array(value.at("paths")))
       policy.Check(json::String(path));
   };
-  if (name == "run" && args.contains("from_run")) {
-    if (json::Text(args, "from_run") == "latest") {
-      const auto history = json::Object(
-          RawProjectCall(project, "run_history",
-                         json::Encode(json::Members{{"card", args.at("card")},
-                                                    {"limit", "1"}}),
-                         stop));
-      const auto runs = json::Array(json::Get(
-          json::Object(json::Get(history, "value", "{}")), "runs", "[]"));
-      if (runs.empty())
-        throw Failure(FailureCode::not_found, "No previous run for this Card");
-      args["from_run"] = json::Get(
-          json::Object(json::Get(json::Object(runs.front()), "status")),
-          "run_id");
-    }
-    check_recorded(json::Text(args, "from_run"), args.at("card"));
-  }
   if ((recorded || name == "probe") && args.contains("run_id"))
     check_recorded(json::Text(args, "run_id"), json::Get(args, "card"));
   const auto check_artifact = [&](const json::Members& artifact,
@@ -717,6 +699,28 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
     if (json::Text(answer, "reply") == "Failure")
       return policy.Filter(full_plan);
     policy.CheckContent(full_plan);
+    if (args.contains("from_run") &&
+        json::Bool(json::Get(json::Object(answer.at("value")), "start_without_inputs"))) {
+      args.erase("from_run");
+      args.erase("invocation");
+    }
+    if (args.contains("from_run")) {
+      if (json::Text(args, "from_run") == "latest") {
+        const auto history = json::Object(
+            RawProjectCall(project, "run_history",
+                           json::Encode(json::Members{{"card", args.at("card")},
+                                                      {"limit", "1"}}),
+                           stop));
+        const auto runs = json::Array(json::Get(
+            json::Object(json::Get(history, "value", "{}")), "runs", "[]"));
+        if (runs.empty())
+          throw Failure(FailureCode::not_found, "No previous run for this Card");
+        args["from_run"] = json::Get(
+            json::Object(json::Get(json::Object(runs.front()), "status")),
+            "run_id");
+      }
+      check_recorded(json::Text(args, "from_run"), args.at("card"));
+    }
   }
   const auto file_path = json::Text(args, "path");
   const bool project_document =
@@ -1843,22 +1847,6 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
               {"commit", json::Quote(json::Text(args, "commit"))},
               {"from_commit", json::Quote(json::Text(args, "from_commit"))}}),
           stop);
-    } else if (call.name == "version_find") {
-      // Composes the same reads the Agent could make one by one, each with
-      // its own exclusion checks.
-      result = json::Encode(json::Members{
-          {"reply", json::Quote("VersionFind")},
-          {"value",
-           FindVersions(args, [&](const std::string& name,
-                                  const json::Members& query) {
-             const auto reply = json::Object(
-                 ProjectCall(project, name, json::Encode(query), stop));
-             const auto value = json::Object(json::Get(reply, "value", "{}"));
-             if (json::Text(reply, "reply") == "Failure")
-               throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
-                             json::Text(value, "diagnostic"));
-             return value;
-           })}});
     } else if (spec->host) {
       const auto bytes = catalog.HostRequest(call.name, json::Encode(args), 1);
       try {

@@ -1,6 +1,6 @@
 // The Agent tools a local client reaches as hostd's external principal: the
 // project tools of hostd's catalog and the agent_* operations of agent.bfbs.
-// The MCP server and the command's tool subcommands share this.
+// The MCP server and the command's tool entry point share this catalog.
 #pragma once
 
 #include <flatbuffers/idl.h>
@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -18,6 +19,9 @@
 #include "tsugumi/protocol/agent_generated.h"
 
 namespace tsugumi::cli {
+
+inline constexpr std::string_view kAgentReads[] = {
+    "agent_decision_list", "agent_conversation_list", "agent_conversation_get"};
 
 struct ToolInfo {
   std::string name;
@@ -31,6 +35,8 @@ struct Content {
   std::vector<std::pair<std::string, std::string>> images;  // media type, base64
 };
 
+auto FailureContent(const std::string& kind, const std::string& diagnostic) -> Content;
+
 class AgentTools {
  public:
   /** Receives the Agent request a call is waiting on (to cancel it). */
@@ -38,7 +44,7 @@ class AgentTools {
 
   explicit AgentTools(Launch launch);
 
-  /** hostd's project tools, then the agent_* operations. */
+  /** Tools published to external clients, including conversation reads. */
   auto Catalog() -> std::vector<ToolInfo>;
 
   struct Shown {
@@ -46,8 +52,10 @@ class AgentTools {
     bool shown = false, opened = false;
     bool app = false;  // opened in the Mac app (the command bundled in it)
   };
-  /** ShowRequest: makes the folder the project tools work on. */
-  auto Show(const std::string& path, bool create, bool browser) -> Shown;
+  // Background calls only hold the project. An explicit open may raise
+  // an existing page or also open a new window.
+  enum class Display { Hold, Existing, Open };
+  auto Show(const std::string& path, bool create, Display display) -> Shown;
   auto Current() -> std::optional<Shown>;
   struct Closed {
     std::string path;
@@ -69,14 +77,12 @@ class AgentTools {
             const Track& track = {},
             const Tsugumi::Agent::HelperScopeT* scope = nullptr,
             const std::string& session = {}) -> Content;
-  /** An Agent request by its union member name, from JSON; its reply value
-   *  as JSON. A Failure reply throws RpcFailure. */
-  auto Request(const std::string& request, const std::string& arguments, const Track& track = {}) -> std::string;
   /** Stops a tool call's wait in hostd (not the project run it may have started). */
   static auto Cancel(const std::weak_ptr<client::Connection>& agent, uint64_t request) -> void;
 
  private:
   auto Agent() -> std::shared_ptr<client::Connection>;
+  auto Request(const std::string& request, const std::string& arguments, const Track& track) -> std::string;
 
   Launch launch_;
   std::mutex mutex_;

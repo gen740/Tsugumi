@@ -129,7 +129,7 @@ extension ProjectSession {
     dirty || draftFinishTask != nil || inlineDraft.map { $0.content != $0.initialContent } == true
   }
 
-  var dirty: Bool { submittedOperations > 0 }
+  var dirty: Bool { !pendingOperations.isEmpty }
   var syncState: SyncState {
     if !connected { return .offline }
     if let e = saveError { return .failed(e) }
@@ -251,10 +251,9 @@ extension ProjectSession {
 
   /// Synchronous setters enter the same queue before returning to the canvas.
   private func submitOperation(_ type: Tsugumi_Host_ProjectOperationBody, body: @escaping () throws -> NativeObject, record: Bool = true, applied: ((Tsugumi_RPC_SaveResultT) throws -> Void)? = nil) -> Task<Tsugumi_RPC_SaveResultT, Error> {
-    let previous = operationTask
-    submittedOperations += 1
+    let previous = pendingOperations.last
     let task = Task { @MainActor in
-      defer { submittedOperations -= 1 }
+      defer { pendingOperations.removeFirst() }
       _ = try? await previous?.value
       guard connected, let projectId else { throw RPCError.disconnected }
       let connection = client
@@ -282,9 +281,7 @@ extension ProjectSession {
       saveError = nil
       return result
     }
-    operationTask = task
-    // A later action may already own operationTask when this one finishes.
-    // Keeping the completed tail is harmless and preserves submission order.
+    pendingOperations.append(task)
     return task
   }
 
@@ -343,7 +340,7 @@ extension ProjectSession {
   }
 
   /// Wait for submitted actions. Rejected editor text remains with its editor.
-  func save() async { _ = try? await operationTask?.value }
+  func save() async { _ = try? await pendingOperations.last?.value }
 
   func answerReloadApproval(_ allow: Bool, selected: Set<String>) async {
     let request = reloadApproval
@@ -446,10 +443,13 @@ extension ProjectSession {
     await save()
     guard let e = inlineDraft else { return nil }
     guard instance(e.card) != nil, e.content != e.initialContent else { inlineDraft = nil; return nil }
-    guard let dir = definitionDir(e.card) else { return nil }
     // The README.md as it was when writing began (or as the conflict found it).
-    let before = e.revision.jsonBase(dir + "README.md", initial: e.initialReadme.map { .string($0) }, overwrite: overwrite)?.string
-    guard let before, let readme = Documents.parseReadme(before) else { return nil }
+    guard let dir = definitionDir(e.card),
+          let before = e.revision.jsonBase(dir + "README.md", initial: e.initialReadme.map { .string($0) }, overwrite: overwrite)?.string,
+          let readme = Documents.parseReadme(before) else {
+      e.revision.error = String(localized: "Draft を保存できません。Card の README.md を確認してください。")
+      return nil
+    }
     let after = Documents.printReadme(title: readme.title, description: readme.description, body: e.content)
     let ok = await e.revision.apply(self) { s in
       s.appendEdits([s.jsonEdit(dir + "README.md", old: .string(before), new: .string(after))])

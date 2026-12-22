@@ -81,7 +81,7 @@ table RunStatus {
   commit:string (id: 8);
   /// Exploratory run requested with recorded output reuse.
   partial_run:bool (id: 9);
-  /// Consumed a value derived from a reused output. Kept results retain this provenance.
+  /// Started with saved inputs or reused a recorded Card output, including at a leaf.
   uses_partial_result:bool (id: 10);
   /// Cards of an active run that are in progress now, when the run's status is queried.
   active:[ActiveInvocation] (id: 11);
@@ -619,7 +619,7 @@ table RunRequest {
   /// Override recorded output reuse for this run. When omitted, a propagating
   /// run from a root trigger follows the project's reuseWorkflowOutputs setting.
   reuse_recorded:bool = null (id: 6);
-  /// Start the selected Card fresh from this run's saved inputs.
+  /// Supply the selected Code Card's connected inputs from this run. Ignored with no incoming wires.
   from_run:string (id: 7);
   /// Input invocation in from_run. Defaults to the last recorded invocation.
   invocation:uint64 = null (id: 8);
@@ -938,6 +938,7 @@ table VersionCommitFacts { kind:VersionCommitKind; card:string (required); }
 table VersionInvocationCount { card:string (required); count:ulong; }
 table VersionRunFailure { card:string (required); kind:Tsugumi.Data.FailureKind; }
 table VersionRunFacts {
+  /// A propagating root Trigger run without saved inputs or reused outputs. Check the outcome separately.
   whole:bool;
   card:string (required);
   propagate:bool;
@@ -945,6 +946,9 @@ table VersionRunFacts {
   ran:[VersionInvocationCount] (required);
   failures:[VersionRunFailure] (required);
   never:[string] (required);
+  /// Present only when saved inputs actually started the selected Card.
+  input_run:string;
+  input_invocation:ulong = null;
 }
 /// What changed in a Card from the first parent: its definition
 /// (_card.json, or its settings in the Workflow), its parameters (params.nix),
@@ -1104,7 +1108,7 @@ table OutputTypesResult {
 /// actual inputs must still match at execution.
 enum ExperimentReuse:ubyte {
   candidate, rerun_recording_off, rerun_no_recording, rerun_shared_worker,
-  rerun_packed, pending_upstream
+  rerun_packed, pending_upstream, rerun_routing, rerun_selected
 }
 
 table CardReusePreview {
@@ -1119,6 +1123,8 @@ table RunPlanResult {
   build_candidates:[Tsugumi.Data.CardPath] (id: 3, required);
   diagnostics:[Tsugumi.Data.Diagnostic] (id: 4, required);
   experiment:[CardReusePreview] (id: 5);
+  /// The selected Code Card can start fresh without consulting history.
+  start_without_inputs:bool (id: 6);
 }
 
 table RunSummary {

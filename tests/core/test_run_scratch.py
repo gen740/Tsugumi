@@ -137,14 +137,16 @@ def test_startup_collects_interrupted_artifacts_delete_markers_and_scratch(
     interrupted = run(client)
     gate.wait(timeout=TIMEOUT)
     owner = artifacts / interrupted
+    other = new_id()
     orphan = [
         owner / "outer" / "inner" / "@1" / "0",
-        artifacts / ".delete-97",
+        artifacts / (".delete-" + other),
         owner / "card" / "@1" / ".delete-68bbf780-8307-4fcd-870d-8559ced179c6",
     ]
-    leftover_scratch = [scratch / "runs" / "97", scratch / "runs" / "manual"]
+    leftover_scratch = [scratch / "runs" / other, scratch / "runs" / "manual"]
     unrelated = [
-        artifacts / "97" / "card" / "@1" / "0",
+        artifacts / ".delete-97",
+        artifacts / other / "card" / "@1" / "0",
         owner / "card" / "@01" / "0",
         owner / "@1" / "0",
         artifacts / ".delete-manual",

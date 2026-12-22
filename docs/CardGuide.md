@@ -231,11 +231,24 @@ Use `cancelled` and `remaining_ms` for work that observes cancellation and deadl
 
 Include `tsugumi/artifact.fbs` and use `tsugumi.Artifact` for a file or directory.
 Use the SDK to create a writable directory or upload existing contents. Return
-the Artifact in an output. Any Card in the project that knows the UUID can open
-the sealed directory or pass the UUID on. The directory is sealed when the
-creating call ends. The SDK keeps artifacts by default. An artifact created
-without the SDK's keep option exists only while its run runs: later Cards of
-the same run can open it, and it is removed when the run ends.
+the Artifact in an output. For example, a result can carry both a file and
+binary metadata.
+
+```text
+include "tsugumi/artifact.fbs";
+table Result { file:tsugumi.Artifact (required); metadata:[ubyte]; }
+table Outputs { result:Result; }
+root_type Outputs;
+```
+
+Experiment Mode checks that `file` is still available before reusing this
+result. A UUID encoded only in `metadata` or a string can outlive the file.
+Your Card must handle that case. See [Artifact references in Experiment Mode](design/CardABI.md#artifact-references-in-experiment-mode).
+
+The directory is sealed when the creating call ends. Any Card in the project
+that knows its UUID can open it while it is available. The SDK keeps artifacts
+by default. Set `keep` to false for an intermediate artifact that later Cards
+can open during the same run. It expires when that run ends.
 
 ## Views
 
@@ -414,7 +427,7 @@ Use a hash-pinned Nix fetch for immutable data. Share the store path through
 a Nix export and reference it from the consuming Card build to include it
 in that runtime closure. Bundle local files in the source or grant access
 with `grants.hostPaths`. To share files produced during execution, create
-an artifact during the Card call and return its UUID in an output.
+an [artifact](#artifacts) during the Card call and return it in a `tsugumi.Artifact` field.
 
 ### Reading a merge output
 

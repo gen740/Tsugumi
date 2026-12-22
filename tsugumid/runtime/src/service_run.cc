@@ -101,7 +101,7 @@ uint64_t content_limit(std::optional<uint32_t> limit_arg) {
 auto require_run_id(const flatbuffers::String& s, const char* what) -> void {
   if (!crypto::is_run_id(s.string_view()))
     throw Failed(FailureKind::invalid_request,
-                 std::string(what) + " must be a positive project run number");
+                 std::string(what) + " must be a lowercase run UUID");
 }
 
 auto input_type(const Resolution& graph, size_t to, const std::string& port,
@@ -124,6 +124,15 @@ auto input_type(const Resolution& graph, size_t to, const std::string& port,
     throw Failed(FailureKind::input_invalid,
                  "starting input has a different schema: " + port);
   return type;
+}
+
+auto start_without_inputs(const Resolution& graph, const CardPath& path)
+    -> bool {
+  const auto index = graph.index.find(path_key(path));
+  if (index == graph.index.end()) return false;
+  const auto& node = graph.nodes[index->second];
+  return node.kind == CardType::Code && !node.is_virtual &&
+         graph.incoming[index->second].empty();
 }
 
 auto recorded_start(History& history, const Resolution& graph,
@@ -268,13 +277,15 @@ void Service::run(RequestIn& req) {
       if (p.injected_inputs || !p.reuse_recorded || run->size() == 0)
         throw Failed(FailureKind::invalid_request,
                      "Saved inputs require an experiment");
-      auto record = recorded_start(*history_, *doc->resolution, p.card,
-                                   run->str(), r->invocation());
-      p.input_run = record.summary.run_id;
-      p.input_invocation = record.summary.invocation;
-      p.injected_inputs.emplace();
-      for (auto& value : record.inputs)
-        p.injected_inputs->push_back({p.card, std::move(value)});
+      if (!start_without_inputs(*doc->resolution, p.card)) {
+        auto record = recorded_start(*history_, *doc->resolution, p.card,
+                                     run->str(), r->invocation());
+        p.input_run = record.summary.run_id;
+        p.input_invocation = record.summary.invocation;
+        p.injected_inputs.emplace();
+        for (auto& value : record.inputs)
+          p.injected_inputs->push_back({p.card, std::move(value)});
+      }
     } else if (r->invocation()) {
       throw Failed(FailureKind::invalid_request,
                    "invocation requires from_run");
@@ -543,18 +554,19 @@ void Service::evaluate_nix(RequestIn& req) {
 
 namespace {
 auto experiment_preview(FBB& b, const Resolution& graph, const RunPlanData& plan,
-                        sql::Db& db, bool packed) {
+                        const CardPath& selected, sql::Db& db, bool packed) {
   using Reason = R::ExperimentReuse;
   std::vector<std::optional<Reason>> reasons(graph.nodes.size());
   std::vector<size_t> pending;
   for (const auto& path : plan.targets) {
     const auto i = graph.index.at(path_key(path));
-    const auto& settings = graph.nodes[i].settings;
-    auto reason = Reason::candidate;
-    if (packed) reason = Reason::rerun_packed;
-    else if (!settings.record_io) reason = Reason::rerun_recording_off;
-    else if (settings.reuse_worker) reason = Reason::rerun_shared_worker;
-    else if (!History::has_first_recording(db, path)) reason = Reason::rerun_no_recording;
+    auto reason = Scheduler::reuse_policy(graph.nodes[i], packed);
+    if (reason == Reason::candidate) {
+      if (path == selected)
+        reason = Reason::rerun_selected;
+      else if (!History::has_first_recording(db, path))
+        reason = Reason::rerun_no_recording;
+    }
     reasons[i] = reason;
     // The trigger always emits the same empty value, even with recording off.
     if (reason != Reason::candidate && graph.nodes[i].kind != CardType::Trigger)
@@ -581,7 +593,8 @@ void Service::run_plan(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunPlanRequest();
   auto doc = store_->current();
   check_at_rev(r->at_rev(), *doc);
-  auto plan = Scheduler::plan(*doc->resolution, wire::card_arg(r->card()),
+  const auto card = wire::card_arg(r->card());
+  auto plan = Scheduler::plan(*doc->resolution, card,
                               r->propagate().value_or(true));
   const auto services = remote_targets();
   for (const auto& path : plan.targets)
@@ -600,10 +613,12 @@ void Service::run_plan(RequestIn& req) {
   auto d = wire::diagnostics(b, plan.diagnostics);
   const auto preview = r->preview_reuse().value_or(false)
       ? history_->read([&](sql::Db& db) {
-          return experiment_preview(b, *doc->resolution, plan, db, packed_builds() != nullptr);
+          return experiment_preview(b, *doc->resolution, plan, card, db,
+                                    packed_builds() != nullptr);
         })
       : 0;
   R::RunPlanResultBuilder pb(b);
+  pb.add_start_without_inputs(start_without_inputs(*doc->resolution, card));
   pb.add_experiment(preview);
   pb.add_rev(doc->rev);
   pb.add_targets(t);

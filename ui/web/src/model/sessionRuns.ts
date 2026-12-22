@@ -264,14 +264,28 @@ export abstract class SessionRuns extends SessionViews {
   hostPathPrompt?: { scope: string; name: string }
 
   async run(card: string[], propagate: boolean, reuseRecorded?: boolean) {
-    await this.finishDraftEdit()
-    if (this.inlineDraft) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: L('変更を保存できないため実行できません。') })
     const client = this.client
-    if (!client) throw new RPCError('disconnected', L('接続していません'))
-    if (this.dirty) await this.save()
-    if (this.dirty) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: this.saveError ?? L('変更を保存できないため実行できません。') })
+    if (!this.connected || !client) throw new RPCError('disconnected', L('接続していません'))
+    // The last edit can succeed even if an earlier one failed. Capture all
+    // pending edits before waiting for a Draft or yielding to other writers.
+    const pending = this.pendingOperations.slice()
+    const draft = this.inlineDraft?.revision
+    const trigger = card.length === 1 && this.kind(key(card)) === 'trigger'
+    let baseRev = this.rev
+    if (draft) await this.finishDraftEdit()
+    for (const edit of pending) {
+      const { rev } = await edit
+      if (rev == null) throw new RPCError('protocol', L('変更を保存できないため実行できません。'))
+      baseRev = rev
+    }
+    if (draft?.savedRev != null && draft.savedRev > baseRev) baseRev = draft.savedRev
+    if (!this.connected || this.client !== client) throw new RPCError('disconnected', L('接続していません'))
+    if (this.dirty || this.inlineDraft) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: L('変更を保存できないため実行できません。') })
+    if (this.rev !== baseRev || (trigger && (!this.instance(key(card)) || this.kind(key(card)) !== 'trigger'))) {
+      throw new RPCFailure({ kind: D.FailureKind.revision_conflict, diagnostic: L('保存中にプロジェクトが変更されました。内容を確認して、もう一度実行してください。') })
+    }
     try {
-      const accepted = await client.run(this.rev, uuid(), card, propagate, 'ui', reuseRecorded)
+      const accepted = await client.run(baseRev, uuid(), card, propagate, 'ui', reuseRecorded)
       // A fast or empty run may already have reported newer state.
       if (this.currentRunId !== sOpt(accepted.run?.runId)) {
         this.runStatus = accepted.run ?? undefined

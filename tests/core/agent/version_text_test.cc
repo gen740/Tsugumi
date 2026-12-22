@@ -191,6 +191,17 @@ TEST_F(VersionNote, DiffComparesTheChosenVersionsWithoutChangingGit) {
   EXPECT_THROW(versions.diff(third, std::string(40, '0')),
                std::exception);
 }
+TEST(VersionText, IdentifiesTheSourceOnlyForRecordedInputs) {
+  Tsugumi::RPC::VersionRunFactsT facts;
+  facts.card = "fit";
+  EXPECT_EQ(host::RunText(facts, true), "only fit");
+  facts.saved_inputs = true;
+  EXPECT_EQ(host::RunText(facts, true), "only fit (reused outputs)");
+  facts.input_run = "b8f65325-3c3c-4415-bd77-0bea910f4b27";
+  facts.input_invocation = 3;
+  EXPECT_EQ(host::RunText(facts, true), "only fit (inputs from Run b8f65325-3c3c-4415-bd77-0bea910f4b27 #3)");
+  EXPECT_EQ(host::RunText(facts, false), "fit だけ（Run b8f65325-3c3c-4415-bd77-0bea910f4b27 #3 の入力を使用）");
+}
 TEST(VersionText, PublicFactsSeparatePersistenceFromPresentation) {
   auto commit = version_facts::commit(
       version_record::commit(version_record::Kind::run, "card"));

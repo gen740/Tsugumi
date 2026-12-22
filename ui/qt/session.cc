@@ -153,8 +153,7 @@ auto Session::active() const -> bool {
 
 void Session::inspect() {
   if (!canConnect() || graph_.empty() || busy() || active()) return;
-  call(Request::Inspect,
-       {"project", "inspect", "--json", R"({"sections":["run"]})"});
+  call(Request::Inspect, "project_inspect", {{"sections", QJsonArray{"run"}}});
 }
 
 void Session::requestRun(bool experiment) {
@@ -170,14 +169,15 @@ void Session::requestRun(bool experiment) {
 
 void Session::startRun() {
   if (revision_.isEmpty() || busy() || active() || !path_.isEmpty()) return;
-  call(Request::Start, {"run", "--base-rev", revision_, "--mode",
-                        experiment_ ? "experiment" : "workflow"});
+  call(Request::Start, "run",
+       {{"base_rev", revision_},
+        {"mode", experiment_ ? "experiment" : "workflow"}});
 }
 
 void Session::status() {
   if (run_id_.isEmpty()) return;
-  call(Request::Status,
-       {"run", "status", "--run-id", run_id_, "--wait-seconds", "1"});
+  call(Request::Status, "run_status",
+       {{"run_id", run_id_}, {"wait_seconds", 1}});
 }
 
 void Session::cancelRun() {
@@ -189,15 +189,29 @@ void Session::cancelRun() {
     return;
   }
   poll_.stop();
-  call(Request::Cancel, {"runs", "cancel", "--run-id", run_id_});
+  call(Request::Cancel, "tools",
+       {{"family", "runs"},
+        {"action", "cancel"},
+        {"arguments", QJsonObject{{"run_id", run_id_}}}});
 }
 
-void Session::call(Request request, QStringList args) {
+void Session::startRequest(QProcess& task, const QStringList& args,
+                           const QJsonObject& input) const {
+  task.start(cli_, args);
+  task.write(QJsonDocument(input).toJson(QJsonDocument::Compact));
+  task.closeWriteChannel();
+}
+
+void Session::call(Request request, const QString& name,
+                   const QJsonObject& input) {
   dismiss();
   request_ = request;
   emit runChanged();
-  if (request != Request::Create) args << "--project" << root_.absolutePath();
-  process_.start(cli_, args);
+  const QStringList args =
+      request == Request::Create
+          ? QStringList{"desktop", name}
+          : QStringList{"tool", name, "-", "--project", directory()};
+  startRequest(process_, args, input);
 }
 
 void Session::complete(int code) {

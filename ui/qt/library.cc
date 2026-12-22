@@ -158,13 +158,7 @@ void Session::create(const QUrl& url) {
     fail(label("同じ名前のフォルダがすでにあります。"));
     return;
   }
-  const QJsonObject request{{"path", path},
-                            {"create", true},
-                            {"browser", false},
-                            {"hold_only", true}};
-  call(Request::Create, {"call", "ShowRequest",
-                         QString::fromUtf8(QJsonDocument(request).toJson(
-                             QJsonDocument::Compact))});
+  call(Request::Create, "show", {{"path", path}, {"create", true}});
 }
 
 void Session::newWindow(const QString& path) {

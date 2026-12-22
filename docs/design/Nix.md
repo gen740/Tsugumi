@@ -23,11 +23,11 @@ The root `tsugumi.json` declares one `nixPath` for every Card in the project, in
 
 Names are unique and match `[A-Za-z0-9][A-Za-z0-9._-]*`. Use different names for different versions, for example `nixpkgs` and `nixpkgs-2505`. URLs use source references accepted by Nix, such as Git repositories or HTTPS tarballs, that Nix can lock to content it can fetch again (see the lock below). Flake-only sources are unsupported. A source must expose Nix files that a Card can read with `import <name/path>`.
 
-Open **Project settings → Name and Environment → Nix search path** and add the source. **Update** re-resolves one name to its URL's current revision, also when the URL is unchanged, and leaves the other entries in place. **Update all** re-resolves every declaration and drops entries for removed names. Nothing else changes a pin. From the CLI:
+Open **Project settings → Name and Environment → Nix search path** and add the source. **Update** re-resolves one name to its URL's current revision, also when the URL is unchanged, and leaves the other entries in place. **Update all** re-resolves every declaration and drops entries for removed names. Nothing else changes a pin. The first command updates one entry. The second updates all entries.
 
 ```sh
-tsugumi lock update nixpkgs --project /path/to/project
-tsugumi lock update --project /path/to/project
+tsugumi tool tools '{"family":"sdk","action":"lock_update","arguments":{"name":"nixpkgs"}}' --project /path/to/project
+tsugumi tool tools '{"family":"sdk","action":"lock_update","arguments":{}}' --project /path/to/project
 ```
 
 The Agent uses the SDK action `lock_update`. Restore earlier pins from project history. The `tsugumi.lock` root contains an `entries` list. Each entry stores `name`, the declared `url`, the locked reference Nix gives for it, and the verifying `narHash`. The locked reference is the revision (`rev`) for Git and forge sources such as `github:`, and the `immutableUrl` for an HTTPS tarball whose server answers with a `Link: <...>; rel="immutable"` header (the lockable HTTP tarball protocol, used for example by `channels.nixos.org` and FlakeHub); Nix fetches that URL instead of the declared one, and records its `rev` too when the link carries one. Updating resolves each selected name's URL to its current revision, so a branch URL such as `github:gen740/tsugumi-kit/main` moves to the branch's latest commit; an update of all names also removes undeclared entries.
@@ -47,8 +47,17 @@ The Agent's `evaluate_nix` tool evaluates a short expression on the local system
 Evaluation returns bounded JSON. A derivation evaluates to its output path. With `build: true`, the expression must yield a derivation. The tool builds it in the Nix sandbox and returns regular files as relative paths and bytes, capped at 2,000 entries and 8 MiB of paths and file bytes. A failed build returns the end of its log, up to 256 KiB. **Build SDK** evaluates `(import ./. { inherit params inputs; }).api` with `build: true` and opens `share/tsugumi/api/` read-only.
 
 ```sh
-tsugumi sdk evaluate nix --project /path/to/project --card '{"segments":["convert"]}' \
-  --expression '(import ./. { inherit params inputs; }).api' --build
+tsugumi tool tools - --project /path/to/project <<'JSON'
+{
+  "family": "sdk",
+  "action": "evaluate_nix",
+  "arguments": {
+    "card": {"segments": ["convert"]},
+    "expression": "(import ./. { inherit params inputs; }).api",
+    "build": true
+  }
+}
+JSON
 ```
 
 ## Sharing Nix exports through connections

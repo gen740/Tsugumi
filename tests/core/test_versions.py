@@ -8,8 +8,11 @@ in the note says what ran, from what the run did."""
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import subprocess
+from contextlib import closing
+from uuid import UUID
 
 import pytest
 
@@ -261,6 +264,74 @@ def test_runs_commit_note_and_branch(tmp_path, core_factory):
     assert text(g.branch) != original_branch and {original_branch, text(g.branch)} <= branches, branches
     third = next(x for x in g.commits if text(x.id) == text(st3.commit))
     assert [text(p) for p in third.parents] == [first]
+
+
+@pytest.mark.parametrize("history", ["archive", "backup", "repository"])
+@pytest.mark.parametrize("changed", [False, True], ids=["same-commit", "new-commit"])
+def test_evidence_links_survive_independent_histories(tmp_path, history, changed):
+    """A note can outlive the database that held its run, even on the same commit."""
+    live, restored = tmp_path / "live", tmp_path / "restored"
+    builtin_project(live, text="original")
+
+    def trial(c):
+        run, status = run_and_wait(c, "start")
+        assert status.state == RunState.succeeded
+        parsed = UUID(run)
+        assert parsed.version == 4 and str(parsed) == run
+        c.wait_notification(lambda e: e.valueType == NotificationPayload.VersionRunRecorded
+                            and text(e.value.runId) == run, timeout=TIMEOUT)
+        return run, text(status.commit)
+
+    def record(c, run):
+        return c.call("RunRecordRequest", runId=run, card=path("start"), invocation=1).run.status
+
+    with Daemon(live) as daemon:
+        c = daemon.connect()
+        first, commit = trial(c)
+        accepted = record(c, first).acceptedAt
+    if history == "backup":
+        # Keep the first run's database, then restore it alongside newer notes.
+        shutil.copytree(live, restored, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    with Daemon(live) as daemon:
+        missing, repeated = trial(daemon.connect())
+        assert repeated == commit and first != missing
+    args = []
+    if history == "backup":
+        shutil.copytree(live / ".git", restored / ".git", symlinks=True)
+    elif history == "repository":
+        shutil.copytree(live, restored, symlinks=True, ignore=shutil.ignore_patterns(".tsugumi"))
+    else:
+        shutil.copytree(live, restored, symlinks=True)
+        with closing(sqlite3.connect(restored / ".tsugumi/runs.sqlite")) as db, db:
+            # A history from the format with decimal run IDs.
+            schema = db.execute("SELECT sql FROM sqlite_schema WHERE name='runs'").fetchone()[0]
+            db.execute("ALTER TABLE runs RENAME TO previous")
+            db.execute(schema.replace("CHAR(36)", "TEXT"))
+            db.execute("INSERT INTO runs SELECT * FROM previous")
+        args = ["--move-old-state"]
+
+    with Daemon(restored, args=args) as daemon:
+        c = daemon.connect()
+        if changed:
+            set_text(c, "new definition")
+        current, head = trial(c)
+        assert (head != commit) == changed
+        assert current not in (first, missing)
+        assert text(record(c, current).commit) == head
+        if history == "backup":
+            assert record(c, first).acceptedAt == accepted
+        if history == "archive":
+            assert list((restored / ".tsugumi").glob("old-*/runs.sqlite"))
+        absent = [missing] if history == "backup" else [first, missing]
+        for run in absent:
+            with pytest.raises(RpcFailure) as error:
+                c.call("RunStatusRequest", runId=run)
+            assert error.value.kind == "not_found"
+            with pytest.raises(RpcFailure) as error:
+                record(c, run)
+            assert error.value.kind == "not_found"
+        assert {text(note.runId): text(version.id) for version in graph(c).commits
+                for note in version.runs or []} == {first: commit, missing: commit, current: head}
 
 
 def test_rejected_run_leaves_dirty_version_uncommitted(tmp_path, core_factory):

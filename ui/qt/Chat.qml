@@ -45,7 +45,7 @@ Rectangle {
     }
     function withProject(next) {
         if (guide || projectId) { next(); return }
-        request("ShowRequest",{path: directory, browser:false, hold_only:true},value => {
+        request("show",{path: directory},value => {
             projectId = value.project_id || ""
             if (projectId) next()
             else error = l("未接続")

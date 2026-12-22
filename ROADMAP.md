@@ -14,28 +14,28 @@ See [Nix evaluation](docs/design/Nix.md) and [exports across Cards](docs/Referen
 
 ### G2. Keep references and events local to each trial
 
-- [ ] Run a file-producing Card, Collect and a reader in fresh, experiment and fresh modes. The reader must open the current file every time, including when the old Artifact expired.
-- [ ] Record each reached Checkpoint exactly once. Exercise skipped branches and repeated arrivals. Make preview and execution agree on reuse.
-- [ ] Define when an opaque output containing an Artifact reference is reusable. Keep valid reuse of ordinary typed outputs.
+- [x] Run a file-producing Card, Merge, Checkpoint, Collect and a reader in fresh, experiment and fresh modes. The reader opens the current file whether the previous Artifact was retained or expired.
+- [x] Record and announce each Checkpoint arrival once, including repeated arrivals from reused results. Skip unreached branches. Make preview and execution agree on reuse.
+- [x] Define the [Artifact reference checks](docs/design/CardABI.md#artifact-references-in-experiment-mode). Compare a typed reference with the same value inside a `[ubyte]` field after the old Artifact expires. Keep valid reuse of ordinary typed outputs.
 
 ### G3. Distinguish exploration from a complete trial
 
-- [ ] Distinguish deleted, unrecorded and genuinely empty inputs. Reject unavailable saved inputs before accepting a run, including after a wire is removed. Retain the resolved source run and invocation.
-- [ ] Apply one whole-trial rule to root, nested, non-propagating and experimental starts. Preserve request mode, actual reuse and outcome as distinct facts.
+- [x] Start a selected Code Card fresh without reading history when it has no incoming wires. Otherwise require matching saved inputs before accepting the replay and retain the resolved source run and invocation.
+- [x] Count a propagating root Trigger run as whole when it used no saved inputs or recorded outputs, including in Experiment Mode. Keep mode, actual reuse and outcome separate.
 
 ### G4. Preserve evidence links
 
-- [ ] Ensure old links resolve to the original trial or explicitly report missing evidence after archiving history, restoring a backup or copying a repository with notes. Test repeated runs of one commit and runs of different commits.
+- [x] Ensure old links resolve to the original trial or explicitly report missing evidence after archiving history, restoring a backup or copying a repository with notes. Test repeated runs of one commit and runs of different commits.
 
-### G5. Compare results only with sufficient evidence
+### G5. Read recorded results for comparison
 
-- [ ] Round-trip byte-backed enum vectors through the real Agent codec. Exercise `versions/find` with a changed Card and a separate observed Card through external MCP.
-- [ ] Require a successful whole trial and successful observation for the baseline. Compare schema identity as well as content. Distinguish a genuinely unsent port from missing evidence and handle equal completion timestamps deterministically.
+- [x] Expose version history, definition diffs and individual invocation records over MCP. Leave the choice of Runs and interpretation of values to the person or Agent. Test repeated Runs, identical bytes under different schemas and a sent output whose recording was deleted.
+- [x] Decode byte-backed change kinds as enum names in the Agent codec while preserving raw byte buffers.
 
 ### G6. Preserve intent at submission
 
-- [ ] Reject invalid CLI booleans before starting. Check that only explicit propagation reaches downstream Cards.
-- [ ] Block a queued start after a rejected edit or disconnect. Check the accepted revision, trigger and mode on each Web and macOS start path.
+- [x] Use `tsugumi tool` with the published Agent catalog and JSON input. Reject invalid booleans before starting. Verify in CLI and MCP that only `propagate: true` runs downstream Cards on a Card start.
+- [x] Block a queued start after a rejected edit or disconnect. Check the accepted revision, trigger and mode on each Web and macOS start path.
 
 ## Compatibility decisions
 
@@ -46,7 +46,8 @@ See [Nix evaluation](docs/design/Nix.md) and [exports across Cards](docs/Referen
 
 ## Simplifications and client follow-ups
 
-- [ ] Filter CLI help by the caller's actual role. Check for external users of the old prepared-Card manifest before retiring it. Preserve Pack's native export and the batch-limit tests.
+- [x] Limit CLI tool discovery and dispatch to the tools published for the external Agent. Keep user administration commands separate.
+- [ ] Check for external users of the old prepared-Card manifest before retiring it. Preserve Pack's native export and the batch-limit tests.
 - [ ] Remove redundant resident-target ranking while only the local Worker supports residency. Retain per-run process reuse and cleanup.
 - [ ] Review the provider forwarding layer, duplicate model selection during summaries and the secondary account profile. Keep credential choices and consent explicit.
 - [ ] Prevent old Web reconnect replies from overwriting live results. Indicate results from earlier definitions and preserve status across layout edits.

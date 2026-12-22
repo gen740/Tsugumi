@@ -265,10 +265,10 @@ class ArtifactZip {
     const auto id = data.value("artifact_id").toString();
     const auto path = data.value("member").toString();
     const auto invalid = session.label("成果物のパスが無効です。");
-    if (size < 0 || !run.toULongLong() ||
-        QString::number(run.toULongLong()) != run ||
-        run != data.value("run_id").toString() || QUuid(id).isNull() ||
-        QUuid(id).toString(QUuid::WithoutBraces) != id.toLower())
+    const QUuid runId(run), artifactId(id);
+    if (size < 0 || runId.isNull() || runId.toString(QUuid::WithoutBraces) != run ||
+        run != data.value("run_id").toString() || artifactId.isNull() ||
+        artifactId.toString(QUuid::WithoutBraces) != id.toLower())
       return invalid;
     // Refuse aliases that would overwrite files on case-insensitive volumes.
     QString prefix = run + "/" + id + "/";

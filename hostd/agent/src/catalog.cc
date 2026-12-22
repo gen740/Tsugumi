@@ -131,6 +131,11 @@ auto EditorField(std::string_view owner, std::string_view field) -> std::string_
   return {};
 }
 
+// A byte-backed enum has a schema index and uses the enum names in JSON.
+auto IsByteBuffer(reflection::BaseType element, int index) -> bool {
+  return index < 0 && (element == reflection::UByte || element == reflection::Byte);
+}
+
 auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
                 int index, int depth) -> std::string {
   using namespace reflection;
@@ -139,7 +144,7 @@ auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
   if (type == Obj)
     return ObjectSchema(*Schema().objects()->Get(index), depth + 1, false);
   if (type == Vector) {
-    if (element == UByte || element == Byte)
+    if (IsByteBuffer(element, index))
       return R"({"oneOf":[{"type":"string"},{"type":"object","properties":{"base64":{"type":"string"}},"required":["base64"],"additionalProperties":false}]})";
     return json::Encode(
         json::Members{{"type", json::Quote("array")},
@@ -290,6 +295,8 @@ auto Scalar(reflection::BaseType type, Visit visit) -> decltype(auto) {
 template <class T>
 auto Number(const Dom& value, reflection::BaseType type, int enum_index,
             const reflection::Field& field) -> T {
+  if (type == reflection::Bool)
+    return static_cast<T>(Decode<schema::v::Bool>(value, field.name()->string_view()));
   const auto raw = value[""].source();
   const bool quoted = raw.starts_with('"');
   const auto text =
@@ -308,8 +315,6 @@ auto Number(const Dom& value, reflection::BaseType type, int enum_index,
                         field.name()->str() + " must be one of " + choices +
                             " (got \"" + text + "\")");
   }
-  if (type == reflection::Bool && (text == "true" || text == "false"))
-    return static_cast<T>(text == "true");
   T number{};
   if (text.contains('\0') || !F::StringToNumber(text.c_str(), &number))
     throw host::Failure(FailureCode::invalid_request,
@@ -325,8 +330,7 @@ auto WriteVector(F::FlatBufferBuilder& builder, const reflection::Field& field,
                  const Dom& input) -> F::Offset<void> {
   const auto& type = *field.type();
   const auto name = field.name()->string_view();
-  if ((type.element() == reflection::UByte ||
-       type.element() == reflection::Byte) &&
+  if (IsByteBuffer(type.element(), type.index()) &&
       !input[""].source().starts_with('[')) {
     std::string bytes;
     if (input[""].source().starts_with('"'))
@@ -419,7 +423,8 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
                             "Unknown field: " + key);
       field = *found;
     }
-    if (value[""].source() != "null")
+    // An explicit null must not select an RPC boolean default (e.g. propagate).
+    if (field->type()->base_type() == reflection::Bool || value[""].source() != "null")
       members.emplace(field->name()->str(), &value);
   }
   bool keep_comments = false;
@@ -540,8 +545,7 @@ auto ReadTable(const reflection::Object& object, const F::Table& table)
 
 auto ReadVector(const reflection::Type& type, const F::VectorOfAny& items)
     -> std::string {
-  if (type.element() == reflection::Byte ||
-      type.element() == reflection::UByte) {
+  if (IsByteBuffer(type.element(), type.index())) {
     const std::string_view bytes(reinterpret_cast<const char*>(items.Data()),
                                  items.size());
     return text::valid_utf8(bytes) && !bytes.contains('\0')
@@ -780,9 +784,8 @@ Catalog::Catalog() {
         tool.spec.description =
             (tool.spec.name == "run"
                  ? "workflow runs fresh from the root trigger. experiment "
-                   "reuses matching outputs, "
-                   "or runs card fresh on saved inputs (from_run defaults to "
-                   "latest, invocation to last). "
+                   "reuses matching outputs, or runs card fresh. Only connected "
+                   "inputs need history (from_run defaults to latest, invocation to last). "
                    "Only propagate:true continues downstream."
                  : "Get status of run_id, active run, or latest run.") +
             std::string(" ") + settings.runWait()->description()->str();

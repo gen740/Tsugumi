@@ -829,11 +829,9 @@ void History::init_schema(sql::Db& db) {
   history_files::initialize(db);
   history_log::initialize(db);
   db.exec(R"SQL(
-CREATE TABLE IF NOT EXISTS run_counter(
-  singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS runs(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  run_id TEXT NOT NULL UNIQUE,
+  run_id CHAR(36) NOT NULL UNIQUE,
   state INTEGER NOT NULL,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
   target TEXT NOT NULL, propagate INTEGER NOT NULL,
@@ -1032,15 +1030,6 @@ void History::writer_loop() {
     for (auto& queued : batch)
       if (queued.done) queued.done(true);
   }
-}
-
-auto History::next_run_id(sql::Db& db) -> std::string {
-  db.exec("INSERT OR IGNORE INTO run_counter VALUES(1,0)");
-  auto q = db.prepare(
-      "UPDATE run_counter SET value=value+1 WHERE singleton=1 "
-      "AND value<9223372036854775807 RETURNING value");
-  if (!q.step()) throw std::runtime_error("project run numbers exhausted");
-  return std::to_string(q.i64(0));
 }
 
 void History::insert_run(sql::Db& db, const RunSummaryData& s) {

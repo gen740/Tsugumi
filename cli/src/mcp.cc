@@ -33,9 +33,6 @@ constexpr const char* kVersions[] = {"2025-06-18", "2025-11-25", "2025-03-26", "
 constexpr auto kReadOnly = R"({"readOnlyHint":true,"openWorldHint":false})";
 constexpr auto kExternalWrite =
     R"({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true})";
-constexpr std::string_view kAgentReads[] = {
-    "agent_decision_list", "agent_conversation_list", "agent_conversation_get"};
-
 auto CatalogAnnotations(std::string_view name) -> const char* {
   if (name == "read" || name == "project_inspect" || name == "run_status" ||
       std::ranges::contains(kAgentReads, name))
@@ -153,17 +150,6 @@ auto ResultJson(const Content& c) -> std::string {
   return json::Encode(out);
 }
 
-// A failed tool call keeps the shape of a project reply, so that a caller
-// parsing every result as JSON can read its kind.
-auto FailureContent(const std::string& kind, const std::string& diagnostic) -> Content {
-  return {json::Encode(json::Members{
-              {"reply", json::Quote("Failure")},
-              {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
-                                                   {"diagnostic", json::Quote(diagnostic)}})}}),
-          true,
-          {}};
-}
-
 class Server final : public McpSession {
  public:
   explicit Server(Launch launch, bool manage_workers = false)
@@ -277,9 +263,6 @@ class Server final : public McpSession {
   }
 
   auto Tools() -> std::string {
-    // A client resends this list every turn. Omit delegate (outside agents have
-    // their own subagents) and list only the Agent operations that read the
-    // person's side (decisions and conversations); the others stay callable.
     std::vector<std::string> tools = {OpenTool(), CloseTool(), ProjectsTool()};
     if (worker_host_) {
       tools.push_back(json::Encode(json::Members{
@@ -301,13 +284,10 @@ class Server final : public McpSession {
                           R"(},"required":["id","name","endpoint","worker_public_key"],"additionalProperties":false})"}}));
     }
     for (const auto& tool : tools_.Catalog())
-      if (tool.name != "delegate" &&
-          (!tool.name.starts_with("agent_") ||
-           std::ranges::contains(kAgentReads, tool.name)))
-        tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
-                                                 {"annotations", CatalogAnnotations(tool.name)},
-                                                 {"description", json::Quote(tool.description)},
-                                                 {"inputSchema", tool.input_schema}}));
+      tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
+                                               {"annotations", CatalogAnnotations(tool.name)},
+                                               {"description", json::Quote(tool.description)},
+                                               {"inputSchema", tool.input_schema}}));
     return json::Encode(tools);
   }
 
@@ -355,7 +335,8 @@ class Server final : public McpSession {
     const bool browser = json::Bool(json::Get(a, "browser"), true);
     AgentTools::Shown o;
     try {
-      o = tools_.Show(dir.string(), create, browser);
+      o = tools_.Show(dir.string(), create,
+                      browser ? AgentTools::Display::Open : AgentTools::Display::Existing);
     } catch (const RpcFailure& e) {
       if (e.code == FailureCode::invalid_project && !create)
         return FailureContent(FailureName(e.code),

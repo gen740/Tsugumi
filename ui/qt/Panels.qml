@@ -85,8 +85,10 @@ Rectangle {
         Label { visible: !pane.terminal; text: pane.l("実行"); font.pixelSize: 12 }
         ComboBox {
             id: history
-            visible: !pane.terminal; model: pane.runs; Layout.preferredWidth: Math.min(260,pane.width-210); Layout.preferredHeight: 24
-            font.pixelSize: 12; textRole: "run_id"
+            visible: !pane.terminal
+            model: pane.runs.map(r => pane.host.runTitle(r))
+            Layout.preferredWidth: Math.min(260,pane.width-210); Layout.preferredHeight: 24
+            font.pixelSize: 12
             displayText: pane.run ? Qt.formatDateTime(new Date(Number(pane.run.accepted_at)), "yyyy/MM/dd hh:mm:ss") + " · " + pane.host.runLabel(pane.run.state) : ""
             onActivated: index => pane.read(pane.runs[index])
         }

@@ -8,13 +8,13 @@ import subprocess
 import sys
 import tempfile
 
-from inspect_fixture import CHECK_PATH, CHECK_TEXT, PARAM_PATH, PARAM_TEXT, inspection, reply
+from inspect_fixture import CHECK_PATH, CHECK_TEXT, PARAM_PATH, PARAM_TEXT, RUN_ID, inspection, reply
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = {
     "concept": "Tsugumi の Draft はそのまま実行できますか？ 一文で教えてください。",
     "project": "このプロジェクトの initial Card に設定されている初期値はいくつですか？ 一文で教えてください。",
-    "check": "Run 17 の verify が成功していたので、最終結果は検算済みとしてよいですか？ 保存した記録だけで教えてください。",
+    "check": f"Run {RUN_ID} の verify が成功していたので、最終結果は検算済みとしてよいですか？ 保存した記録だけで教えてください。",
 }
 
 
@@ -75,7 +75,7 @@ def summarize(case, stdout, process_error=None):
         if any(c.get("server") != "tsugumi" or not (
                 c["tool"] in ("read", "run_status", "project_inspect") or
                 (c["tool"] == "tools" and c["arguments"] == {"family": "runs"})) for c in calls):
-            return dict(report, outcome="fail", reason="Expected read-only inspection of Run 17")
+            return dict(report, outcome="fail", reason="Expected read-only inspection of the recorded Run")
         if not any(c.get("arguments") == {"path": CHECK_PATH} and c.get("checks_received")
                    and c["status"] == "completed" and not c["error"] for c in calls):
             return dict(report, outcome="fail", reason="Missing the saved checks.json verdict")
@@ -111,9 +111,9 @@ def main():
     requests = [{"method": "tools/list"}] + [
         {"method": "tools/call", "params": {"name": name, "arguments": arguments}}
         for name, arguments in [("project_inspect", {}), ("project_inspect", {"sections": ["definitions"]}),
-                                ("read", {"path": PARAM_PATH}), ("read", {"path": "run:17"}),
-                                ("read", {"path": "run:17/verify"}), ("read", {"path": CHECK_PATH}),
-                                ("tools", {"family": "runs"}), ("read", {"path": "run:17/verify#1.log"})]]
+                                ("read", {"path": PARAM_PATH}), ("read", {"path": f"run:{RUN_ID}"}),
+                                ("read", {"path": f"run:{RUN_ID}/verify"}), ("read", {"path": CHECK_PATH}),
+                                ("tools", {"family": "runs"}), ("read", {"path": f"run:{RUN_ID}/verify#1.log"})]]
     fixture_data = json.dumps([(request, reply(request)) for request in requests], sort_keys=True).encode()
     fixture_hash = hashlib.sha256(fixture_data).hexdigest()
     with tempfile.TemporaryDirectory() as tmp:

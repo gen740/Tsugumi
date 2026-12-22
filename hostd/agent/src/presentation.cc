@@ -213,11 +213,12 @@ auto NoteRow(std::string_view raw) -> std::unique_ptr<A::ChatRowT> {
   row->name = "run_ended";
   row->state = host::EnumNamed(A::EnumValuesChatRowState(),
                                A::EnumNameChatRowState, state);
+  const auto label = run.substr(0, 8);
   row->summary_ja =
-      "実行 #" + run + " が終わりました（" + names.first + "）— 続けています";
-  row->summary_en = "Run #" + run + " ended (" + names.second + ") — continuing";
+      "実行 " + label + " が終わりました（" + names.first + "）— 続けています";
+  row->summary_en = "Run " + label + " ended (" + names.second + ") — continuing";
   row->text = row->summary_ja;
-  AddLink(*row, "#" + run, "run:" + run);
+  AddLink(*row, label, "run:" + run);
   return row;
 }
 auto Number(std::string_view raw) -> uint64_t {
@@ -251,7 +252,7 @@ auto Links(A::ChatRowT& row, const json::Members& value) -> void {
   auto run = json::Text(value, "run_id", json::Text(value, "run"));
   if (run.empty() && row.name == "run") run = json::Text(value, "id");
   if (!run.empty()) {
-    AddLink(row, "Run " + run, "run:" + run);
+    AddLink(row, "Run " + run.substr(0, 8), "run:" + run);
     if (row.name == "log_range") {
       const auto card = CardReference(json::Get(value, "card"));
       auto stream = json::Text(value, "stream");
