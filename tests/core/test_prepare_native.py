@@ -10,6 +10,7 @@ import pytest
 from Tsugumi.Pack.ExportPlan import ExportPlanT
 from Tsugumi.Pack.Mode import Mode
 from Tsugumi.Pack.PackedBuilds import PackedBuildsT
+from Tsugumi.State.PreparedCards import PreparedCardsT
 
 from harness.daemon import DAEMON, NIX, WORKER, WORKERD
 from harness.document import NATIVE_SYSTEM, card_document, card_readme, project_document
@@ -117,17 +118,42 @@ def test_native_manifest_contains_resolved_leaves(project, core_factory, tmp_pat
     assert json.loads(Path(card.plan.decode()).read_text())["runs"] == [package]
 
 
-def test_native_export_keeps_null_run_scalar_without_an_implementation(project, core_factory, tmp_path):
+@pytest.fixture
+def null_run_daemon(project, core_factory):
     write_project(project, {"data": {"type": "code", "systems": ["aarch64-linux"]}}, "app_data")
     definition = project / "definitions/data"
     (definition / "_outputs.fbs").unlink()
     (definition / "default.nix").write_text("{ params, inputs }: { run = null; }")
     (definition / "mock-build.json").write_text(json.dumps(mock_plan([])))
-    manifest = tmp_path / "export-plan.bin"
-    result, diagnostics = export(core_factory(mocked_builds=True), manifest)
+    return core_factory(mocked_builds=True)
 
+
+def test_local_preparation_keeps_null_run_scalar_without_an_implementation(null_run_daemon, tmp_path):
+    daemon = null_run_daemon
+    manifest = tmp_path / "cards.bin"
+    daemon.stop()
+    daemon.args = ["--prepare-cards", str(manifest)]
+    daemon.start(expect_exit=True)
+    assert daemon.proc.returncode == 0, daemon.diagnostics()
+    card, = PreparedCardsT.InitFromPackedBuf(manifest.read_bytes(), 0).cards
+    assert card.card == b"data" and card.executionList is False
+    assert card.implementations == 0 and not card.implementationLabels
+    assert json.loads(Path(card.plan.decode()).read_text())["runs"] == []
+
+
+def test_native_export_keeps_null_run_scalar_without_an_implementation(null_run_daemon, tmp_path):
+    manifest = tmp_path / "export-plan.bin"
+    result, diagnostics = export(null_run_daemon, manifest)
+
+    # Pack targets Apple silicon even when the Card itself needs no worker.
+    if NATIVE_SYSTEM != TARGET:
+        assert result == 1, diagnostics
+        assert f"Card data: system {TARGET} needs an emulator" in diagnostics
+        assert not manifest.exists()
+        return
     assert result == 0, diagnostics
     card, = read_plan(manifest).cards
+    assert card.system == TARGET.encode()
     assert card.card == b"data" and card.executionList is False
     assert not card.implementationLabels
     assert json.loads(Path(card.plan.decode()).read_text())["runs"] == []
