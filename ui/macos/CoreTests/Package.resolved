@@ -1,5 +1,5 @@
 {
-  "originHash" : "4d73397cf1c97b6eb3bdfbdba1b1f025ced2d5438878a675b0b53f0032bb9d12",
+  "originHash" : "84900732e4641ff29e92d9df6469097f2d1ab0309c2df1154c595ee71092c949",
   "pins" : [
     {
       "identity" : "flatbuffers",
@@ -38,6 +38,14 @@
       }
     },
     {
+      "identity" : "swift-tree-sitter",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/tree-sitter/swift-tree-sitter",
+      "state" : {
+        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f"
+      }
+    },
+    {
       "identity" : "swiftmath",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/mgriebling/SwiftMath.git",
@@ -53,15 +61,6 @@
       "state" : {
         "revision" : "b1262db5b6bea699a8260a8c66999436c508ca56",
         "version" : "1.11.2"
-      }
-    },
-    {
-      "identity" : "swifttreesitter",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ChimeHQ/SwiftTreeSitter",
-      "state" : {
-        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f",
-        "version" : "0.25.0"
       }
     },
     {
