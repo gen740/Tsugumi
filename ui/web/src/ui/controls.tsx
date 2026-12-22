@@ -198,12 +198,8 @@ export function Disclosure({ label, children, initiallyOpen = false }: { label: 
 
 // ---- Menus ----------------------------------------------------------------------
 
-export type MenuItem =
-  | { label: string; action?: () => void; disabled?: boolean; destructive?: boolean; checked?: boolean; shortcut?: string; submenu?: MenuItem[] }
-  | 'divider'
-  | null
-  | false
-  | undefined
+import type { MenuItem } from './menu'
+export type { MenuItem } from './menu'
 
 let showMenuImpl: ((x: number, y: number, items: MenuItem[]) => void) | undefined
 let updateMenuImpl: ((serial: number, items: MenuItem[]) => void) | undefined

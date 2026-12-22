@@ -24,6 +24,10 @@
 #include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/values.hh"
 
+namespace Tsugumi::Worker {
+struct TrialT;
+}
+
 namespace tsugumi {
 
 struct WorkerSecrets {
@@ -168,6 +172,7 @@ class WorkerProc {
     std::optional<uint64_t> timeout_ms;
     std::filesystem::path artifact_directory;
     bool drain_display;
+    const Tsugumi::Worker::TrialT* trial = nullptr;
   };
   auto call_inputs(
       CallInputs inputs, uint64_t call_id, std::stop_token cancel,
@@ -294,6 +299,8 @@ auto worker_call_frame(uint64_t call_id, std::span<const Value> inputs,
                        const std::vector<types::PortType>& outputs,
                        std::optional<uint64_t> deadline_ms,
                        const std::filesystem::path& artifact_directory = {},
-                       bool drain_display = false) -> std::string;
+                       bool drain_display = false,
+                       const Tsugumi::Worker::TrialT* trial = nullptr)
+    -> std::string;
 
 }  // namespace tsugumi

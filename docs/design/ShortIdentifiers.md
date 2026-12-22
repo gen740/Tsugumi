@@ -9,7 +9,7 @@ scope on every read or operation.
 | --- | --- |
 | Project | Six lower-case characters from `23456789abcdefghjkmnpqrstuvwxyz`. Host-managed projects reserve the ID before startup. A direct core can allocate its own ID in `.tsugumi/project-id`. |
 | Card | Its definition ID, or a slash-joined path such as `outer/step` for a nested Card. [Project files](../Reference.md#card-ids-and-port-names) defines the syntax. |
-| Run and invocation | A positive decimal run number within the project, and a Card path and invocation index within the run. An evidence link can address `run:12/outer/step#2`. The run counter survives deletion of run records because it is stored separately in project history. |
+| Run and invocation | The core assigns a random UUIDv4 to each accepted run. A Card path and invocation index address a record within it, for example `run:b8f65325-3c3c-4415-bd77-0bea910f4b27/outer/step#2`. Always use the full lowercase UUID for lookup. |
 | Log and saved value | Run, Card and invocation, with a stream and byte offset for a log, or an input/output port name for a value. [Evidence links](../RunHistory.md#follow-evidence-from-chat) open the associated record. |
 | Artifact | A 16-byte UUID carried in the value envelope. The project resolves it to a sealed tree. [Artifact access](SandboxContract.md#artifact-access) defines the scope. |
 | Conversation | A six-character random ID allocated by the host. The guide and external tool session use named conversations. |

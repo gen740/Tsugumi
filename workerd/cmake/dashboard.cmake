@@ -1,6 +1,6 @@
 # Embed only the dashboard's translations and static assets in the daemon.
 set(dashboard_dir "${CMAKE_CURRENT_LIST_DIR}/../dashboard")
-set(ui_dictionary "${CMAKE_CURRENT_LIST_DIR}/../../ui/shared/i18n/en.json")
+cmake_path(SET ui_dictionary NORMALIZE "${CMAKE_CURRENT_LIST_DIR}/../../ui/shared/i18n/en.json")
 file(READ "${dashboard_dir}/index.html" dashboard_html)
 file(READ "${dashboard_dir}/dashboard.css" dashboard_css)
 file(READ "${dashboard_dir}/dashboard.js" dashboard_js)

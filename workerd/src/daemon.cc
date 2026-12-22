@@ -139,6 +139,16 @@ auto Daemon::handle(R::RequestT& q, Fd& cache_relay) -> R::MessageT {
   if (q.body.type == R::RequestBody::ProbeRequest) {
     return reply(capabilities(journal->instance()));
   }
+  if (const auto* batch = q.body.AsPrefetchBatch()) {
+    if (batch->job_id != q.job_id)
+      throw Error(R::ErrorCode::Invalid, "prefetch job ID mismatch");
+    (void)require_sha256_hex(q.job_id, "prefetch job ID");
+    try {
+      return reply(prefetch_.request(q.project_scope, *batch));
+    } catch (const std::exception& error) {
+      throw Error(R::ErrorCode::Rejected, error.what());
+    }
+  }
   const auto job = require_sha256_hex(q.job_id, "job ID");
   const auto with_log_status = [&](R::JobStatusT status) {
     std::error_code ec;

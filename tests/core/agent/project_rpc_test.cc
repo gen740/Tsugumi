@@ -207,6 +207,15 @@ TEST_F(AgentProjectFixture, AgentTemplateWritesRespectExclusions) {
       << hidden.View();
 }
 
+TEST_F(AgentProjectFixture, NestedLockUpdateCannotChangeRootPins) {
+  StartProject();
+  const auto result = Tool(
+      Conversation("nested-lock"), "tools",
+      R"({"family":"sdk","action":"lock_update","arguments":{"project_path":"externals/child"}})");
+  EXPECT_EQ(JsonString(JsonString(result.View(), "/text"), "/value/kind"),
+            "invalid_request") << result.View();
+}
+
 TEST_F(AgentProjectFixture, AnUnfetchableLockInputIsANixFailureTheModelSees) {
   constexpr auto kUrl = "github:unreachable-owner/missing-404";
   StartProject(

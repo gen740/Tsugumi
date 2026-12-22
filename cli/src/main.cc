@@ -1,9 +1,7 @@
 // The tsugumi command: a local client of hostd's RPC. A host it starts keeps
 // running after the command ends, like the desktop app's.
 //
-//   tsugumi <tool> [--option value ...]
-//                                one Agent tool (the MCP server's catalog), JSON out
-//   tsugumi call <Request> [json]  one raw Agent request (debugging)
+//   tsugumi tool NAME JSON       call a published Agent tool
 //   tsugumi web [--port N] [--no-browser] [project folder]
 //                                shows the Web UI (hostd serves it)
 //   tsugumi mcp                  the Claude Code plugin's MCP server (stdio)
@@ -45,10 +43,8 @@ auto Executable(const char* argv0) -> f::path {
 }
 
 auto Usage() -> void {
-  std::cout << "Usage: tsugumi <tool> [--option value ...] [--json '<object>'] "
-               "[--project <folder>]\n"
-               "       tsugumi lock update [name] [--project <folder>] "
-               "[--project-path <external>]\n"
+  std::cout << "Usage: tsugumi tool <name> <json|-> [--project <folder>]\n"
+               "       tsugumi tool [<name>] --help\n"
                "       tsugumi state [discard DATABASE TABLE ...]\n"
                "       tsugumi state [move-aside] --project FOLDER\n"
                "       tsugumi host-path list PROJECT\n"
@@ -58,7 +54,6 @@ auto Usage() -> void {
                "       tsugumi host-device bind PROJECT NAME serial PATH\n"
                "       tsugumi host-device bind PROJECT NAME usb VVVV:PPPP[:SERIAL]\n"
                "       tsugumi host-device unbind PROJECT NAME\n"
-               "       tsugumi call <RequestName> ['<json>']\n"
                "       tsugumi web [--port N] [--no-browser] [project folder]\n"
                "       tsugumi mcp [--http PORT --public-base-url https://HOST/PREFIX]\n"
                "       tsugumi trace FILE\n"
@@ -288,7 +283,6 @@ auto main(int argc, char** argv) -> int {
                                ": update or remove the app instead");
     if (command.empty() || command == "-h" || command == "--help") {
       Usage();
-      PrintTools(executable);
       return 0;
     }
     if (command == "mcp") {
@@ -310,13 +304,8 @@ auto main(int argc, char** argv) -> int {
     if (command == "host-path") return HostPaths(executable, args);
     if (command == "host-device") return HostDevices(executable, args);
     if (command == "web") return Open(executable, {args.begin() + 1, args.end()});
-    if (command == "call") return RunCall(executable, {args.begin() + 1, args.end()});
-    // `tsugumi lock update [name]` is the sdk family's lock_update action.
-    if (command == "lock" && args.size() > 1 && args[1] == "update") {
-      args.insert(args.begin(), "sdk");
-      if (args.size() > 3 && !args[3].starts_with("-")) args.insert(args.begin() + 3, "--name");
-    }
-    if (const auto status = RunTool(executable, args)) return *status;
+    if (command == "desktop") return RunDesktop(executable, args);
+    if (command == "tool") return RunTool(executable, args);
     Usage();
     return 64;
   } catch (const std::exception& error) {

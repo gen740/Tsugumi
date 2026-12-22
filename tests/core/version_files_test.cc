@@ -48,7 +48,7 @@ class VersionFiles : public ::testing::Test {
   std::filesystem::path root;
 };
 
-TEST_F(VersionFiles, LockDocumentsAreTrackedWithTheirProjects) {
+TEST_F(VersionFiles, OnlyTheRootLockBelongsToTheProject) {
   Put("tsugumi.json", test::project_json(
       R"({"name":"root","canvas":{"cards":[{"id":"sub"}],"connections":[]}})"));
   Put("definitions/sub/_card.json", test::card_json(R"({"type":"subgraph"})"));
@@ -62,9 +62,10 @@ TEST_F(VersionFiles, LockDocumentsAreTrackedWithTheirProjects) {
   const auto commit = versions.graph(1).head;
   const auto paths = Paths(commit);
   EXPECT_TRUE(paths.contains("tsugumi.lock"));
-  EXPECT_TRUE(paths.contains("externals/sub/tsugumi.lock"));
+  EXPECT_FALSE(paths.contains("externals/sub/tsugumi.lock"));
+  EXPECT_FALSE(loaded->sources.contains("externals/sub/tsugumi.lock"));
   EXPECT_EQ(Versions::card_of("tsugumi.lock"), "");
-  EXPECT_EQ(Versions::card_of("externals/sub/tsugumi.lock"), "sub");
+  EXPECT_FALSE(Versions::card_of("externals/sub/tsugumi.lock"));
   EXPECT_EQ(*loaded->sources.at("tsugumi.lock").document, R"({"entries":[]})");
 }
 

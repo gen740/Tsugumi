@@ -339,6 +339,7 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
     result.implementation_count = data->implementation_count;
     result.implementation_labels = data->implementation_labels;
     result.evaluation_epoch = data->epoch;
+    result.used_definitions = data->used_definitions;
     impl_->last_epoch = std::max(impl_->last_epoch, result.evaluation_epoch);
     if (!result.derivation.path.empty()) impl_->hold(result.derivation.path);
     return result;

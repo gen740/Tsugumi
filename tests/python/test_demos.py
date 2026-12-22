@@ -118,6 +118,9 @@ def without_julia_and_r(dst):
     for name in gone:
         shutil.rmtree(dst / "definitions" / name)
         shutil.rmtree(dst / "externals" / name)
+    # Retain just the C++ step used for the saved-input shell check.
+    triple = dst / "externals/collatz_cpp/definitions/triple/_card.json"
+    triple.write_text(json.dumps({**json.loads(triple.read_text()), "recordIO": "on"}))
     compare = dst / "definitions" / "compare"
     card = json.loads((compare / "_card.json").read_text())
     card["inputs"] = [i for i in card["inputs"] if i["name"] in ("cpp", "python")]
@@ -154,6 +157,12 @@ def test_collatz_27(collatz):
     rid = start_run(c, ["start"])
     st = wait_run(c, rid)
     assert st.state == RunState.succeeded, st.failure and text(st.failure.diagnostic)
+    # Inspect the first odd value of a C++ Card without its SDK.
+    probe = c.call("ProbeRequest", baseRev=c.call("ProjectInspectRequest").rev,
+                   card=path("collatz_cpp", "triple"), runId=rid, invocation=1,
+                   script='test -s "$TSUGUMI_INPUTS/number/value.bin"\ninput_json number')
+    assert not probe.failure, (text(probe.output), text(probe.failure.diagnostic))
+    assert json.loads(text(probe.output)) == {"value": 27}
     expected = collatz_reference(27)
     content = artifact_member(c, rid, "record", "collatz.csv").decode()
     rows = list(csv.DictReader(io.StringIO(content)))
@@ -186,7 +195,30 @@ def test_report_uses_the_requested_heading(tmp_path):
         summary = json.loads(artifact_member(c, run_id, "render", "summary.json"))
         assert summary["heading"] == heading and summary["rows"] > 0
 
+        # The shell can inspect an Artifact without the Card's generated bindings.
+        rev = c.call("ProjectInspectRequest").rev
+        trial = dict(baseRev=rev, card=path("aggregate"), runId=run_id)
+        shell = c.call("ProbeRequest", **trial, script="""
+test -s "$TSUGUMI_INPUTS/csv/schema.bfbs"
+test -s "$TSUGUMI_INPUTS/csv/artifact-paths.txt"
+wc -l < "$TSUGUMI_INPUTS/csv/artifacts/0/sales.csv"
+""")
+        assert not shell.failure, (text(shell.output), text(shell.failure.diagnostic))
+        assert int(text(shell.output)) == summary["rows"] + 1
+        probe = c.call("ProbeRequest", **trial, pkgs=["python3"], script="""
+python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["fail_on_purpose"])' "$TSUGUMI_PARAMS"
+""")
+        assert not probe.failure and not probe.truncated, text(probe.output)
+        assert text(probe.output).strip() == "False"
+        assert c.call("ProjectInspectRequest").rev == rev
+        assert text(c.call("RunStatusRequest").runId) == run_id
+
         set_typed_param(c, "aggregate", "fail_on_purpose", True)
+        # Reuse the same Bash environment with new params and a different
+        # script. Run 1 only supplies inputs.
+        trial["baseRev"] = c.call("ProjectInspectRequest").rev
+        changed = c.call("ProbeRequest", **trial, script='cat "$TSUGUMI_PARAMS"')
+        assert json.loads(text(changed.output))["fail_on_purpose"] is True
         failed = start_run(c, ["start"])
         assert wait_run(c, failed).state == RunState.failed
         aggregate = c.call("RunRecordRequest", runId=failed, card=path("aggregate"))
@@ -313,17 +345,17 @@ def test_live_stream_keeps_chart_on_cancel_and_resets_on_rerun(live):
     assert wait_run(c, rid2).state == RunState.cancelled
 
 
-@pytest.mark.parametrize("demo,trigger,card,members", [
-    ("casa", "load", "rgb", {"casa-rgb.png", "provenance.json"}),
-    ("gw150914", "start", "chirp", {"chirp.png", "snr.csv"}),
+@pytest.mark.parametrize("demo,card,members", [
+    ("casa", "rgb", {"casa-rgb.png", "provenance.json"}),
+    ("gw150914", "chirp", {"chirp.png", "snr.csv"}),
 ])
 @pytest.mark.skipif(os.environ.get("TSUGUMI_TEST_NETWORK_DEMOS") != "1",
                     reason="downloads observations from HEASARC or GWOSC")
-def test_network_demo_keeps_results(tmp_path, demo, trigger, card, members):
+def test_network_demo_keeps_results(tmp_path, demo, card, members):
     env = demo_environment(tmp_path, demo, language="en")
     try:
         client = connect(env)
-        run_id = start_run(client, trigger)
+        run_id = start_run(client, "start")
         status = wait_run(client, run_id, timeout=900)
         assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
         artifact, = client.call("ArtifactListRequest", runId=run_id, card=path(card)).artifacts

@@ -39,7 +39,8 @@
     "intro": "A demo that pins an X-ray observation of the supernova remnant Cassiopeia A and the analysis tool CIAO with Nix, and splits the photons into three energy bands for an RGB image.",
     "cards": {
       "ciao": "Builds the analysis tool CIAO with Nix, pinned by the hash of its source. The build happens only the first time.",
-      "load": "Starts the workflow and exports the hash-pinned FITS path to the analysis Cards.",
+      "start": "Starts the observation and analysis tool branches.",
+      "load": "Shares the hash-pinned FITS path with the analysis Cards through Nix.",
       "bands": "With CIAO's dmcopy, splits the photons into three energy bands and counts them on a grid centred on Cas A.",
       "rgb": "rgb assigns the three bands to R, G and B for an image, and spectrum draws the energy spectrum of the same photons.",
       "spectrum": "The spectrum shows which element's lines fell in which colour."

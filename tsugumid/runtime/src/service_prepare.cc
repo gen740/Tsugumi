@@ -75,7 +75,11 @@ auto Service::prepare_cards(std::ostream& out) -> bool {
     try {
       // The same evaluation and build as a run of this Card on the local
       // service, whichever branches a run would take.
-      auto execution = execution_service_->prepare(node, run_scratch_, request);
+      std::unique_ptr<PreparedExecution> execution;
+      if (node.nix_only)
+        request.use_native_store();
+      else
+        execution = execution_service_->prepare(node, run_scratch_, request);
       const auto plan = nix_->build(request);
       card_record.closure = plan.common.closure;
       card_record.key = plan.evaluation_key;
@@ -113,7 +117,7 @@ auto Service::prepare_native_cards() -> std::optional<std::string> {
     valid = false;
   }
   for (const auto& node : graph.nodes) {
-    if (code_card(node) &&
+    if (node.uses_worker() &&
         !std::ranges::contains(node.settings.systems, kNativeExportSystem)) {
       log::error("Card " + path_key(node.path) + " must declare " +
                  std::string(kNativeExportSystem) + " in systems");

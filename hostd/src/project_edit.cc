@@ -527,13 +527,6 @@ auto ReverseProjectChanges(const SavePlan& plan, const SaveBase& base,
       const auto dir = "definitions/" + remove->id + '/';
       for (const auto& path : ProjectPaths(base))
         if (path.starts_with(dir)) after[path] = std::nullopt;
-    } else if (auto lock = value.AsSetProjectLock()) {
-      // Explicit lock updates have no undo. Pins installed with a new
-      // external leave with the rest of that external's tree.
-      if (lock->path.starts_with("externals/") &&
-          lock->content.AsLockFileCopy() && !original(lock->path))
-        store_source(lock->path,
-                     SourceBytes(lock->content.AsLockFileCopy()->bytes));
     } else if (auto put = value.AsPutSource()) {
       store_source(put->path, SourceBytes(put->bytes));
     } else if (auto remove = value.AsRemoveSource()) {
@@ -979,11 +972,7 @@ auto PrepareProjectEdits(
     project = PreserveProjectBytes(*project, json::Encode(root));
   }
   for (const auto& [path, bytes] : files) {
-    if (!Document::is_lock_file(path) || bytes == originals.at(path)) continue;
-    const auto project = path.substr(0, path.size() - 4) + "json";
-    if (path == "tsugumi.lock" || !files.contains(project) ||
-        files.at(project).has_value() == originals.at(project).has_value() ||
-        bytes.has_value() != files.at(project).has_value())
+    if (Document::is_lock_file(path) && bytes != originals.at(path))
       throw Failure(FailureCode::permission_denied,
                     "Use the explicit nixPath lock update");
   }
@@ -1046,8 +1035,8 @@ void LayoutChanges(const SaveBase& base, const std::string& path,
 
 auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
                         const EditFiles& files,
-                        const std::set<std::string>& removed_definitions,
-                        LockWrite lock_write) -> SavePlan {
+                        const std::set<std::string>& removed_definitions)
+    -> SavePlan {
   namespace R = Tsugumi::RPC;
   namespace S = Tsugumi::HostSave;
   auto plan = NewSavePlan(base.revision);
@@ -1070,17 +1059,11 @@ auto ProjectSaveChanges(const SaveBase& base, const EditFiles& originals,
       R::SetProjectLockT lock;
       lock.path = path;
       if (original) lock.base_hash = crypto::sha256_hex(*original);
-      if (content && lock_write == LockWrite::UpdatePins) {
+      if (content) {
         const auto bytes =
             document_text::parse(document_text::Schema::Lock, path, *content);
-        Tsugumi::Document::ProjectLockT update;
-        document_text::root<Tsugumi::Document::ProjectLock>(bytes).UnPackTo(
-            &update);
-        lock.content.Set(std::move(update));
-      } else if (content) {
-        R::LockFileCopyT copy;
-        copy.bytes.assign(content->begin(), content->end());
-        lock.content.Set(std::move(copy));
+        lock.content.reset(
+            document_text::root<Tsugumi::Document::ProjectLock>(bytes).UnPack());
       }
       AddChange(plan, std::move(lock));
     } else if (path == "layout.bin" || IsExternalDocument(path, "layout.bin")) {

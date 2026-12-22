@@ -231,11 +231,24 @@ Use `cancelled` and `remaining_ms` for work that observes cancellation and deadl
 
 Include `tsugumi/artifact.fbs` and use `tsugumi.Artifact` for a file or directory.
 Use the SDK to create a writable directory or upload existing contents. Return
-the Artifact in an output. Any Card in the project that knows the UUID can open
-the sealed directory or pass the UUID on. The directory is sealed when the
-creating call ends. The SDK keeps artifacts by default. An artifact created
-without the SDK's keep option exists only while its run runs: later Cards of
-the same run can open it, and it is removed when the run ends.
+the Artifact in an output. For example, a result can carry both a file and
+binary metadata.
+
+```text
+include "tsugumi/artifact.fbs";
+table Result { file:tsugumi.Artifact (required); metadata:[ubyte]; }
+table Outputs { result:Result; }
+root_type Outputs;
+```
+
+Experiment Mode checks that `file` is still available before reusing this
+result. A UUID encoded only in `metadata` or a string can outlive the file.
+Your Card must handle that case. See [Artifact references in Experiment Mode](design/CardABI.md#artifact-references-in-experiment-mode).
+
+The directory is sealed when the creating call ends. Any Card in the project
+that knows its UUID can open it while it is available. The SDK keeps artifacts
+by default. Set `keep` to false for an intermediate artifact that later Cards
+can open during the same run. It expires when that run ends.
 
 ## Views
 
@@ -276,7 +289,7 @@ The worker sets the working directory, `HOME`, `TMPDIR` and the environment at l
 | File | Role |
 | --- | --- |
 | `_card.json` | Card type, input names and execution settings |
-| `_outputs.fbs` | Output ports and their types |
+| `_outputs.fbs` | Output ports and their types. Omit for `run = null;` |
 | `_inputs.fbs` | Generated input schema for connected ports |
 | `params.nix` | Current parameter literals; absent when the Card has no params |
 | `default.nix` | Nix definition receiving `{ params, inputs }` |
@@ -288,9 +301,11 @@ The folder id identifies the Card in the project. The README's `title` is the na
 
 ### Card types
 
-Use Code for processing and Trigger to start
-the workflow. A Trigger can also supply Nix exports through its ordinary wires. Merge and Collect route and aggregate arrivals. Draft is a
-placeholder, and Subgraph embeds a project from `externals/<id>/`.
+Use a Trigger to start the workflow. It sends `Empty` on `out` and has no
+`default.nix`. Use a Code Card for processing or for
+[sharing Nix definitions](#sharing-nix-definitions-without-a-worker).
+Merge and Collect route and aggregate arrivals. Draft is a placeholder,
+and Subgraph embeds a project from `externals/<id>/`.
 
 ### Parameters
 
@@ -348,6 +363,36 @@ The value is not in the project, its parameters, its Nix build or the run histor
 
 What the Card does with the value is its author's responsibility: child processes inherit the environment, and a value the Card prints, logs or writes to an output is recorded like any other. Pass it on only where it is needed (to a subprocess, in its environment rather than its command line), and never send it to a view or write it to an output. See [Card secrets](design/security.md#card-secrets).
 
+### Sharing Nix definitions without a worker
+
+Use a Code Card with `run = null;` to share a pinned dataset or tool. Omit
+`_outputs.fbs` so the canvas can show the built-in `out` port before Nix
+evaluation. No SDK or program is needed. For example, connect a Trigger to
+a Code Card named `data` whose `params.nix` supplies `url` and `hash`.
+
+```nix
+{ params, inputs }:
+let
+  pkgs = import <nixpkgs> { };
+in {
+  run = null;
+  exports.events = pkgs.fetchurl { inherit (params) url hash; };
+}
+```
+
+A downstream Card can use `inputs.data.events` in its build. The fetch runs
+only when a build needs the file. At runtime, each input combination causes
+the core to send one `tsugumi.builtin.Empty` value on `out`, just like a
+Trigger. This signal carries no file or input payload and takes no worker
+slot. A Collect after one such invocation receives one item. A Card with
+`run = [];` and a declared output produces an empty batch instead. Omitting
+`run` from a Code Card is an error.
+
+If a project defines exports on a Trigger, keep its id and change it to a
+Code Card with one input. Add `run = null;` to its `default.nix` and wire
+a new Trigger to that input. Existing `inputs.<id>` references and the
+wires from `out` stay valid.
+
 ### Run lists and connected Nix exports
 
 A Code Card can map a list of parameter values into named variants.
@@ -366,13 +411,14 @@ Variants from different Cards form batch axes. Collect turns a batch into one
 `Collected` envelope list. Runtime port values flow between Cards independently
 of their derivation inputs.
 
-Set `exports` to publish Nix values to guaranteed downstream Cards. A downstream
+Set `exports` in a Code Card to publish Nix values to guaranteed downstream Cards. A downstream
 definition reads them as `inputs.<card_id>.<attr>`. For example, C can see both
 A and B in `A → B → C`. A subgraph upstream appears as `inputs.<subgraph Card id>`,
 holding the merged exports of the inner Cards wired to its outputs; inner ids
 never appear outside, and Cards inside a child project receive no parent `inputs`.
-Merge passes on only the exports all its inputs share, Collect those of the Card
-it collects from, and feedback wires and Drafts nothing. See
+Merge passes on only the exports all its inputs share. Collect and Checkpoint
+pass on the exports of their source. Feedback wires, Triggers and Drafts
+expose nothing. See
 [Nix inputs across Cards](Reference.md#nix-inputs-across-cards).
 
 ### Data fixed by Nix
@@ -381,7 +427,7 @@ Use a hash-pinned Nix fetch for immutable data. Share the store path through
 a Nix export and reference it from the consuming Card build to include it
 in that runtime closure. Bundle local files in the source or grant access
 with `grants.hostPaths`. To share files produced during execution, create
-an artifact during the Card call and return its UUID in an output.
+an [artifact](#artifacts) during the Card call and return it in a `tsugumi.Artifact` field.
 
 ### Reading a merge output
 

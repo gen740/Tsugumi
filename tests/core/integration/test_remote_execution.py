@@ -7,13 +7,16 @@ pointing to that worker's dedicated writable authorized-keys file.
 Use tsugumi-test-env and pytest -m environment.
 """
 
+import base64
 import errno
+import hashlib
 import json
 import os
 import secrets
 import shutil
 import socket
 import socketserver
+import ssl
 import struct
 import tempfile
 import subprocess
@@ -42,6 +45,7 @@ from projects import (
     write_nix_project,
 )
 from Tsugumi.Data.CardState import CardState
+from Tsugumi.Data.PrefetchBatch import PrefetchBatchT
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.LogStream import LogStream
@@ -131,6 +135,9 @@ def remote_daemon(tmp_path, request, remote_store_seed):
         subprocess.run(["cp", "-al", remote_store_seed / "nix/store", store / "nix/store"], check=True)
         shutil.copytree(remote_store_seed / "nix/var", store / "nix/var", symlinks=True)
     env = {**os.environ, "TSUGUMI_REMOTE_STATE_DIR": str(state)}
+    if "prefetch_origin" in request.fixturenames:
+        cert, _ = request.getfixturevalue("prefetch_origin")
+        env["NIX_SSL_CERT_FILE"] = env["SSL_CERT_FILE"] = str(cert)
     # The listener's private socket defaults to a path inside its state folder,
     # which under pytest's temporary folder can exceed the socket path limit.
     sockets = tempfile.TemporaryDirectory(prefix="w-", dir=os.environ.get("TSUGUMI_SOCKET_DIR", "/tmp"))
@@ -408,6 +415,61 @@ def check_success(client, run_id, name, system):
     return summary
 
 
+@pytest.fixture
+def prefetch_origin(tmp_path):
+    if not os.environ.get("TSUGUMI_REMOTE_TEST_DAEMON"):
+        pytest.skip("requires a disposable worker store")
+    cert = tmp_path / "archive.crt"
+    key = tmp_path / "archive.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ED25519", "-nodes", "-days", "1",
+                    "-subj", "/CN=archive", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True,
+                   env={**os.environ, "OPENSSL_CONF": "/dev/null"})
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    data = b"observation fixture\n"
+
+    class Archive(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Archive) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield cert, (f"https://127.0.0.1:{server.server_port}/sample.fits", data)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_remote_prefetch_writes_the_worker_build_store(
+        tmp_path, core_factory, prefetch_origin, remote_broker):
+    _, (url, data) = prefetch_origin
+    client = core_factory().connect()
+    job = secrets.token_hex(32)
+
+    def request(**fields):
+        batch = PrefetchBatchT(jobId=job, **fields)
+        return client.call("PrefetchRequest", worker="remote-test", batch=batch).page
+
+    page = request(urls=[url])
+    deadline = time.monotonic() + TIMEOUT
+    while page.completed < page.total and time.monotonic() < deadline:
+        time.sleep(0.1)
+        page = request()
+    assert page.completed == 1 and not page.failed, text(page.entries[0].error)
+    pin, = page.entries
+    assert text(pin.name) == "sample.fits"
+    assert text(pin.hash) == "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode()
+    file, = (tmp_path / "daemon-state/store/nix/store").glob("*-sample.fits")
+    assert file.read_bytes() == data
+
+
 def test_remote_probe_selects_worker_and_can_be_remeasured(
         secret_project, project, core_factory, remote_broker):
     definition = {
@@ -626,6 +688,11 @@ def test_remote_card_roundtrip_and_reconnect(project, core_factory, remote_broke
     run = wait_run(client, run_id)
     assert run.state == RunState.succeeded, run.failure and text(run.failure.diagnostic)
     check_success(client, run_id, "slow", system)
+    probe = client.call("ProbeRequest", baseRev=client.call("ProjectInspectRequest").rev,
+                        card=path("slow"), runId=run_id, script="input_json in")
+    assert not probe.failure, (text(probe.output), text(probe.failure.diagnostic))
+    assert text(probe.worker) == "remote-test"
+    assert json.loads(text(probe.output)) == {"value": "remote-input-roundtrip"}
 
 
 def test_remote_display_is_live_and_leaves_no_result_file(project, core_factory, remote_traffic, remote_gates):

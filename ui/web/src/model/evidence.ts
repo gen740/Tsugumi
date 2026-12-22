@@ -1,7 +1,7 @@
 import { validName } from './names'
 /** Project-local evidence addresses. Never accept hosts, project paths or arbitrary query fields. */
 export type Evidence = { kind: 'card' | 'run' | 'log' | 'artifact'; card?: string[]; run?: string; invocation?: bigint; stream?: 'output' | 'build' | 'journal'; offset?: bigint; artifact?: string; member?: string; file?: string; lineStart?: number; lineEnd?: number }
-const runNumber = /^[1-9][0-9]{0,18}$/
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 const uint = (v: string | null): bigint | undefined => v !== null && /^(0|[1-9][0-9]*)$/.test(v) && BigInt(v) <= 18446744073709551615n ? BigInt(v) : undefined
 export const isEvidence = (href: string) => /^(card|run|log|artifact):/i.test(href)
 export function parseEvidence(href: string): Evidence | undefined {
@@ -24,13 +24,13 @@ export function parseEvidence(href: string): Evidence | undefined {
     return { kind, card: parts, file, lineStart, lineEnd }
   }
   if (kind === 'artifact') {
-    if (fragment !== undefined || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(address) || [...q.keys()].some(k => k !== 'path')) return
+    if (fragment !== undefined || !uuid.test(address) || [...q.keys()].some(k => k !== 'path')) return
     const member = q.get('path') ?? undefined
     if (member !== undefined && (/[\\\x00-\x1f]/.test(member) || member.split('/').some(p => !p || p === '.' || p === '..'))) return
     return { kind, artifact: address.toLowerCase(), member }
   }
   const run = parts.shift()!
-  if (!runNumber.test(run) || BigInt(run) > 9223372036854775807n) return
+  if (!uuid.test(run) || run !== run.toLowerCase()) return
   if (parts.length && !card(parts)) return
   if (kind === 'run') {
     if (query !== undefined || fragment !== undefined && (!parts.length || !uint(fragment))) return

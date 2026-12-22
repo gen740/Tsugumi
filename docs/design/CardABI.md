@@ -66,9 +66,11 @@ schema IDs and bytes. Skipped members are absent.
 
 ## Artifacts
 
-Include `tsugumi/artifact.fbs` to use `tsugumi.Artifact` in a port schema.
-It holds a 16-byte random UUID. An artifact ID can travel in any value.
-Core and the SDK pass the port envelope without a separate artifact list.
+Include `tsugumi/artifact.fbs` and declare artifact references as
+`tsugumi.Artifact` in the port schema. Its `id` field is a
+[`tsugumi.ArtifactId`](../../protocol/artifact.fbs), a 16-byte random UUID.
+The SDK exposes the artifact in the Card's language. The port envelope
+carries the value without a separate artifact list.
 
 `artifact_create(host, flags, &id, &path)` returns a new UUID and a writable
 directory. The worker seals its contents read-only at call completion.
@@ -86,6 +88,22 @@ The history label `<invocation sequence>.<counter>` identifies where an artifact
 came from. APIs and evidence links use the UUID. See
 [artifact access](SandboxContract.md#artifact-access) and
 [storage and retention](../RunHistory.md#keep-and-open-artifacts).
+
+### Artifact references in Experiment Mode
+
+Core tracks references that the port's FlatBuffers schema exposes as
+`tsugumi.ArtifactId`, including those inside nested `tsugumi.Artifact` fields.
+It compares these input references by the hash of the sealed directory tree.
+Before reusing a recorded result, it checks that the referenced artifacts in
+the current inputs and recorded outputs are available and intact. A failed
+check rules out reuse. Reuse preserves the recorded output UUIDs.
+
+A Card can also carry a UUID in a string or a `[ubyte]` field. Core treats
+those values as ordinary data, even when the bytes encode another FlatBuffer.
+An expired UUID inside them cannot prevent reuse. The Card author is
+responsible for resolving such IDs and handling their expiry. For a binary
+payload that depends on a file, declare a separate `tsugumi.Artifact` field
+alongside the payload so Core can track the reference.
 
 ## Effects and their lifetimes
 

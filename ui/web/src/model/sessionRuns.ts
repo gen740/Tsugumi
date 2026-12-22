@@ -42,6 +42,7 @@ export abstract class SessionRuns extends SessionViews {
       this.runBatches = new Map()
       this.cardStates = new Map()
       this.timeline = []
+      this.timelineByCard.clear()
       this.checkpoints = []
     }
     if (previousId !== this.currentRunId || !this.runActive || status?.state === D.RunState.cancelling)
@@ -57,6 +58,7 @@ export abstract class SessionRuns extends SessionViews {
   batchHistoryRevision = 0
   private runBatches = new Map<CardKey, R.RunBatchT>()
   timeline: TimelineEntry[] = []
+  private readonly timelineByCard = new Map<CardKey, Map<bigint, TimelineEntry>>()
   /** The checkpoints the current run reached, in the order reached. */
   checkpoints: Checkpoint[] = []
   /** Browser clock minus core clock (ms): the smallest difference seen. */
@@ -119,7 +121,7 @@ export abstract class SessionRuns extends SessionViews {
   }
 
   /** What a Card's invocation says about the Card, from a notification or from the run's record. */
-  private noteInvocation(inv: R.InvocationSummaryT, includeRecordings = true) {
+  private noteInvocation(inv: R.InvocationSummaryT, includeRecordings = true, stages = stageRecords(inv.stages)) {
     const k = key(segs(inv.card))
     const prev = this.cardStates.get(k)
     const n = inv.invocation ?? 0n
@@ -136,7 +138,7 @@ export abstract class SessionRuns extends SessionViews {
         transfer: (inv.state === D.CardState.running || inv.state === D.CardState.preparing) && inv.transferDirection !== D.TransferDirection.none && inv.transferDone < inv.transferTotal
           ? L('ファイル転送: {0} ({1}/{2} bytes)', s(inv.transferName), String(inv.transferDone), String(inv.transferTotal)) : undefined,
         // Each notification carries the invocation's stages so far.
-        stages: stageRecords(inv.stages), cached: !!inv.buildCached,
+        stages, cached: !!inv.buildCached,
         recordedInputs: new Set(includeRecordings ? inv.recordedInputs.map(s) : []),
         recordedOutputs: new Set(includeRecordings ? inv.recordedOutputs.map(s) : []),
         sent, sentInRun: new Set([...(prev?.sentInRun ?? []), ...sent]),
@@ -144,6 +146,7 @@ export abstract class SessionRuns extends SessionViews {
         readyAt: inv.readyAt !== null ? Number(inv.readyAt) : undefined,
       })
     }
+    return k
   }
 
   private noteBatch(batch: R.RunBatchT) {
@@ -203,10 +206,11 @@ export abstract class SessionRuns extends SessionViews {
         }
         // Recovery also publishes events for runs already in history.
         if (s(e.runId) !== this.currentRunId) break
-        this.noteInvocation(inv)
+        const stages = stageRecords(inv.stages)
+        const card = this.noteInvocation(inv, true, stages)
         const lastStart = inv.stages.length ? inv.stages[inv.stages.length - 1].start : null
         this.sampleClock(inv.endedAt ?? (inv.state === D.CardState.running ? lastStart : null))
-        this.recordTimeline(key(segs(inv.card)), inv)
+        this.recordTimeline(card, inv, stages)
         break
       }
       case R.RunEventValue.RunBatchChanged: {
@@ -238,32 +242,50 @@ export abstract class SessionRuns extends SessionViews {
     }
   }
 
-  private recordTimeline(k: CardKey, inv: R.InvocationSummaryT) {
+  private recordTimeline(k: CardKey, inv: R.InvocationSummaryT, stages: TimelineEntry['stages']) {
     const n = inv.invocation ?? 0n
-    const stages = stageRecords(inv.stages)
     const st = inv.startedAt !== null ? Number(inv.startedAt) : undefined
     const en = inv.endedAt !== null ? Number(inv.endedAt) : undefined
-    const i = this.timeline.findIndex((t) => t.card === k && t.invocation === n)
-    if (i >= 0) {
-      const e = this.timeline[i]
-      this.timeline[i] = { ...e, state: inv.state, startedAt: st ?? e.startedAt, endedAt: en ?? e.endedAt, stages: stages.length ? stages : e.stages }
-      this.timeline = [...this.timeline]
+    let entries = this.timelineByCard.get(k)
+    if (!entries) this.timelineByCard.set(k, entries = new Map())
+    const entry = entries.get(n)
+    if (entry) {
+      entry.state = inv.state
+      if (st !== undefined) entry.startedAt = st
+      if (en !== undefined) entry.endedAt = en
+      if (stages.length) entry.stages = stages
     } else {
-      this.timeline = [...this.timeline, { card: k, invocation: n, state: inv.state, startedAt: st, endedAt: en, stages }]
+      const next = { card: k, invocation: n, state: inv.state, startedAt: st, endedAt: en, stages }
+      entries.set(n, next)
+      this.timeline.push(next)
     }
   }
 
   hostPathPrompt?: { scope: string; name: string }
 
   async run(card: string[], propagate: boolean, reuseRecorded?: boolean) {
-    await this.finishDraftEdit()
-    if (this.inlineDraft) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: L('変更を保存できないため実行できません。') })
     const client = this.client
-    if (!client) throw new RPCError('disconnected', L('接続していません'))
-    if (this.dirty) await this.save()
-    if (this.dirty) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: this.saveError ?? L('変更を保存できないため実行できません。') })
+    if (!this.connected || !client) throw new RPCError('disconnected', L('接続していません'))
+    // The last edit can succeed even if an earlier one failed. Capture all
+    // pending edits before waiting for a Draft or yielding to other writers.
+    const pending = this.pendingOperations.slice()
+    const draft = this.inlineDraft?.revision
+    const trigger = card.length === 1 && this.kind(key(card)) === 'trigger'
+    let baseRev = this.rev
+    if (draft) await this.finishDraftEdit()
+    for (const edit of pending) {
+      const { rev } = await edit
+      if (rev == null) throw new RPCError('protocol', L('変更を保存できないため実行できません。'))
+      baseRev = rev
+    }
+    if (draft?.savedRev != null && draft.savedRev > baseRev) baseRev = draft.savedRev
+    if (!this.connected || this.client !== client) throw new RPCError('disconnected', L('接続していません'))
+    if (this.dirty || this.inlineDraft) throw new RPCFailure({ kind: D.FailureKind.validation_failed, diagnostic: L('変更を保存できないため実行できません。') })
+    if (this.rev !== baseRev || (trigger && (!this.instance(key(card)) || this.kind(key(card)) !== 'trigger'))) {
+      throw new RPCFailure({ kind: D.FailureKind.revision_conflict, diagnostic: L('保存中にプロジェクトが変更されました。内容を確認して、もう一度実行してください。') })
+    }
     try {
-      const accepted = await client.run(this.rev, uuid(), card, propagate, 'ui', reuseRecorded)
+      const accepted = await client.run(baseRev, uuid(), card, propagate, 'ui', reuseRecorded)
       // A fast or empty run may already have reported newer state.
       if (this.currentRunId !== sOpt(accepted.run?.runId)) {
         this.runStatus = accepted.run ?? undefined

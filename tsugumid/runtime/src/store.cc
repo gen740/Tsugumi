@@ -636,10 +636,8 @@ Store::Staged Store::stage(const std::vector<ChangeIn>& changes,
         if (!Document::is_lock_file(c.path) || !writable(opts_.root, c.path))
           throw Failed(FailureKind::invalid_path,
                        "invalid lock path " + c.path);
-        const auto project = c.path.substr(0, c.path.size() - 4) + "json";
-        if (project == "tsugumi.json" || base->sources.contains(project))
-          check_disk_unchanged(*base, {{project, std::nullopt}});
-        check_disk_unchanged(*base, {{c.path, std::nullopt}});
+        check_disk_unchanged(*base, {{"tsugumi.json", std::nullopt},
+                                     {c.path, std::nullopt}});
         const auto old = base->sources.find(c.path);
         const auto expected = old == base->sources.end()
                                   ? std::nullopt
@@ -790,12 +788,6 @@ Store::Staged Store::stage(const std::vector<ChangeIn>& changes,
       }
     }
   }
-  for (const auto& [path, _] : doc->sources)
-    if (path != "tsugumi.lock" && Document::is_lock_file(path) &&
-        !doc->sources.contains(path.substr(0, path.size() - 4) + "json"))
-      throw Failed(FailureKind::invalid_document,
-                   path + " has no project document");
-
   // Sources under a definition need the definition in the final document.
   for (const auto& [path, _] : doc->sources) {
     if (!path.starts_with("definitions/")) continue;

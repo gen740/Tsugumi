@@ -33,6 +33,9 @@ struct Spec {
 
 // Starts the child in its own process group. Throws on failure.
 pid_t spawn(const Spec& spec);
+// Resolve an executable using only absolute PATH entries.
+auto executable(const std::string& name, const std::string& path)
+    -> std::string;
 // This process's own environment as Spec::env entries, for a child that is
 // meant to inherit it.
 auto inherited_env() -> std::vector<std::string>;

@@ -218,6 +218,8 @@ class Builder {
 
   std::shared_ptr<Resolution> run() {
     res_ = std::make_shared<Resolution>();
+    for (const auto* entry : *doc_.project().nixPath())
+      res_->nix_path.push_back({entry->name()->str(), entry->url()->str()});
     scope(doc_.project(), "", {}, 0);
     connect_all();
     res_->incoming.resize(res_->nodes.size());
@@ -341,9 +343,15 @@ class Builder {
   void load_catalog(Node& n) {
     std::string rel = n.def_dir + "_outputs.fbs";
     if (!doc_.sources.contains(rel)) {
-      if (n.kind == CardType::Code)
+      // Wiring must be available before Nix evaluation. A Code Card can
+      // omit the catalog only if its definition evaluates to run = null.
+      if (doc_.sources.contains(n.def_dir + "default.nix")) {
+        n.nix_only = true;
+        n.outputs.push_back({"out", false, types::empty_type()});
+      } else {
         n.exec_diags.push_back(
             diag(n.path, Code::missing_outputs, rel + " is missing", true, rel));
+      }
       return;
     }
     // Included definition schemas participate in the same cache key.
@@ -395,10 +403,6 @@ class Builder {
   // ("externals/<p>/", nested further inside its own externals).
   void scope(const D::Project& project, const std::string& prefix,
              const CardPath& scope_path, int depth) {
-    std::vector<NixPathEntry> sources;
-    for (const auto* entry : *project.nixPath())
-      sources.push_back({entry->name()->str(), entry->url()->str()});
-
     for (const auto* card : *project.canvas()->cards()) {
       const auto id = card->id()->str();
       Node n;
@@ -406,7 +410,6 @@ class Builder {
       n.path.push_back(id);
       n.def_dir = prefix + "definitions/" + id + "/";
       n.project_dir = prefix;
-      n.nix_path = sources;
       const DefinitionDoc* def = nullptr;
       if (prefix.empty()) {
         auto it = doc_.definitions.find(id);
@@ -436,8 +439,13 @@ class Builder {
           load_catalog(n);
           break;
         case CardType::Trigger:
-          n.outputs.push_back(
-              {"out", false, types::empty_type()});
+          if (doc_.sources.contains(n.def_dir + "default.nix"))
+            n.exec_diags.push_back(diag(
+                n.path, Code::invalid_setting,
+                "A Trigger cannot have default.nix. Move its exports to a "
+                "connected Code Card with run = null.",
+                true, n.def_dir + "default.nix"));
+          n.outputs.push_back({"out", false, types::empty_type()});
           break;
         case CardType::Merge:
           n.outputs = {{"out", false, nullptr}};
@@ -812,8 +820,7 @@ class Builder {
                            : own[source]);
       }
       switch (node.kind) {
-        case CardType::Code:
-        case CardType::Trigger: {
+        case CardType::Code: {
           Exposed references;
           for (auto& wire : wires)
             for (auto& [name, targets] : wire)
@@ -855,7 +862,7 @@ class Builder {
           }
           break;
         default:
-          // Drafts expose nothing; a subgraph's wires end on its inner Cards.
+          // Triggers and Drafts expose nothing. Subgraph wires end on inner Cards.
           break;
       }
     }

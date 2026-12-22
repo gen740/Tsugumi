@@ -50,6 +50,19 @@ def test_full_run_schedules_only_supported_jobs():
     assert checks(None)["aarch64-linux"] == {"vm"}
 
 
+def test_result_waits_for_every_selected_job():
+    # GitHub exposes only direct dependencies in the result job's needs.
+    # Every boolean in the selector is looked up there by its exact key.
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    jobs = workflow.split("\njobs:\n", 1)[1]
+    result = jobs.split("\n  result:\n", 1)[1]
+    needs = re.search(r"^    needs: \[([^\]]+)\]", result, re.MULTILINE)
+    assert needs
+    expected = (set(selection.select()) - {"matrix"}) | {"changes", "static"}
+    assert {key.strip() for key in needs[1].split(",")} == expected
+    assert set(re.findall(r"^  ([\w-]+):$", jobs, re.MULTILINE)) == expected | {"result"}
+
+
 def test_changed_paths_produce_only_selected_matrix_entries():
     assert not selection.select(["README.md"])["platform"]
     assert checks(["ui/macos/Package.swift"]) == {"aarch64-darwin": {"swift"}}
@@ -58,6 +71,18 @@ def test_changed_paths_produce_only_selected_matrix_entries():
     assert selection.select(["pack/build.sh"])["pack-native"]
     assert not selection.select(["pack/build.sh"])["vm"]
     assert checks(["tests/core/agent/project_rpc_test.cc"])["aarch64-linux"] == {"vm"}
+
+    assert selection.select()["qt"]
+    assert not selection.select(["ui/macos/Package.swift"])["qt"]
+    for path in ("ui/qt/Workflow.qml", "ui/qt/CMakeLists.txt"):
+        assert selection.select([path])["qt"]
+        assert checks([path]) == {"x86_64-linux": {"qt"}}
+    for path in (
+        "docs/assets/tsugumi-icon.svg", "ui/shared/i18n/en.json", "protocol/layout_document.fbs",
+        "hostd/agent/Shared/agent.json", "cli/src/desktop.cc", "cli/src/desktop_events.cc",
+        "util/src/wire_geometry.cc", "util/include/tsugumi/util/wire_geometry.hh",
+    ):
+        assert "qt" in checks([path])["x86_64-linux"]
 
     boundary = selection.select(["ui/web/scripts/check-boundaries.mjs"])
     assert boundary["web-typecheck"] and not boundary["platform"]
@@ -181,7 +206,7 @@ def test_demos_pin_selects_demo_consumers_without_unrelated_jobs(tmp_path, monke
     assert paths == [selection.DEMOS_PIN]
     assert selection.select(paths)["docs"]
     assert checks(paths) == {
-        "x86_64-linux": {"agent-rpc", "rpc", "adapters", "web-contracts", "demos"},
+        "x86_64-linux": {"agent-rpc", "rpc", "adapters", "web-contracts", "demos", "qt"},
         "aarch64-darwin": {"demos"},
     }
 

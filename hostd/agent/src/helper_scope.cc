@@ -469,7 +469,9 @@ auto HelperScope::FailureResult(const std::string& result,
     return filtered;
   };
   const auto envelope = json::Object(result);
-  const auto failure = json::Object(json::Get(envelope, "value", "{}"));
+  auto value = json::Object(json::Get(envelope, "value", "{}"));
+  const bool probe = json::Text(envelope, "reply") == "ProbeResult";
+  const auto failure = probe ? json::Object(value.at("failure")) : value;
   json::Members safe;
   for (const auto* key : {"kind", "current_rev", "retry_after_ms"})
     if (failure.contains(key)) safe[key] = failure.at(key);
@@ -484,6 +486,11 @@ auto HelperScope::FailureResult(const std::string& result,
     args.push_back(json::Encode(arg));
   }
   if (failure.contains("args")) safe["args"] = json::Encode(args);
+  if (probe) {
+    value["failure"] = json::Encode(safe);
+    return json::Encode(json::Members{{"reply", json::Quote("ProbeResult")},
+                                      {"value", json::Encode(value)}});
+  }
   return json::Encode(json::Members{{"reply", json::Quote("Failure")},
                                     {"value", json::Encode(safe)}});
 }
@@ -808,6 +815,12 @@ auto HelperScope::Check(const std::string& tool, const json::Members& args,
     const auto found = runs_started_.find(json::Text(args, "run_id"));
     if (found == runs_started_.end()) Deny("unowned run");
     RequireRun(found->second);
+    return;
+  }
+  if (tool == "probe") {
+    const auto path = Card(json::Get(args, "card", "{}"));
+    Require(path, false);
+    RequireRun(path);
     return;
   }
   if (tool == "run" ||

@@ -74,6 +74,7 @@ table Device {
 
 table Project {
   name:string (required);
+  /// Only the root declares sources. Use [] on nested canvases.
   nixPath:[NixPathEntry] (required);
   /// Additional literal project-relative files or folders kept in Tsugumi's
   /// own project versions (not git).

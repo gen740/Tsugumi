@@ -42,6 +42,8 @@ try {
   await import(pathToFileURL(path.join(dir, 'dawnInstance.mjs')).href)
   await import(pathToFileURL(out).href)
   if (process.env.TSUGUMI_CHROMIUM) {
+    const { checkGraphInChromium } = await import('../tests/graphBrowser.mjs')
+    await checkGraphInChromium(process.env.TSUGUMI_CHROMIUM, web, dir)
     const { checkLogInChromium } = await import('../tests/logBrowser.mjs')
     const { checkCardViewsInChromium, checkDawnWorkerInChromium } = await import('../tests/cardViewsBrowser.mjs')
     await checkLogInChromium(process.env.TSUGUMI_CHROMIUM, web, dir)

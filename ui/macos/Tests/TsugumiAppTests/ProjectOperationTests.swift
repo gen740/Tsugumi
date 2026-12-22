@@ -111,6 +111,34 @@ import TsugumiTestSupport
     }
   }
 
+  @Test(arguments: [false, true])
+  func runCannotFollowAnotherWriterOrConnection(reconnect: Bool) async throws {
+    let (session, dir) = try session()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let endpoint = try #require(URL(string: "ws://127.0.0.1:0"))
+    session.client = RPCClient(endpoint: endpoint)
+    session.operateProject = { [unowned session] request in
+      let mine = delta(0, request.opId, "mine")
+      session.applyDelta(mine)
+      if reconnect {
+        session.client = RPCClient(endpoint: endpoint)
+      } else {
+        session.applyDelta(delta(1, "other", "other"))
+      }
+      return result(mine)
+    }
+    session.edit { $0.setProjectField("name", .string("mine")) }
+    do {
+      try await session.run(card: ["start"], propagate: true)
+      Issue.record("Started on a different revision or connection")
+    } catch RPCError.disconnected {
+      #expect(reconnect)
+    } catch let failure as RPCFailure {
+      #expect(!reconnect && failure.kind == .revisionConflict)
+    }
+    #expect(session.rev == (reconnect ? 1 : 2))
+  }
+
   @Test func undoWaitsForPendingReplyAndRevisionGap() async throws {
     let (session, dir) = try session()
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -305,17 +333,16 @@ import TsugumiTestSupport
     calls.continuation.finish()
   }
 
-  @Test func lockUpdatesUseTheSelectedScopeWithoutAnUndoReceipt() async throws {
+  @Test func lockUpdatesUseTheRootWithoutAnUndoReceipt() async throws {
     let (session, dir) = try session()
     defer { try? FileManager.default.removeItem(at: dir) }
     let bytes = #"{"entries":[{"name":"science","url":"github:owner/repo","rev":"abcdef1234567890abcdef1234567890abcdef12","narHash":"sha256-example"}]}"#
     var calls = 0
     session.operateProject = { request in
       let body = try #require(request.body?.value as? Tsugumi_Host_ProjectUpdateNixPathLockT)
-      #expect(body.projectPath == (calls == 0 ? nil : "externals/sub"))
       #expect(body.name == (calls == 0 ? "science" : nil))
       let lock = Tsugumi_RPC_SourceInfoT()
-      lock.path = calls == 0 ? "tsugumi.lock" : "externals/sub/tsugumi.lock"
+      lock.path = "tsugumi.lock"
       lock.document = Array(bytes.utf8)
       calls += 1
       let delta = self.delta(session.rev, request.opId, "old")
@@ -325,11 +352,11 @@ import TsugumiTestSupport
       result.operationData = []
       return result
     }
-    try await session.updateNixPathLock(prefix: "", name: "science")
-    try await session.updateNixPathLock(prefix: "externals/sub/")
+    try await session.updateNixPathLock(name: "science")
+    try await session.updateNixPathLock()
     let parsed = try JSONValue.parse(bytes)
-    #expect(session.nixPathLock(prefix: "") == parsed)
-    #expect(session.nixPathLock(prefix: "externals/sub/") == parsed)
+    #expect(session.nixPathLock() == parsed)
+    #expect(calls == 2)
     #expect(session.undoStack.isEmpty)
   }
 

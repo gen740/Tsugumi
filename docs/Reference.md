@@ -9,14 +9,14 @@ A `tsugumi.json` that is valid except that it leaves out run settings (`runWorke
 | Path | What it holds |
 | --- | --- |
 | `tsugumi.json` | The project's settings and canvas (below). |
-| `tsugumi.lock` | The pins of the `nixPath` sources. |
+| `tsugumi.lock` | One root lock pins the Nix sources for every canvas. |
 | `layout.bin` | Positions, groups and other presentation of the canvas. |
 | `definitions/<id>/` | One folder per Card: `_card.json`, `README.md`, `_comments.json` and the Card's sources. |
 | `notes/<id>.md` | Canvas notes. |
 | `skills/` | The project's Skills for the Agent. |
 | `templates/` | The project's [templates](CardGuide.md#templates). |
 | `sounds/` | The project's sound files for [checkpoints](Usage.md#checkpoints) and view notifications: `.wav`, `.aif`, `.aiff`, `.caf`, `.mp3` or `.m4a`, in subfolders too. A sound is named by its project-relative path, such as `sounds/bell.wav`. |
-| `externals/<id>/` | Embedded child projects, each with the same layout. |
+| `externals/<id>/` | Editable subgraphs sharing the root Nix search path and lock. |
 | `.tsugumi/` | The core's own state: run history, run data and caches. Never versioned. |
 
 All of these except `.tsugumi/` are versioned with the project, with no `trackedPaths` entry ([Versions](Versions.md)).
@@ -26,7 +26,7 @@ All of these except `.tsugumi/` are versioned with the project, with no `tracked
 | Field | Meaning |
 | --- | --- |
 | `name` | The project name. |
-| `nixPath` | A list of `{name, url}` declarations for Nix search paths. The matching pins live in `tsugumi.lock`. |
+| `nixPath` | The root list of `{name, url}` declarations. Use `[]` in nested canvases. |
 | `trackedPaths` | Extra literal paths relative to the project root to keep in Tsugumi's own project versions. The Agent reads these files, and its shell sees them as read-only copies. This setting does not change Git tracking. |
 | `agentExclude` | Files and directories hidden from the Agent. Project creation writes the host's project default when it uses a host. |
 | `recordLogs` | Whether to retain each invocation's output (its stdout and stderr, one stream in write order). |
@@ -81,11 +81,11 @@ Each `definitions/<card id>/_card.json` uses the fields for its type. **R** mean
 - `notification` is what a checkpoint tells the person when a run reaches it: `title` (`""` uses the Card's title, at most 256 bytes), `body` (at most 4096 bytes) and `sound` (`""`, a preset name or the project-relative path of a sound file in the project's `sounds/` folder, such as `sounds/bell.wav`). `title` and `body` take `${input}` and `${input.a.b}` ([Checkpoints](design/Workflow.md#checkpoints)).
 - `secrets` lists the names of credentials provided to the process by hostd as environment variables. The project stores the names only.
 
-## Child projects
+## Nested canvases
 
-A subgraph Card with id `<id>` embeds the project at `externals/<id>/`. A nested subgraph repeats this structure inside its owning project's directory. Each subgraph Card owns its own child project. Renaming the Card moves the child project directory in the same transaction. Importing a project writes both `definitions/<id>/` and `externals/<id>/` together.
+A subgraph Card stores its canvas in `externals/<id>/`. Further nesting repeats the same structure. Importing a project creates an editable copy in `definitions/<id>/` and `externals/<id>/` in one transaction. Renaming the Card moves its canvas directory with it. Every Card uses the [root Nix declarations and pins](design/Nix.md#project-nix-search-path), including exports read from another canvas.
 
-The following are `invalid_document` load errors at every project level.
+The following are `invalid_document` load errors on any canvas.
 
 1. A Card on the canvas lacks its definition directory, or a definition directory has no corresponding Card on the canvas.
 2. A subgraph Card lacks `externals/<id>/tsugumi.json`.
@@ -97,10 +97,13 @@ Each Card definition requires a `README.md` beginning with front matter containi
 
 ## Nix `inputs` across Cards
 
-`inputs.<card_id>` holds the `exports` of an upstream Card at the same project level, and what that Card itself sees passes on downstream. Built-in Cards pass exports on as follows.
+A Code Card can publish Nix values with [`run = null;`](CardGuide.md#sharing-nix-definitions-without-a-worker). Omit `_outputs.fbs` in this case. Its only output is `out` of type `tsugumi.builtin.Empty`. A run derivation or run list requires `_outputs.fbs`.
 
-- **Subgraph**: a downstream Card sees `inputs.<subgraph Card id>`, which holds the exports of the inner Cards wired to the subgraph's boundary outputs. When several inner Cards feed boundary outputs, their attribute sets are merged, and the same attribute name from two of them is an evaluation error. Inner Card ids never appear outside, and Cards inside a child project receive no Nix inputs from the parent. Wires across project boundaries still carry runtime data.
+`inputs.<card_id>` holds the `exports` of an upstream Code Card at the same project level, and what that Card itself sees passes on downstream. Built-in Cards pass exports on as follows.
+
+- **Subgraph** exposes the exports of inner Cards wired to boundary outputs as `inputs.<subgraph Card id>`. When several Cards feed boundary outputs, their attribute sets are merged. Duplicate attribute names cause an evaluation error. Inner Card ids stay inside the subgraph. Wires entering it carry runtime data without exposing the outer canvas's Nix exports.
 - **Merge** exposes only the upstream exports common to all of its inputs.
 - **Collect** exposes the exports of the Card it collects from, and a **checkpoint** those of the Card it passes on.
 - A **feedback wire** exposes nothing, so a Card never depends on its own exports.
+- A **Trigger** sends `Empty` at runtime. It has no `default.nix` and adds no entry to Nix `inputs`.
 - A **Draft** exposes nothing.

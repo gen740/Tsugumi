@@ -1,14 +1,17 @@
 """Checkpoint Cards: reached, not reached, the expanded text and forwarding."""
 
 import flatbuffers
+import pytest
 
+from harness.fixtures import add_worker
 from harness.scenario import Project
-from projects import run_and_wait
+from projects import run_and_wait, start_run, wait_run_notification
 from test_rpc_scheduler import add_code, record, records
 from tsugumi_client import enum_name, path, text
 from Tsugumi.Data.DiagnosticCode import DiagnosticCode
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.RunState import RunState
+from Tsugumi.RPC.ExperimentReuse import ExperimentReuse
 from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.RunEventValue import RunEventValue
 
@@ -101,6 +104,54 @@ def test_whole_input_and_title_fallback(core_factory, project, tmp_path):
     assert text(point.title) == "mark"
     assert text(point.body) == 'got {"name": "a","epoch": 1,"metrics": {"loss": 0.5}} ${not.a.field} ${input.}'
     assert text(point.sound) == ""
+
+
+@pytest.mark.parametrize("record_io", ["on", "off"])
+def test_experiment_notifies_once_per_arrival_with_a_reused_source(core_factory, project, tmp_path, record_io):
+    c = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    add_worker(graph, "source", tmp_path / "source", [
+        {"op": "output", "port": "out", "type": "string", "value": "same"},
+    ], inputs=[{"name": "go"}], outputs="""
+        table Value { value:string; }
+        table Outputs { out:Value; unused:Value; }
+        root_type Outputs;
+    """)
+    graph.card("merge", {"type": "merge", "maxRuns": 2, "inputs": [{"name": "a"}, {"name": "b"}]})
+    graph.card("mark", dict(checkpoint("got ${input.value}"), maxRuns=2, recordIO=record_io))
+    graph.card("skipped", checkpoint("never"))
+    graph.connect("start", "out", "source", "go")
+    for port in ("a", "b"):
+        graph.connect("source", "out", "merge", port)
+    graph.connect("merge", "out", "mark", "in")
+    graph.connect("source", "unused", "skipped", "in").save(c)
+
+    def check_run(experiment):
+        run = start_run(c, "start", reuse_recorded=experiment)
+        assert wait_run_notification(c, run, timeout=30).state == RunState.succeeded
+        assert [r.state for r in records(c, run, "skipped")] == [CardState.skipped]
+        events = [n.value.value.checkpoint for n in list(c.notifications)
+                  if n.valueType == NotificationPayload.RunEvent and text(n.value.runId) == run
+                  and n.value.valueType == RunEventValue.RunCheckpointReached]
+        for points in (reached(c, run), events):
+            assert sorted((text(p.card.segments[0]), p.invocation, text(p.title)) for p in points) == [
+                ("mark", 1, "got same"), ("mark", 2, "got same")]
+        for invocation in (1, 2):
+            saved = record(c, run, "mark", invocation)
+            assert not saved.summary.reusedRun
+            assert saved.checkpoint.invocation == invocation
+            if record_io == "on":
+                assert bytes(saved.inputs[0].inlineBytes) == bytes(saved.outputs[0].inlineBytes)
+            else:
+                assert not saved.inputs and not saved.outputs
+        return run
+
+    first = check_run(False)
+    plan = c.call("RunPlanRequest", card=path("start"), previewReuse=True)
+    reasons = {text(row.card.segments[0]): row.reason for row in plan.experiment}
+    assert reasons["mark"] == reasons["skipped"] == ExperimentReuse.rerun_routing
+    replay = check_run(True)
+    assert text(record(c, replay, "source").summary.reusedRun) == first
 
 
 def test_a_checkpoint_after_a_failure_sends_and_records_nothing(core_factory, project, tmp_path):

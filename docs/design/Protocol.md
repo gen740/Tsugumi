@@ -15,7 +15,7 @@ The shared Unix and WebSocket transport limits each connection to 64 MiB of pend
 
 See [run recovery](RunStorage.md#interrupted-runs), [worker reconnection](RemoteWorker.md#host-authorization-and-following-a-run) and [checkout recovery](VersionRecords.md#checkout-journal-and-recovery) for process and transaction lifetimes.
 
-There are 55 requests.
+There are 57 requests.
 
 ## Connection
 
@@ -244,6 +244,8 @@ No fields.
 | [`Run`](#run) | RunAccepted | Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone. |
 | [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. |
 | [`RunStatus`](#runstatus) | RunStatus | Read a run's state: run_id, or omitted, the active run, else the latest started run. |
+| [`Probe`](#probe) | ProbeResult | Run a temporary Bash script against a Code Card's saved inputs with its locked nixpkgs and current params. No outputs, edits or Run. |
+| [`Prefetch`](#prefetch) | PrefetchResult | Start an approved HTTPS download batch on worker or page an existing job. |
 | [`WorkerProbeMeasure`](#workerprobemeasure) | WorkerProbeMeasurement | Replay the identified probe with the Card's current permissions. |
 
 ### RunPlan
@@ -266,6 +268,8 @@ No fields.
 | `propagate` | `bool` |  |  |
 | `inputs` | `[PackedRunInput]` |  | Starting values of a packed debug run. |
 | `reuse_recorded` | `bool` |  | Override recorded output reuse for this run. When omitted, a propagating run from a root trigger follows the project's reuseWorkflowOutputs setting. |
+| `from_run` | `string` |  | Supply the selected Code Card's connected inputs from this run. Ignored with no incoming wires. |
+| `invocation` | `uint64` |  | Input invocation in from_run. Defaults to the last recorded invocation. |
 
 ### RunCancel
 
@@ -278,6 +282,24 @@ No fields.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `run_id` | `string` |  |  |
+
+### Probe
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `base_rev` | `uint64` |  |  |
+| `card` | `CardPath` | yes |  |
+| `run_id` | `string` | yes |  |
+| `invocation` | `uint64` |  |  |
+| `script` | `string` | yes | Bash in fresh scratch. Use input_json PORT, $TSUGUMI_INPUTS/PORT/{value.bin,schema.bfbs,artifacts/0}, $TSUGUMI_PARAMS (JSON file) and show_png FILE (128 KiB). |
+| `pkgs` | `[string]` |  | Extra executable packages by nixpkgs attribute path, e.g. ["python3","jq"]. Includes Bash, coreutils and flatc. |
+
+### Prefetch
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `worker` | `string` | yes |  |
+| `batch` | `PrefetchBatch` | yes |  |
 
 ### WorkerProbeMeasure
 
@@ -615,7 +637,7 @@ Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticat
 | `ConversationCancelRequest` | `conversation_id: string` (required) |
 | `EventsRequest` | `conversation_id: string` (required), `after_seq: ulong`, `limit: uint` |
 | `ToolCatalogRequest` | None |
-| `ToolCallRequest` | `conversation_id: string` (required), `project_id: string`, `name: string` (required), `arguments_json: string` (required), `op_id: string` (required) |
+| `ToolCallRequest` | `conversation_id: string` (required), `project_id: string`, `name: string` (required), `arguments_json: string` (required), `op_id: string` (required), `scope: HelperScope` |
 | `DecisionResolveRequest` | `request_id: string` (required), `allow: bool` |
 | `DecisionListRequest` | `conversation_id: string`, `request_id: string`, `project_id: string`, `pending_only: bool`, `cursor: long` |
 | `ConversationSummarizeRequest` | `conversation_id: string` (required), `provider: Tsugumi.Service.ProviderSelection` |

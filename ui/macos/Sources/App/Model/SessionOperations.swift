@@ -6,9 +6,8 @@ import TsugumiRPC
 /// placed, removed), wires, Cards in Card, comments, canvas notes and groups.
 /// Each is one hostd operation; identifiers come from the core.
 extension ProjectSession {
-  func updateNixPathLock(prefix: String, name: String? = nil) async throws {
+  func updateNixPathLock(name: String? = nil) async throws {
     let update = Tsugumi_Host_ProjectUpdateNixPathLockT()
-    update.projectPath = prefix.isEmpty ? nil : String(prefix.dropLast())
     update.name = name
     try await operate(.projectupdatenixpathlock, body: update, record: false)
   }

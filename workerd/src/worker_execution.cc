@@ -142,7 +142,7 @@ auto run_invocation(const ReleaseWorker& release_worker,
     between_calls = false;
     auto outcome = worker.call_inputs(
         {invocation.inputs, invocation.outputs, invocation.timeout_ms,
-         stage_path, !reuse},
+         stage_path, !reuse, invocation.trial},
         id, invocation.cancel, deadline, open, invocation.on_progress);
     result.failure = std::move(outcome.failure);
     between_calls = true;

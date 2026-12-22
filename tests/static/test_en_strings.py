@@ -148,6 +148,12 @@ def test_product_strings_have_english_translations():
     for file, keys in json.loads(web).items():
         check(ROOT / file, set(keys))
 
+    # Qt also uses Japanese literals in menu models and CLI error messages.
+    for path in (ROOT / "ui/qt").iterdir():
+        if path.suffix in {".qml", ".cc"} and path.name != "tests.cc":
+            strings = re.findall(r'"([^"\n]*)"', path.read_text(encoding="utf-8"))
+            check(path, {s for s in strings if GENERATOR["JAPANESE"].search(s)})
+
     catalog = ROOT / "hostd/agent/Shared/agent.json"
     controls = json.loads(catalog.read_text(encoding="utf-8"))["guide"]["controls"]
     check(catalog, {control["label"] for control in controls})

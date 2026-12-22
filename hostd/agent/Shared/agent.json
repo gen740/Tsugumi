@@ -13,6 +13,7 @@
     "CardDependenciesRequest",
     "RunPlanRequest",
     "RunRequest",
+    "ProbeRequest",
     "RunCancelRequest",
     "RunStatusRequest",
     "RunHistoryRequest",
@@ -38,6 +39,11 @@
     "LayoutValidateRequest"
   ],
   "hostTools": [
+    {
+      "name": "prefetch",
+      "description": "Pin public HTTPS data in a Worker's Nix store. Start with urls or retry_failed after approval. Poll with job_id or export a manifest with base_rev. See reference:manage-research-data.md.",
+      "mutating": true
+    },
     {
       "name": "read",
       "description": "Read a project file, attached path, run, artifact, demo, bundled reference, or tool result. Text pages by line; images return as images."
@@ -70,16 +76,12 @@
     },
     {
       "name": "nix_path_lock_update",
-      "description": "Resolve nixPath declarations to their URLs' current revisions in tsugumi.lock. name: one declaration (others keep their pins); omitted: all, removing undeclared entries. Each declaration resolves on its own; failures are reported by name, and a URL without a revision or immutable URL is not locked. project_path: externals/<id>; omitted means the root.",
+      "description": "Update the project's single tsugumi.lock, shared by all nested Cards. Pass name for one root nixPath declaration or omit it for all and remove obsolete entries. Reports failures by name. A source requires a revision or immutable URL.",
       "mutating": true
     },
     {
       "name": "version_diff",
       "description": "Read a version's diff of tsugumi.json, Card definitions and code against its first parent or from_commit; data files and layout.bin are left out. Long diffs are truncated."
-    },
-    {
-      "name": "version_find",
-      "description": "List versions that changed card (newest first; kinds narrows the change kinds), their runs (whole and saved_inputs mark runs that settle a result) and the content hashes of observe's (default card) latest outputs in each, compared with the previous settling run: same, changed or unknown. limit: versions, default 10, max 30."
     },
     {
       "name": "tool_result_read",
@@ -142,7 +144,7 @@
   "runWait": {
     "description": "Returns state, active/finished Cards, and failed Card log tails."
   },
-  "saveNote": "PutDefinition keep_readme and keep_comments keep the existing files; PutSource base_hash guards replacement.",
+  "saveNote": "For a new Card, include PutDefinition.readme with front matter, e.g. \"---\\ntitle: Fit\\ndescription: Estimate the slope\\n---\\n\". To preserve existing files set keep_readme and keep_comments. PutSource needs base_hash when replacing a file.",
   "notForModels": [
     {
       "request": "ProjectSaveRequest",
@@ -174,10 +176,10 @@
   "draftRequest": {
     "root": "the root workflow",
     "child": "the child workflow {scope}",
-    "text": "Implement these Draft Cards in {where}, keeping their ids and matching their README and wires (see reference:cards.md). Save files and rebound wires together, verify with project.validate, run from the trigger Card, and read each result (run:<id>/<card>).\n{list}"
+    "text": "Implement these Draft Cards in {where}. Preserve their IDs and README files. Follow reference:cards.md to save sources and rebind wires together. Validate with tools (family project, action validate). If runnable, run from the root trigger in workflow mode and read each requested Card's result (run:<id>/<card>). Report any Cards that did not run.\n{list}"
   },
   "commentRequest": {
-    "text": "Apply the user's comments in {where} (ignore finding=true), keeping ids/wiring unless asked to add or split Cards. Implement any Draft per its comments. Resolve applied comments in _comments.json (\"resolved\": true, one-line \"resolution\" in the user's language) in the same save; leave others open and explain why. See reference:cards.md. Validate with project.validate, run what changed, and read each result (run:<id>/<card>).\n{list}"
+    "text": "Apply open requests on the listed Cards in {where}. Skip findings (finding=true) and resolved comments. Preserve IDs and wiring unless a request requires changes. For Drafts follow reference:cards.md. In the same save, mark only applied comments in _comments.json with \"resolved\": true and a one-line \"resolution\" in the user's language. Explain any remaining requests. Validate with tools (family project, action validate). For executable changes, run the affected work and read each result (run:<id>/<card>).\n{list}"
   },
   "delegateTool": {
     "name": "delegate",
@@ -521,6 +523,10 @@
         "name": "runs",
         "actions": [
           {
+            "name": "probe",
+            "tool": "probe"
+          },
+          {
             "name": "history",
             "tool": "run_history"
           },
@@ -549,6 +555,10 @@
       {
         "name": "sdk",
         "actions": [
+          {
+            "name": "prefetch",
+            "tool": "prefetch"
+          },
           {
             "name": "input_types",
             "tool": "input_types"
@@ -602,10 +612,6 @@
           {
             "name": "diff",
             "tool": "version_diff"
-          },
-          {
-            "name": "find",
-            "tool": "version_find"
           },
           {
             "name": "checkout",
@@ -681,6 +687,7 @@
       "project_validate",
       "run_plan",
       "run",
+      "probe",
       "run_status",
       "run_cancel",
       "run_history",

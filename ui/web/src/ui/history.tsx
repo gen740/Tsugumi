@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cardArtifactArchive } from '../model/artifactArchive'
 import { artifactHTML, canPreviewArtifactHTML } from '../model/artifactHTML'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { CardKey, key, path } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
 import { cardState, remoteExecutionLabel, runState } from '../model/cardRunState'

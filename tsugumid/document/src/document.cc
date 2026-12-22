@@ -119,12 +119,11 @@ bool Document::is_document_file(const std::string& rel) {
 
 auto Document::is_external_document_file(std::string_view path) -> bool {
   return path.starts_with("externals/") &&
-         (is_document_file(std::string(local_document_path(path))) ||
-          is_lock_file(path));
+         is_document_file(std::string(local_document_path(path)));
 }
 
 auto Document::is_lock_file(std::string_view path) -> bool {
-  return local_document_path(path) == "tsugumi.lock";
+  return path == "tsugumi.lock";
 }
 
 auto external_document_source(const std::string& path, std::string bytes,
@@ -137,7 +136,7 @@ auto external_document_source(const std::string& path, std::string bytes,
   auto check = [&](ParsedDocument parsed) {
     if (canonicalize) bytes = std::move(parsed.text);
   };
-  if (local == "tsugumi.lock") parse_project_lock(path, bytes);
+  if (Document::is_lock_file(path)) parse_project_lock(path, bytes);
   if (local == "tsugumi.json") check(parse_external_project(path, bytes));
   if (local.ends_with("/_card.json"))
     check(parse_card_json(stdfs::path(path).parent_path().filename().string(),
@@ -183,7 +182,7 @@ bool Document::is_source_area(const std::string& rel) {
 
 auto Document::classify_source_path(const std::string& rel) -> SourcePath {
   if (!fs::valid_relative_path(rel)) return SourcePath::Invalid;
-  if (is_document_file(rel) || is_lock_file(rel) ||
+  if (is_document_file(rel) || local_document_path(rel) == "tsugumi.lock" ||
       rel.starts_with(".tsugumi/") || rel == ".tsugumi" ||
       rel.contains(".tsugumi-tmp-"))
     return SourcePath::Protected;
@@ -430,7 +429,7 @@ auto parse_external_project(const std::string& rel, const std::string& text)
         invalid(rel + ": duplicate devices name " + std::string(name));
     }
   }
-  check_nix_path(p.nixPath(), rel);
+  if (rel == "tsugumi.json") check_nix_path(p.nixPath(), rel);
   check_tracked_paths(p, rel);
   check_limits(p, rel);
   check_graph_shape(*p.canvas(), rel + " canvas");
@@ -964,8 +963,7 @@ std::shared_ptr<Document> load_from_disk(const stdfs::path& root) {
           {{"path", std::string(area) + "/" + listing.links.front()}});
     for (const auto& f : listing.files) {
       std::string rel = std::string(area) + "/" + f;
-      if (!Document::is_source_area(rel) && !Document::is_lock_file(rel))
-        continue;
+      if (!Document::is_source_area(rel)) continue;
       const bool external = Document::is_external_document_file(rel);
       if (external || Document::is_note_file(rel)) {
         std::string bytes;

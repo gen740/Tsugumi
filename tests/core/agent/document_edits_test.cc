@@ -213,10 +213,10 @@ TEST(DocumentSubgraph, PreservesRunConditionsAndBothSidesOfBoundary) {
   const auto before = json::Object(root),
              outer = json::Object(edit.project_json),
              inner = json::Object(edit.external_json);
-  for (const auto* field : {"nixPath", "settings"}) {
-    EXPECT_EQ(before.at(field), inner.at(field));
-    EXPECT_EQ(before.at(field), outer.at(field));
-  }
+  EXPECT_EQ(inner.at("nixPath"), "[]");
+  EXPECT_EQ(outer.at("nixPath"), before.at("nixPath"));
+  EXPECT_EQ(before.at("settings"), inner.at("settings"));
+  EXPECT_EQ(before.at("settings"), outer.at("settings"));
   const auto graph = json::Object(inner.at("canvas"));
   const auto cards = json::Array(graph.at("cards"));
   std::map<std::string, json::Members> selected;

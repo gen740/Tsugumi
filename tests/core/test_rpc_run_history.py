@@ -4,6 +4,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import uuid
 from contextlib import closing
 from pathlib import Path
 
@@ -79,11 +80,11 @@ def test_run_pages_bound_encoded_size_for_large_histories(daemon, project):
     # 16 MiB in total and a 500-row page would exceed the 1 MiB page budget.
     daemon.stop()
     count = 5000
+    ids = [str(uuid.uuid4()) for _ in range(count)]
     target = "/".join(["card" * 16] * 56)
     with closing(sqlite3.connect(project / ".tsugumi/runs.sqlite")) as db, db:
         db.executemany("INSERT INTO runs(run_id,state,target,propagate,partial_run,uses_partial_result) VALUES(?,?,?,1,0,0)",
-                       ((str(i), RunState.succeeded, target) for i in range(1, count + 1)))
-        db.execute("UPDATE run_counter SET value=?", (count,))
+                       ((run_id, RunState.succeeded, target) for run_id in ids))
     client = daemon.start().connect()
     cursor = None
     seen = []
@@ -91,10 +92,10 @@ def test_run_pages_bound_encoded_size_for_large_histories(daemon, project):
         page = client.call("RunHistoryRequest", limit=500, **({"cursor": cursor} if cursor else {}))
         assert 0 < len(page.runs) < 500
         assert len(page.runs) * len(target) < 1 << 20
-        seen.extend(int(text(entry.status.runId)) for entry in page.runs)
+        seen.extend(text(entry.status.runId) for entry in page.runs)
         cursor = text(page.nextCursor)
         assert bool(cursor) == (len(seen) < count)
-    assert seen == list(range(count, 0, -1))
+    assert seen == ids[::-1]
 
 
 def test_run_pages_leave_large_failures_in_their_records(core_factory, project, tmp_path):

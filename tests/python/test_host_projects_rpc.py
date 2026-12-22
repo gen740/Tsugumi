@@ -317,13 +317,10 @@ def test_old_state_requires_confirmation_and_preserves_other_tables(host, databa
     assert call("SavedStateRequest", external=True) == {"code": FailureCode.permission_denied}
     if CLI.exists():
         env = dict(os.environ, TSUGUMI_HOST_STATE=str(state))
-        args = [str(CLI), "call", "SavedStateRequest"]
-        result = subprocess.run(args, env=env, capture_output=True, text=True, check=True, timeout=15)
-        assert json.loads(result.stdout) == status
-        denied = subprocess.run([*args, json.dumps({"database": database, "discard": affected})],
-                                env=env, capture_output=True, text=True, timeout=15)
-        assert denied.returncode == 1
-        assert json.loads(denied.stdout)["code"] == "permission_denied"
+        denied = subprocess.run([str(CLI), "tool", "agent_saved_state", json.dumps({
+            "database": database, "discard": affected})],
+            env=env, capture_output=True, text=True, timeout=15)
+        assert denied.returncode != 0
         preview = subprocess.check_output([str(CLI), "state"], env=env, text=True, timeout=15)
         assert f"tsugumi state discard {database} {' '.join(affected)}" in preview
         assert "fixture-private-value" not in preview
@@ -376,8 +373,8 @@ def test_only_the_person_can_move_old_project_state(host, tmp_path):
     env = dict(os.environ, TSUGUMI_HOST_STATE=str(state))
     def cli(*args):
         return subprocess.run([str(CLI), *args], env=env, capture_output=True, text=True, timeout=30)
-    seen = cli("call", "ShowRequest", json.dumps({"path": str(project), "browser": False}))
-    assert seen.returncode == 1 and json.loads(seen.stdout)["code"] == "stale_project_state"
+    seen = cli("tool", "project_inspect", "{}", "--project", str(project))
+    assert seen.returncode == 1 and json.loads(seen.stdout)["value"]["kind"] == "stale_project_state"
     blocked = cli("state", "--project", str(project))
     assert blocked.returncode == 1 and "tsugumi state move-aside" in blocked.stderr
     assert database.read_bytes() == old

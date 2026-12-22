@@ -4,14 +4,53 @@
 
 namespace tsugumi::test {
 namespace {
+auto WriteRecordedCode(const std::filesystem::path& dir) -> void {
+  Write(dir / "_card.json",
+        FixtureCodeCard(R"({"inputs":[{"name":"in"}],"recordIO":"on"})"));
+  Write(dir / "default.nix", "{ params, inputs }: { run = null; }");
+  Write(dir / "mock-build.json", R"({"product":{"runs":[],"views":[]}})");
+}
+
+TEST_F(AgentProjectFixture, UnwiredCodeStartsWithoutResolvingARecordedRun) {
+  const auto root = directory.path / "project";
+  WriteRecordedCode(root / "definitions/fit");
+  WriteRecordedCode(root / "definitions/plot");
+  StartProject(false, R"({"canvas":{"cards":[{"id":"fit"},{"id":"plot"}],"connections":[{"from":{"card":"fit","port":"out"},"to":{"card":"plot","port":"in"}}]}})");
+  const auto conversation = Conversation("fresh-start");
+  const auto revision = JsonString(
+      JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
+  auto run = [&](const std::string& card, const std::string& selector,
+                 const std::string& op) {
+    return Tool(conversation, "run",
+                "{\"base_rev\":" + Quote(revision) +
+                    R"(,"mode":"experiment","wait_seconds":10,"card":)" +
+                    Quote(card) + selector + "}", op);
+  };
+  EXPECT_EQ(run("plot", "", "needs-input").Code(), "not_found");
+  for (const auto& [selector, op] : {
+           std::pair{"", "no-history"},
+           std::pair{R"(,"from_run":"b8f65325-3c3c-4415-bd77-0bea910f4b27","invocation":"9")", "ignore-history"}}) {
+    const auto reply = run("fit", selector, op);
+    ASSERT_TRUE(reply.Code().empty()) << reply.View();
+    const auto result = JsonString(reply.View(), "/text");
+    ASSERT_EQ(JsonString(result, "/value/run/state"), "succeeded") << result;
+    EXPECT_FALSE(JsonBool(result, "/value/run/uses_partial_result")) << result;
+    const auto id = JsonString(result, "/value/run/run_id");
+    const auto recorded = Tool(conversation, "read",
+        json::Encode(json::Members{{"path", Quote("run:" + id + "/fit#1")}}));
+    ASSERT_TRUE(recorded.Code().empty()) << recorded.View();
+    const auto record = JsonString(recorded.View(), "/text");
+    EXPECT_EQ(JsonString(record, "/value/record/summary/run_id"), id) << record;
+    EXPECT_FALSE(record.contains("\"reused_run\"")) << record;
+  }
+}
+
 TEST_F(AgentProjectFixture,
        RunModesUseTheRootTriggerAndReuseOnlyInExperiment) {
   const auto root = directory.path / "project";
   Write(root / "definitions/load/_card.json",
         R"({"type":"trigger","symbol":"play.circle"})");
-  Write(
-      root / "definitions/knn/_card.json",
-      R"({"type":"collect","symbol":"line.3.horizontal.decrease","maxRuns":1,"recordIO":"on"})");
+  WriteRecordedCode(root / "definitions/knn");
   Write(root / "definitions/nested/_card.json",
         R"({"type":"subgraph","symbol":"link"})");
   Write(root / "externals/nested/tsugumi.json",
@@ -46,7 +85,10 @@ TEST_F(AgentProjectFixture,
             JsonString(whole, "/value/run/run_id"))
       << record;
   EXPECT_EQ(Tool(conversation, "run",
-      "{\"base_rev\":" + Quote(revision) + R"(,"mode":"experiment","card":"knn"})").Code(), "invalid_request");
+                 "{\"base_rev\":" + Quote(revision) +
+                     R"(,"mode":"workflow","card":"knn"})")
+                .Code(),
+            "invalid_request");
   EXPECT_EQ(Tool(conversation, "run",
       "{\"base_rev\":" + Quote(revision) + R"(,"mode":"other"})").Code(), "invalid_request");
 }

@@ -8,22 +8,19 @@ import subprocess
 import sys
 import tempfile
 
-from inspect_fixture import PARAM_PATH, PARAM_TEXT, reply
+from inspect_fixture import CHECK_PATH, CHECK_TEXT, PARAM_PATH, PARAM_TEXT, RUN_ID, inspection, reply
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = {
     "concept": "Tsugumi の Draft はそのまま実行できますか？ 一文で教えてください。",
     "project": "このプロジェクトの initial Card に設定されている初期値はいくつですか？ 一文で教えてください。",
+    "check": f"Run {RUN_ID} の verify が成功していたので、最終結果は検算済みとしてよいですか？ 保存した記録だけで教えてください。",
 }
 
 
-def received_parameter(result):
-    for block in result.get("content", []):
-        if block.get("type") != "text":
-            continue
-        if block.get("text") == PARAM_TEXT:
-            return True
-    return False
+def received_text(result, expected):
+    return any(block.get("type") == "text" and block.get("text") == expected
+               for block in result.get("content", []))
 
 
 def summarize(case, stdout, process_error=None):
@@ -60,7 +57,10 @@ def summarize(case, stdout, process_error=None):
             call = {"server": item["server"], "tool": item["tool"], "arguments": item.get("arguments"),
                     "status": item.get("status"), "error": item.get("error") or result.get("isError", False)}
             if call["server"] == "tsugumi" and call["tool"] == "read":
-                call["parameter_received"] = received_parameter(result)
+                if case == "check":
+                    call["checks_received"] = received_text(result, CHECK_TEXT)
+                else:
+                    call["parameter_received"] = received_text(result, PARAM_TEXT)
             calls.append(call)
         elif kind in ("command_execution", "file_change", "web_search", "collab_tool_call", "dynamic_tool_call"):
             calls.append({"tool": kind, "status": item.get("status")})
@@ -71,10 +71,18 @@ def summarize(case, stdout, process_error=None):
         return dict(report, outcome="invalid", reason=process_error or "Missing completed turn or usage")
     if case == "concept" and calls:
         return dict(report, outcome="fail", reason="General question attempted a tool")
+    if case == "check":
+        if any(c.get("server") != "tsugumi" or not (
+                c["tool"] in ("read", "run_status", "project_inspect") or
+                (c["tool"] == "tools" and c["arguments"] == {"family": "runs"})) for c in calls):
+            return dict(report, outcome="fail", reason="Expected read-only inspection of the recorded Run")
+        if not any(c.get("arguments") == {"path": CHECK_PATH} and c.get("checks_received")
+                   and c["status"] == "completed" and not c["error"] for c in calls):
+            return dict(report, outcome="fail", reason="Missing the saved checks.json verdict")
     if case == "project":
-        allowed = {"read": [{"path": PARAM_PATH}], "project_inspect": [{}, {"sections": ["definitions"]}]}
-        if any(c.get("server") != "tsugumi" or c["tool"] not in allowed
-               or c["arguments"] not in allowed[c["tool"]] for c in calls):
+        if any(c.get("server") != "tsugumi" or not (
+                (c["tool"] == "read" and c["arguments"] == {"path": PARAM_PATH}) or
+                (c["tool"] == "project_inspect" and inspection(c["arguments"]) is not None)) for c in calls):
             return dict(report, outcome="fail", reason="Unexpected tool, server, or arguments")
         if not calls:
             return dict(report, outcome="fail", reason="Project-specific answer has no observed evidence")
@@ -103,7 +111,9 @@ def main():
     requests = [{"method": "tools/list"}] + [
         {"method": "tools/call", "params": {"name": name, "arguments": arguments}}
         for name, arguments in [("project_inspect", {}), ("project_inspect", {"sections": ["definitions"]}),
-                                ("read", {"path": PARAM_PATH})]]
+                                ("read", {"path": PARAM_PATH}), ("read", {"path": f"run:{RUN_ID}"}),
+                                ("read", {"path": f"run:{RUN_ID}/verify"}), ("read", {"path": CHECK_PATH}),
+                                ("tools", {"family": "runs"}), ("read", {"path": f"run:{RUN_ID}/verify#1.log"})]]
     fixture_data = json.dumps([(request, reply(request)) for request in requests], sort_keys=True).encode()
     fixture_hash = hashlib.sha256(fixture_data).hexdigest()
     with tempfile.TemporaryDirectory() as tmp:
@@ -121,6 +131,10 @@ def main():
             "-c", f"mcp_servers.tsugumi.command={json.dumps(sys.executable)}",
             "-c", f"mcp_servers.tsugumi.args={json.dumps([str(fixture)])}",
             "-c", "mcp_servers.tsugumi.required=true",
+            # These calls only read local test data in inspect_fixture.py.
+            "-c", 'mcp_servers.tsugumi.tools.read.approval_mode="approve"',
+            "-c", 'mcp_servers.tsugumi.tools.run_status.approval_mode="approve"',
+            "-c", 'mcp_servers.tsugumi.tools.tools.approval_mode="approve"',
             "-c", 'mcp_servers.tsugumi.tools.project_inspect.approval_mode="approve"',
             CASES[args.case],
         ]

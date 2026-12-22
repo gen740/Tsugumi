@@ -5,7 +5,7 @@
 // problem page takes the canvas's place.
 import { ReactNode, useEffect, useRef, useState } from 'react'
 import { app } from '../model/app'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { prefs, ShortcutAction } from '../model/prefs'
 import { CardKey, diagnosticCodeName, key, path } from '../model/documentValues'
 import { ProjectSession } from '../model/session'

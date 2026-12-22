@@ -25,6 +25,7 @@
 #include "tsugumi/rpc/peer_tls.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/sha256_hex.hh"
+#include "tsugumi/workerd/prefetch.hh"
 #include "tsugumi/workerd/protocol.hh"
 #include "worker_settings.hh"
 
@@ -99,6 +100,7 @@ class Daemon {
       -> void;
   auto spawn(Journal& p, const Sha256Hex& job, int lock) -> pid_t;
   Config config_;
+  PrefetchQueue prefetch_{PrefetchQueue::private_store(config_.root / "store")};
   std::string server_;
   std::string revision_;
   WorkerSettings& settings_;

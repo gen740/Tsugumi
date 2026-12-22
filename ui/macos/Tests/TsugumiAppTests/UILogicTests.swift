@@ -1383,6 +1383,18 @@ private final class CountingRuler: LineNumberRuler {
   #expect(session.ports("loop").inputs == ["init", "half", "triple"])
 }
 
+@MainActor @Test func nullRunPreviewsTheBuiltInOutputUntilACatalogIsAdded() throws {
+  let dir = try SyncTests.project()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let session = ProjectSession(identity: try ProjectIdentity(url: dir), environments: EnvironmentManager(image: nil))
+  let editor = CardEditorModel(session: session, cardKey: "data")
+  editor.implementAs("code")
+  editor.createFile("default.nix", text: "{ params, inputs }: { run = null; }")
+  #expect(editor.editedOutputs == .ports([PortData(name: "out", typeName: "tsugumi.builtin.Empty")]))
+  editor.createFile("_outputs.fbs", text: "table Outputs {} root_type Outputs;")
+  #expect(editor.editedOutputs == .ports([]))
+}
+
 @MainActor @Test func draftImplementationListsWiresWithoutInventingPorts() throws {
   let dir = try SyncTests.project()
   defer { try? FileManager.default.removeItem(at: dir) }

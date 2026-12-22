@@ -60,6 +60,11 @@ in
         inherit client-wasm demos;
         inherit (inputs) webgpu-headers;
       };
+      # The desktop operations must match the Qt client on both hosts.
+      desktopCli = pkgs.callPackage ../cli.nix {
+        tsugumid = core;
+        inherit web;
+      };
       kernel = pkgs.callPackage ../../vm/guest/kernel.nix { };
       # Formatting runs on the host; guest binaries need no formatter paths.
       guestCore = core.override { withFormatters = false; };
@@ -77,6 +82,10 @@ in
           web
           ;
         ci-vm-tests = ci-core.override { target = "tsugumi_vm_lifetime_tests"; };
+        qt = pkgs.callPackage ../qt.nix {
+          inherit demos;
+          cli = desktopCli;
+        };
         # Current native sources plus the guest definition; no app/site assets.
         guest-source = pkgs.runCommand "tsugumi-guest-source" { } ''
           mkdir -p $out
@@ -112,10 +121,7 @@ in
           revision = inputs.self.rev or inputs.self.dirtyRev or "";
         };
         # The `tsugumi` command (cli/install.sh): the Web UI with tsugumid on this host.
-        cli = pkgs.callPackage ../cli.nix {
-          tsugumid = core;
-          inherit web;
-        };
+        cli = desktopCli;
       }
       // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
         inherit kernel vm-boot vm-system;

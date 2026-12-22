@@ -101,6 +101,9 @@ jobs:
       - name: Web behavior with the native document edit driver
         if: matrix.checks['web-contracts']
         run: nix build -L --no-link ".#checks.$TSUGUMI_CI_SYSTEM.web"
+      - name: Qt Quick desktop client and offscreen demo checks
+        if: matrix.checks.qt
+        run: nix build -L --no-link ".#checks.$TSUGUMI_CI_SYSTEM.qt"
       - name: Dawn view ABI layout and generator
         if: matrix.checks['view-abi']
         run: nix build -L --no-link ".#checks.$TSUGUMI_CI_SYSTEM.view-abi"

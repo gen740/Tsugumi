@@ -140,7 +140,7 @@ table JobArtifactRequest {
   fingerprint:string (required); id:string (required); found:bool;
   files:[InvocationFile]; directories:[string];
 }
-union RequestBody { ProbeRequest, PutBlobRequest, GetBlobRequest, SubmitRequest, StatusRequest, CancelRequest, ReleaseRequest, CatalogRequest, CardSecretsRequest, JobSecretsRequest, ViewSendRequest, JobArtifactRequest, CardProbeLookup, CardProbePublish, CacheSettingsRequest, CacheFileRequest }
+union RequestBody { ProbeRequest, PutBlobRequest, GetBlobRequest, SubmitRequest, StatusRequest, CancelRequest, ReleaseRequest, CatalogRequest, CardSecretsRequest, JobSecretsRequest, ViewSendRequest, JobArtifactRequest, CardProbeLookup, CardProbePublish, CacheSettingsRequest, CacheFileRequest, PrefetchBatch:Tsugumi.Data.PrefetchBatch }
 table Request {
   service:string; instance_id:string;
   project_scope:string; job_id:string;
@@ -203,7 +203,7 @@ table JobStatus { state:JobState; fingerprint:string; result_sha256:string; diag
 table Ack {}
 table Failure { code:ErrorCode; message:string (required); }
 table CardSecrets { secrets:[CardSecret] (required); }
-union ReplyBody { Capabilities, Catalog, BlobChunk, JobStatus, Ack, Failure, CardSecrets, CardProbeCached, CacheSettings, CacheFile }
+union ReplyBody { Capabilities, Catalog, BlobChunk, JobStatus, Ack, Failure, CardSecrets, CardProbeCached, CacheSettings, CacheFile, PrefetchPage:Tsugumi.Data.PrefetchPage }
 table Reply { body:ReplyBody (required); }
 // Private host broker envelope. Never accepted by or forwarded to a worker.
 table BrokerRequest { capability:string (required, trace_secret); request:Request (required); }

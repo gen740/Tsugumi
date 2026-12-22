@@ -5,7 +5,7 @@ import * as H from '../../shared/gen/tsugumi/host'
 import { hostCall } from '../wire/host'
 import { s, rpcErrorText } from '../wire/rpc'
 import { ProjectSession } from '../model/session'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { Button, Empty, Form, Row, Section, Spinner, TextField } from './controls'
 
 // Card secrets live in hostd's secret store, beside the API keys, bound to one

@@ -156,6 +156,50 @@ TEST_F(DefinitionEvaluation,
   EXPECT_NE(first.derivation.path, second.derivation.path);
 }
 
+TEST_F(DefinitionEvaluation, OnlyForcedDefinitionsParticipateInWarmReuse) {
+  // One possible input is chosen by Nix at evaluation time. Another Card
+  // supplies that input through an imported file.
+  for (const auto* name : {"unused", "middle", "source_card"}) {
+    const auto directory = root / name;
+    std::filesystem::create_directory(directory);
+    fs::write_atomic(directory / "default.nix",
+                     std::string_view(name) == "middle"
+                         ? "import ../source_card"
+                         : R"("first")");
+    call.definitions.push_back(
+        {directory.string(), name, {"default.nix"}, {}, name});
+  }
+  call.definitions.front().digest = "self";
+  auto eval = evaluator(R"(
+    let
+      input = name:
+        let dir = args.root + "/../${name}";
+        in if builtins.pathExists (dir + "/default.nix") then import dir else {};
+      inputs = { unused = input "unused"; middle = input "middle"; };
+    in builtins.getAttr (builtins.readFile (args.root + "/select")) inputs
+  )");
+  put_source("select", "middle");
+  const auto first = eval->evaluate(call);
+  EXPECT_EQ(first.used_definitions, (std::vector<uint32_t>{0, 2, 3}));
+  const auto key = call.evaluation_key(&first.used_definitions);
+  const auto prepared = call.evaluation_key();
+  call.definitions[1].digest = "unused changed";
+  fs::write_atomic(root / "unused/default.nix", R"("changed")");
+  EXPECT_EQ(key, call.evaluation_key(&first.used_definitions));
+  EXPECT_NE(prepared, call.evaluation_key());
+  EXPECT_TRUE(eval->reuse(call, first, true));
+  call.definitions[3].digest = "changed transitive input";
+  EXPECT_NE(key, call.evaluation_key(&first.used_definitions));
+  EXPECT_FALSE(eval->reuse(call, first, true));
+  put_source("select", "unused");
+  const auto second = eval->evaluate(call);
+  EXPECT_EQ(second.used_definitions, (std::vector<uint32_t>{0, 1}));
+  EXPECT_NE(first.derivation.path, second.derivation.path);
+  EXPECT_TRUE(eval->reuse(call, second, true));
+  fs::write_atomic(root / "unused/default.nix", R"("again")");
+  EXPECT_FALSE(eval->reuse(call, second, true));
+}
+
 TEST_F(DefinitionEvaluation, DirectoryMembershipAndNegativeLookupsAreInputs) {
   auto eval = evaluator(
       "if builtins.pathExists (args.root + \"/optional\") "
@@ -235,22 +279,18 @@ TEST_F(DefinitionEvaluation, MissingOutputIsAMiss) {
   EXPECT_FALSE(eval->reuse(call, result));
 }
 
-TEST_F(DefinitionEvaluation,
-       RestrictedEnvironmentAndTimeStayFixedAcrossImportRefresh) {
-  auto eval = evaluator(
-      "builtins.toString builtins.currentTime + builtins.getEnv "
-      "\"PATH\" + builtins.readFile (args.root + \"/value\")");
+TEST_F(DefinitionEvaluation, EnvironmentAndClockStayHiddenAcrossImportRefresh) {
+  auto eval = evaluator(R"(
+    assert !(builtins ? currentTime);
+    (builtins.currentTime or "fallback:") + builtins.getEnv "PATH"
+      + builtins.readFile (args.root + "/value")
+  )");
   auto first = eval->realise_native(call, eval->evaluate(call));
-  const auto body = fs::read_file(first.derivation.output).value();
-  ASSERT_TRUE(body.ends_with("first"));
-  EXPECT_EQ(body.size(), body.find("first") + 5);
-  EXPECT_TRUE(std::ranges::all_of(body.substr(0, body.size() - 5),
-                                  [](char c) { return c >= '0' && c <= '9'; }));
+  EXPECT_EQ(fs::read_file(first.derivation.output), "fallback:first");
   fs::write_atomic(root / "source" / "value", "second");
   EXPECT_FALSE(eval->reuse(call, first));
   auto second = eval->realise_native(call, eval->evaluate(call));
-  EXPECT_EQ(fs::read_file(second.derivation.output).value(),
-            body.substr(0, body.size() - 5) + "second");
+  EXPECT_EQ(fs::read_file(second.derivation.output), "fallback:second");
 }
 
 TEST_F(DefinitionEvaluation, SearchPathIsCatchableAndHostPathIsEmpty) {
@@ -396,6 +436,21 @@ TEST_F(DefinitionEvaluation, ExpressionBuildBoundsDirectoryEntriesAndBytes) {
 
 constexpr auto kExpressionEntry = "args: { params = {}; inputs = {}; }";
 constexpr auto kReadValue = "builtins.readFile ./value";
+
+TEST_F(DefinitionEvaluation, ExpressionsAndImportsCannotReadTheClock) {
+  put_source("clock.nix", "builtins.currentTime");
+  NixEvaluator eval(kExpressionEntry);
+  for (const auto* expr : {"builtins.currentTime", "__currentTime",
+                           R"(builtins.getAttr ("current" + "Time") builtins)",
+                           "import ./clock.nix"}) {
+    SCOPED_TRACE(expr);
+    EXPECT_THROW(eval.expression(call, expr, false), std::runtime_error);
+  }
+  EXPECT_EQ(eval.expression(call, "builtins.currentTime or 42", false).json,
+            "42");
+  EXPECT_EQ(eval.expression(call, "builtins.currentSystem", false).json,
+            json::Quote(call.system));
+}
 
 auto idle_after(std::chrono::steady_clock::duration grace)
     -> NixEvaluatorOptions {

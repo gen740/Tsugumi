@@ -15,31 +15,35 @@
     ]
   },
   {
-    "href": "run:12",
-    "kind": "run"
+    "href": "run:b8f65325-3c3c-4415-bd77-0bea910f4b27",
+    "kind": "run",
+    "run": "b8f65325-3c3c-4415-bd77-0bea910f4b27"
   },
   {
-    "href": "run:12/outer/inner#2",
+    "href": "run:b8f65325-3c3c-4415-bd77-0bea910f4b27/outer/inner#2",
     "kind": "run",
     "card": [
       "outer",
       "inner"
     ],
-    "invocation": "2"
+    "invocation": "2",
+    "run": "b8f65325-3c3c-4415-bd77-0bea910f4b27"
   },
   {
-    "href": "log:12/spectrum?invocation=2&stream=output&offset=128",
+    "href": "log:b8f65325-3c3c-4415-bd77-0bea910f4b27/spectrum?invocation=2&stream=output&offset=128",
     "kind": "log",
     "card": [
       "spectrum"
     ],
     "invocation": "2",
-    "offset": "128"
+    "offset": "128",
+    "run": "b8f65325-3c3c-4415-bd77-0bea910f4b27"
   },
   {
-    "href": "log:12?stream=journal",
+    "href": "log:b8f65325-3c3c-4415-bd77-0bea910f4b27?stream=journal",
     "kind": "log",
-    "offset": "0"
+    "offset": "0",
+    "run": "b8f65325-3c3c-4415-bd77-0bea910f4b27"
   },
   {
     "href": "artifact:0f8c2a4e-5b1d-4c3e-9a7f-2d6b8e1c4f90?path=reports%2Fplot.png",
@@ -63,25 +67,25 @@
     "href": "run:missing"
   },
   {
-    "href": "run:12#1"
+    "href": "run:b8f65325-3c3c-4415-bd77-0bea910f4b27#1"
   },
   {
-    "href": "run:12/spectrum#0"
+    "href": "run:b8f65325-3c3c-4415-bd77-0bea910f4b27/spectrum#0"
   },
   {
-    "href": "run:12/spectrum#18446744073709551616"
+    "href": "run:b8f65325-3c3c-4415-bd77-0bea910f4b27/spectrum#18446744073709551616"
   },
   {
-    "href": "log:12?stream=unknown"
+    "href": "log:b8f65325-3c3c-4415-bd77-0bea910f4b27?stream=unknown"
   },
   {
-    "href": "log:12?offset=-1"
+    "href": "log:b8f65325-3c3c-4415-bd77-0bea910f4b27?offset=-1"
   },
   {
-    "href": "log:12?offset=1&offset=2"
+    "href": "log:b8f65325-3c3c-4415-bd77-0bea910f4b27?offset=1&offset=2"
   },
   {
-    "href": "log:12?invocation=1"
+    "href": "log:b8f65325-3c3c-4415-bd77-0bea910f4b27?invocation=1"
   },
   {
     "href": "artifact:0f8c2a4e-5b1d-4c3e-9a7f-2d6b8e1c4f90?path=..%2Fsecret"
@@ -173,10 +177,19 @@
     "href": "run:-1"
   },
   {
-    "href": "run:9223372036854775808"
+    "href": "run:12"
   },
   {
-    "href": "run:12345678-1234-1234-1234-123456789abc"
+    "href": "run:b8f65325/outer/inner#2"
+  },
+  {
+    "href": "run:B8F65325-3C3C-4415-BD77-0BEA910F4B27"
+  },
+  {
+    "href": "log:12?stream=journal"
+  },
+  {
+    "href": "log:b8f65325-3c3c-4415-bd77-0bea910f4b2z?stream=journal"
   },
   {
     "href": "artifact:0f8c2a4e-5b1d-4c3e-9a7f-2d6b8e1c4f90?path=plot.png",

@@ -2,7 +2,7 @@
 
 import os
 import time
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -212,6 +212,10 @@ def test_a_client_opening_later_gets_each_cards_latest_invocation(core_factory, 
     assert {"src", "out"} <= records.keys()
     assert all(records[name].state == CardState.succeeded and records[name].invocation == 1
                for name in ("src", "out"))
+    for invalid in ("12", run_id[:8], "A" + run_id[1:]):
+        with pytest.raises(RpcFailure) as failure:
+            later.call("RunLatestInvocationsRequest", runId=invalid)
+        assert failure.value.kind == "invalid_request"
     with pytest.raises(RpcFailure) as failure:
-        later.call("RunLatestInvocationsRequest", runId="999999")
+        later.call("RunLatestInvocationsRequest", runId=str(uuid4()))
     assert failure.value.kind == "not_found"

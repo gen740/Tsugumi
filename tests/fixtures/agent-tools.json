@@ -99,11 +99,24 @@
   },
   {
     "name": "run",
-    "description": "Start at the root trigger. workflow runs every reached step fresh; experiment reuses matching recorded outputs. Returns state, active/finished Cards, and failed Card log tails.",
+    "description": "workflow runs fresh from the root trigger. experiment reuses matching outputs, or runs card fresh. Only connected inputs need history (from_run defaults to latest, invocation to last). Only propagate:true continues downstream. Returns state, active/finished Cards, and failed Card log tails.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "base_rev": {
+          "pattern": "^-?[0-9]+$",
+          "type": "string"
+        },
+        "card": {
+          "type": "string",
+          "description": "Code Card path, e.g. fit or group/fit. Experiment only."
+        },
+        "from_run": {
+          "description": "Supply the selected Code Card's connected inputs from this run. Ignored with no incoming wires.",
+          "type": "string"
+        },
+        "invocation": {
+          "description": "Input invocation in from_run. Defaults to the last recorded invocation.",
           "pattern": "^-?[0-9]+$",
           "type": "string"
         },
@@ -113,6 +126,10 @@
             "workflow",
             "experiment"
           ]
+        },
+        "propagate": {
+          "type": "boolean",
+          "description": "Continue downstream from card (default false)."
         },
         "wait_seconds": {
           "type": "integer",
@@ -211,7 +228,7 @@
   },
   {
     "name": "tools",
-    "description": "Call grouped actions (omit action for schemas): maintenance(clear_cache,delete_history,operation,usage) project(add_note,card_id,connect,copy,delete_cards,layout,make_subgraph,reload,save,validate) runs(cancel,history,invocations,latest,plan,value) sdk(dependencies,evaluate_nix,input_types,lock_update,output_types) templates(add,copy,import,list) versions(canvas,checkout,diff,find,graph,mark) views(input,list,snapshot)",
+    "description": "Call grouped actions (omit action for schemas): maintenance(clear_cache,delete_history,operation,usage) project(add_note,card_id,connect,copy,delete_cards,layout,make_subgraph,reload,save,snapshot,validate) runs(cancel,history,invocations,latest,plan,probe,value) sdk(dependencies,evaluate_nix,input_types,lock_update,output_types,prefetch) templates(add,copy,import,list) versions(canvas,checkout,diff,graph,mark) views(input,list,snapshot)",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

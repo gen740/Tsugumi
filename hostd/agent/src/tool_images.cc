@@ -147,6 +147,34 @@ struct Extractor {
     return json::Quote(about + ": shown with this result");
   }
 
+  // The shell's show_png helper emits these lines. Keep ordinary log
+  // text intact and apply the same image validation as file reads.
+  auto TrialOutput(const std::string& output) -> std::string {
+    constexpr std::string_view marker = "\nTSUGUMI_PROBE_PNG ";
+    std::string text;
+    size_t start = 0;
+    for (;;) {
+      const auto pos = output.find(marker, start);
+      if (pos == std::string::npos) return text.append(output, start);
+      text.append(output, start, pos - start);
+      const auto begin = pos + marker.size();
+      const auto end = output.find('\n', begin);
+      const auto data = output.substr(begin, end - begin);
+      std::string bytes;
+      const auto description = end != std::string::npos &&
+                                       data.starts_with("iVBORw0KGgo") &&
+                                       crypto::base64_decode(data, bytes)
+                                   ? Extract(bytes, data)
+                                   : std::nullopt;
+      changed = true;
+      text += (description ? json::String(*description)
+                           : "Invalid or truncated probe image") +
+              "\n";
+      if (end == std::string::npos) return text;
+      start = end + 1;
+    }
+  }
+
   auto Walk(std::string_view raw, std::string_view field = {}, size_t depth = 0)
       -> std::string {
     if (depth > 64)
@@ -200,6 +228,15 @@ auto SplitToolImages(std::string_view result, ImageLimits limits)
   try {
     if (result.starts_with('{')) {
       const auto envelope = json::Object(result);
+      if (json::Text(envelope, "reply") == "ProbeResult") {
+        auto trial = envelope;
+        auto value = json::Object(trial.at("value"));
+        value["output"] =
+            json::Quote(extractor.TrialOutput(json::Text(value, "output")));
+        trial["value"] = json::Encode(value);
+        extractor.result.text = json::Encode(trial);
+        return std::move(extractor.result);
+      }
       if (json::Text(envelope, "reply") == "FileContent") {
         const auto value = json::Object(envelope.at("value"));
         const auto offset = json::Get(value, "offset", "0");

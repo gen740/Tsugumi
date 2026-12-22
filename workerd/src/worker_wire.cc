@@ -171,7 +171,10 @@ auto build_worker_call(
   auto outsv = b.CreateVector(outs);
   flatbuffers::Offset<flatbuffers::Vector<const W::WorkerSharedInput*>> shared;
   if (shared_inputs) shared = b.CreateVectorOfStructs(*shared_inputs);
+  const auto trial = invocation.trial ? W::Trial::Pack(b, invocation.trial)
+                                      : flatbuffers::Offset<W::Trial>{};
   W::WorkerCallBuilder cb(b);
+  cb.add_trial(trial);
   cb.add_inputs(insv);
   cb.add_artifact_directory(artifact_root);
   cb.add_drain_display(invocation.drain_display);
@@ -195,10 +198,11 @@ auto worker_call_frame(uint64_t call_id, std::span<const Value> inputs,
                        const std::vector<types::PortType>& outputs,
                        std::optional<uint64_t> deadline_ms,
                        const std::filesystem::path& artifact_directory,
-                       bool drain_display) -> std::string {
+                       bool drain_display, const Tsugumi::Worker::TrialT* trial)
+    -> std::string {
   const auto frame = workerd::build_worker_call(
       call_id,
-      {inputs, outputs, deadline_ms, artifact_directory, drain_display});
+      {inputs, outputs, deadline_ms, artifact_directory, drain_display, trial});
   return {reinterpret_cast<const char*>(frame.data()), frame.size()};
 }
 

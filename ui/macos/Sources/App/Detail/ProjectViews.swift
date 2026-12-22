@@ -169,19 +169,10 @@ struct ProjectSettingsContent: View {
 
 private struct NixPathSettings: View {
   let session: ProjectSession
-  @State private var prefix = ""
 
   var body: some View {
-    let projects = session.externals.keys.sorted()
     Section {
-      if !projects.isEmpty {
-        Picker("対象プロジェクト", selection: $prefix) {
-          Text("ルートプロジェクト").tag("")
-          ForEach(projects, id: \.self) { Text(verbatim: String($0.dropLast())).tag($0) }
-        }
-        .onChange(of: projects) { if !projects.contains(prefix) { prefix = "" } }
-      }
-      NixPathRows(session: session, prefix: prefix).id(prefix)
+      NixPathRows(session: session)
     } header: {
       InfoHeader("Nix 検索パス", info: "Card は <名前/パス> でソースを参照します。「更新」で追加または URL が変わったソースを固定し、削除したソースの固定を外します。")
     }
@@ -190,7 +181,6 @@ private struct NixPathSettings: View {
 
 private struct NixPathRows: View {
   let session: ProjectSession
-  let prefix: String
   @State private var name = ""
   @State private var url = ""
   @State private var editing: String?
@@ -201,8 +191,8 @@ private struct NixPathRows: View {
   @State private var original: JSONValue?
   @State private var pending: [JSONValue]?
 
-  private var file: String { prefix + "tsugumi.json" }
-  private var project: JSONValue? { prefix.isEmpty ? session.project : session.externals[prefix]?.project }
+  private let file = "tsugumi.json"
+  private var project: JSONValue? { session.project }
   private var entries: [JSONValue] { project?["nixPath"]?.array ?? [] }
   private var disabled: Bool { updating || revisionEdit.applying || !session.isEditable }
 
@@ -237,12 +227,12 @@ private struct NixPathRows: View {
     updating = true
     updateError = nil
     defer { updating = false }
-    do { try await session.updateNixPathLock(prefix: prefix, name: name) }
+    do { try await session.updateNixPathLock(name: name) }
     catch { updateError = error.localizedDescription }
   }
 
   var body: some View {
-    let lock = session.nixPathLock(prefix: prefix)
+    let lock = session.nixPathLock()
     ForEach(entries.indices, id: \.self) { index in
       let entry = entries[index]
       if let name = entry["name"]?.string, let url = entry["url"]?.string {

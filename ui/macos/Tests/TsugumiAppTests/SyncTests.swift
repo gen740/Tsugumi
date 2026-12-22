@@ -225,10 +225,22 @@ import TsugumiTestSupport
     #expect(s.nodeData(a).summary == "first Draft" && s.displayName(a) == a)
     #expect(s.inlineDraft?.card == b)
     s.inlineDraft?.content = "before running"
+    let readme = s.inlineDraft?.initialReadme
+    s.inlineDraft?.initialReadme = "invalid"
+    do {
+      try await s.run(card: ["start"], propagate: false)
+      Issue.record("Started with unsaved Draft text")
+    } catch let failure as RPCFailure {
+      #expect(failure.kind == .validationFailed)
+    }
+    #expect(s.inlineDraft?.content == "before running")
+    #expect(s.inlineDraft?.revision.error?.contains("README.md") == true)
+    s.inlineDraft?.initialReadme = readme
     // Running the unconnected trigger has no worker work; the Draft must be
     // committed before RunRequest, even without a focus-loss callback.
     try await s.run(card: ["start"], propagate: false)
     #expect(s.inlineDraft == nil && s.cardMeta(b)?["content"]?.string == "before running")
+    #expect(s.runStatus?.rev == s.rev)
 
     await s.startDraftEdit(b)
     s.inlineDraft?.content = "before closing"

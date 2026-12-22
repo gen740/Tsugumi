@@ -32,6 +32,17 @@ auto OpenApp(const std::filesystem::path& app, const std::string& folder) -> boo
 }
 }  // namespace
 
+// A failed tool call keeps the shape of a project reply, so that a caller
+// parsing every result as JSON can read its kind.
+auto FailureContent(const std::string& kind, const std::string& diagnostic) -> Content {
+  return {json::Encode(json::Members{
+              {"reply", json::Quote("Failure")},
+              {"value", json::Encode(json::Members{{"kind", json::Quote(kind)},
+                                                   {"diagnostic", json::Quote(diagnostic)}})}}),
+          true,
+          {}};
+}
+
 AgentTools::AgentTools(Launch launch) : launch_(std::move(launch)) {
   const auto [schema, size] = AgentSchema();
   encoder_.opts.strict_json = true;
@@ -75,28 +86,34 @@ auto AgentTools::Agent() -> std::shared_ptr<C::Connection> {
   return agent;
 }
 
+// External clients handle their own delegation. Publish only the Agent
+// operations for reading decisions and conversations alongside project tools.
 auto AgentTools::Catalog() -> std::vector<ToolInfo> {
   std::vector<ToolInfo> tools;
   const auto catalog = AgentCall<A::ToolCatalog>(*Agent(), A::ToolCatalogRequestT{});
   if (catalog.view->tools())
-    for (const auto* tool : *catalog.view->tools())
+    for (const auto* tool : *catalog.view->tools()) {
+      if (tool->name()->string_view() == "delegate") continue;
       tools.push_back({tool->name()->str(), tool->description() ? tool->description()->str() : "",
                        tool->input_schema_json() ? tool->input_schema_json()->str() : "{}"});
-  for (const auto& op : AgentOperations()) tools.push_back({op.tool, op.description, op.input_schema});
+    }
+  for (const auto& op : AgentOperations())
+    if (std::ranges::contains(kAgentReads, op.tool))
+      tools.push_back({op.tool, op.description, op.input_schema});
   return tools;
 }
 
-auto AgentTools::Show(const std::string& path, bool create, bool browser) -> Shown {
+auto AgentTools::Show(const std::string& path, bool create, Display display) -> Shown {
   A::ShowRequestT request;
   request.path = path;
   request.create = create;
-  // The Mac app's command shows the project in the app, not in a browser.
-  request.browser = browser && launch_.app.empty();
+  request.hold_only = display == Display::Hold;
+  request.browser = display == Display::Open && launch_.app.empty();
   const auto reply = AgentCall<A::Shown>(*Agent(), std::move(request));
   const auto* o = reply.view;
   Shown shown{o->path() ? o->path()->str() : "", o->project_id() ? o->project_id()->str() : "",
               o->shown(), o->opened()};
-  if (browser && !shown.shown && !launch_.app.empty() && !shown.path.empty()) {
+  if (display == Display::Open && !shown.shown && !launch_.app.empty() && !shown.path.empty()) {
     shown.opened = OpenApp(launch_.app, shown.path);
     shown.app = shown.opened;
   }
@@ -138,7 +155,9 @@ auto AgentTools::Close() -> std::optional<Closed> {
   return Closed{project->path, reply.view->stopped(), reply.view->held_by()};
 }
 
-auto AgentTools::Call(const std::string& name, const std::string& arguments, const Track& track) -> Content {
+auto AgentTools::Call(const std::string& name, const std::string& arguments,
+                      const Track& track, const A::HelperScopeT* scope,
+                      const std::string& session) -> Content {
   if (name.starts_with("agent_")) {
     for (const auto& op : AgentOperations())
       if (op.tool == name) return {Request(op.request, arguments, track), false, {}};
@@ -152,7 +171,8 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
         "");
   const auto connection = Agent();
   auto& agent = *connection;
-  const auto conversation = "external-" + project->project_id;
+  const auto conversation =
+      "external-" + project->project_id + (scope ? "-helper-" + session : "");
   A::CallIdRequestT reserve;
   reserve.conversation_id = conversation;
   reserve.project_id = project->project_id;
@@ -165,6 +185,7 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments, con
   call.name = name;
   call.arguments_json = arguments;
   call.op_id = op;
+  if (scope) call.scope = std::make_unique<A::HelperScopeT>(*scope);
   try {
     const auto result = AgentCall<A::ToolResult>(agent, std::move(call), [&](uint64_t request) {
       if (track) track(connection, request);

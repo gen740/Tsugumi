@@ -166,8 +166,7 @@ auto Versions::card_of(const std::string& path) -> std::optional<std::string> {
     prefix += parts[i + 1] + "/";
     i += 2;
     if (i < parts.size() &&
-        (parts[i] == "tsugumi.json" || parts[i] == "tsugumi.lock" ||
-         parts[i] == "layout.bin"))
+        (parts[i] == "tsugumi.json" || parts[i] == "layout.bin"))
       return prefix.substr(0, prefix.size() - 1);  // the Card in Card itself
   }
   if (i + 2 < parts.size() && parts[i] == "definitions")

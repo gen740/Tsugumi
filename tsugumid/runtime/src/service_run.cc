@@ -10,14 +10,18 @@
 #include <set>
 #include <stop_token>
 
+#include "execution_service.hh"
 #include "nix.hh"
 #include "nix_params.hh"
+#include "run_scratch.hh"
 #include "scheduler.hh"
 #include "service.hh"
 #include "tsugumi/document/schema_id.hh"
 #include "tsugumi/protocol/log_range.hh"
+#include "tsugumi/protocol/worker_generated.h"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
+#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
@@ -97,7 +101,62 @@ uint64_t content_limit(std::optional<uint32_t> limit_arg) {
 auto require_run_id(const flatbuffers::String& s, const char* what) -> void {
   if (!crypto::is_run_id(s.string_view()))
     throw Failed(FailureKind::invalid_request,
-                 std::string(what) + " must be a positive project run number");
+                 std::string(what) + " must be a lowercase run UUID");
+}
+
+auto input_type(const Resolution& graph, size_t to, const std::string& port,
+                const std::string& schema) -> types::TypeRef {
+  types::TypeRef type;
+  for (const auto& edge : graph.edges) {
+    if (edge.to != to || edge.to_port != port) continue;
+    const auto& producer = graph.nodes[edge.from];
+    if (producer.kind == CardType::Merge ||
+        producer.kind == CardType::Checkpoint) {
+      const auto candidates = graph.merge_candidates(edge.from, edge.from_port);
+      if (auto found = candidates.find(schema); found != candidates.end())
+        type = found->second;
+    } else if (const auto* output = producer.output(edge.from_port);
+               output && output->type && schema_id(*output->type) == schema) {
+      type = output->type;
+    }
+  }
+  if (!type)
+    throw Failed(FailureKind::input_invalid,
+                 "starting input has a different schema: " + port);
+  return type;
+}
+
+auto start_without_inputs(const Resolution& graph, const CardPath& path)
+    -> bool {
+  const auto index = graph.index.find(path_key(path));
+  if (index == graph.index.end()) return false;
+  const auto& node = graph.nodes[index->second];
+  return node.kind == CardType::Code && !node.is_virtual &&
+         graph.incoming[index->second].empty();
+}
+
+auto recorded_start(History& history, const Resolution& graph,
+                    const CardPath& path, const std::string& run,
+                    std::optional<uint64_t> number) -> InvocationRecordData {
+  const auto* card = graph.find(path);
+  if (!card || card->kind != CardType::Code || card->is_virtual)
+    throw Failed(FailureKind::invalid_request,
+                 "Saved inputs require a Code Card");
+  auto record = history.read([&](sql::Db& db) {
+    return History::saved_inputs(db, path, run, number);
+  });
+  const auto to = graph.index.at(path_key(path));
+  auto connected = graph.incoming.at(to);
+  for (auto& value : record.inputs) {
+    if (!connected.erase(value.name))
+      throw Failed(FailureKind::input_invalid,
+                   "Unexpected recorded input " + value.name);
+    value.type = input_type(graph, to, value.name, value.schema);
+  }
+  if (!connected.empty())
+    throw Failed(FailureKind::input_missing,
+                 "Recorded inputs do not cover the current wiring");
+  return record;
 }
 
 auto packed_inputs(
@@ -124,23 +183,7 @@ auto packed_inputs(
                    "unknown or duplicate starting input " + name);
     const auto& [to, port] = target.mapped();
     const auto schema = input->schema()->str();
-    types::TypeRef type;
-    for (const auto& edge : graph.edges) {
-      if (edge.to != to || edge.to_port != port) continue;
-      const auto& producer = graph.nodes[edge.from];
-      if (producer.kind == CardType::Merge ||
-          producer.kind == CardType::Checkpoint) {
-        const auto candidates = graph.merge_candidates(edge.from, edge.from_port);
-        if (auto found = candidates.find(schema); found != candidates.end())
-          type = found->second;
-      } else if (const auto* output = producer.output(edge.from_port);
-                 output && output->type && schema_id(*output->type) == schema) {
-        type = output->type;
-      }
-    }
-    if (!type)
-      throw Failed(FailureKind::input_invalid,
-                   "starting input has a different schema: " + name);
+    auto type = input_type(graph, to, port, schema);
     const auto* bytes = input->bytes();
     if (bytes->size() > remaining)
       throw Failed(FailureKind::resource_limit,
@@ -230,6 +273,23 @@ void Service::run(RequestIn& req) {
                      "typed starting values require a packed debug app");
       p.injected_inputs = packed_inputs(*doc->resolution, p.card, *inputs);
     }
+    if (const auto* run = r->from_run()) {
+      if (p.injected_inputs || !p.reuse_recorded || run->size() == 0)
+        throw Failed(FailureKind::invalid_request,
+                     "Saved inputs require an experiment");
+      if (!start_without_inputs(*doc->resolution, p.card)) {
+        auto record = recorded_start(*history_, *doc->resolution, p.card,
+                                     run->str(), r->invocation());
+        p.input_run = record.summary.run_id;
+        p.input_invocation = record.summary.invocation;
+        p.injected_inputs.emplace();
+        for (auto& value : record.inputs)
+          p.injected_inputs->push_back({p.card, std::move(value)});
+      }
+    } else if (r->invocation()) {
+      throw Failed(FailureKind::invalid_request,
+                   "invocation requires from_run");
+    }
     std::string receipt = scheduler_->accept(doc, p);
     reply(req, receipt_reply(req.request_id, receipt, false));
     finish_op(op_id, receipt);
@@ -246,6 +306,145 @@ void Service::run(RequestIn& req) {
 
 // ---------------------------------------------------------------------------
 // Read pool
+
+void Service::probe(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_ProbeRequest();
+  namespace W = Tsugumi::Worker;
+  if (packed_builds() || !r->base_rev() || !r->script()->size() ||
+      r->script()->size() > 65536 || r->script()->string_view().contains('\0'))
+    throw Failed(FailureKind::invalid_request,
+                 "A project probe needs base_rev and 1..65536 bytes of Bash");
+  std::vector<std::string> packages;
+  if (const auto* names = r->pkgs()) {
+    for (const auto* name : *names) {
+      const auto attr = name->string_view();
+      if (attr.empty() || attr.starts_with('.') || attr.ends_with('.') ||
+          attr.contains("..") ||
+          attr.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRS"
+                                 "TUVWXYZ0123456789_.+-") != attr.npos)
+        throw Failed(FailureKind::invalid_request,
+                     "Expected a nixpkgs attribute path");
+      packages.emplace_back(attr);
+    }
+  }
+  const auto doc = store_->current();
+  check_at_rev(r->base_rev(), *doc);
+  const auto path = wire::card_arg(r->card());
+  require_run_id(*r->run_id(), "run_id");
+  auto record = recorded_start(*history_, *doc->resolution, path,
+                               r->run_id()->str(), r->invocation());
+  Node node = *doc->resolution->find(path);
+  W::TrialT trial;
+  trial.script = r->script()->str();
+  json::Members params;
+  for (const auto& param : node.settings.params)
+    params.emplace(param.parameter.name, param.recorded_value);
+  trial.params_json = json::Encode(params);
+  for (const auto& value : record.inputs) {
+    auto input = std::make_unique<W::TrialInputT>();
+    input->bfbs.assign_range(value.type->bfbs);
+    for (const auto& ref : History::output_artifacts({&value, 1})) {
+      auto artifact = std::make_unique<W::TrialArtifactT>();
+      artifact->id =
+          std::make_unique<ArtifactId>(flatbuffers::span<const uint8_t, 16>(
+              reinterpret_cast<const uint8_t*>(ref.id.data()), 16));
+      artifact->field = ref.value_path;
+      input->artifacts.push_back(std::move(artifact));
+    }
+    trial.inputs.push_back(std::move(input));
+  }
+  // Only the Nix environment and explicit inputs carry over. A snippet
+  // cannot inherit a Card's grants, secrets, resident process or outputs.
+  node.outputs.clear();
+  auto& settings = node.settings;
+  settings.secrets.clear();
+  settings.grants = {};
+  settings.sandbox = SandboxOptions{.limits = settings.sandbox.limits};
+  settings.reuse_worker = false;
+  settings.push_outputs = false;
+  settings.timeout_seconds =
+      std::min<uint64_t>(60, settings.timeout_seconds.value_or(60));
+  settings.build_timeout_seconds =
+      std::min<uint64_t>(600, settings.build_timeout_seconds.value_or(600));
+  std::stop_source stop;
+  std::atomic<bool> cancelled{false};
+  const auto cancel = [&] {
+    cancelled = true;
+    stop.request_stop();
+  };
+  std::stop_callback disconnected(req.connection_stop, cancel);
+  std::stop_callback shutdown(shutdown_stop_.get_token(), cancel);
+  InvocationSummaryData invocation;
+  invocation.card = path;
+  invocation.invocation = 1;
+  invocation.run_id = "trial-" + crypto::uuid4();
+  const auto scratch =
+      private_disk_scratch(run_scratch() / "runs") / invocation.run_id;
+  struct Cleanup {
+    LocalExecutionService& workers;
+    const stdfs::path& path;
+    const std::string& id;
+    ~Cleanup() {
+      workers.end_run(id);
+      remove_run_scratch(path);
+    }
+  } cleanup{*execution_service_, scratch, invocation.run_id};
+  stdfs::create_directories(scratch);
+  BuildRequest request;
+  request.node = &node;
+  request.doc = doc;
+  request.timeout_seconds = settings.build_timeout_seconds;
+  request.cancel = stop.get_token();
+  request.max_implementations = 1;
+  auto prepared = prepare_execution(node, scratch, request);
+  request.trial_packages = std::move(packages);
+  const auto plan = nix().build(request);
+  prepared->stage(cancelled);
+  const RunSecrets secrets;
+  std::mutex mutex;
+  std::string output;
+  bool truncated = false;
+  constexpr size_t limit = 256 << 10;
+  const auto result =
+      prepared->execute({node,
+                         secrets,
+                         plan.implementation(0),
+                         record.inputs,
+                         {},
+                         invocation,
+                         scratch,
+                         cancelled,
+                         [&] { return cancelled.load(); },
+                         stop.get_token(),
+                         [&](LogStream stream, const std::string& text) {
+                           if (stream != LogStream::output) return;
+                           std::lock_guard lock(mutex);
+                           const auto n =
+                               std::min(limit - output.size(), text.size());
+                           output.append(text, 0, n);
+                           truncated |= n < text.size();
+                         },
+                         {},
+                         [](int64_t, int64_t) {},
+                         [](const auto&) {},
+                         [] {},
+                         {},
+                         limit + 1,
+                         {},
+                         {},
+                         stop.get_token(),
+                         {},
+                         &trial});
+  FBB b;
+  const auto failure = result.failure ? wire::failure(b, *result.failure)
+                                      : flatbuffers::Offset<D::Failure>{};
+  const auto value = R::CreateProbeResult(
+      b, b.CreateString(record.summary.run_id), record.summary.invocation,
+      b.CreateString(invocation.execution_service),
+      b.CreateString(text::replace_invalid_utf8(output)), truncated, failure);
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::ProbeResult,
+                         value.Union()));
+}
 
 void Service::evaluate_nix(RequestIn& req) {
   const auto* r = project_request(req)->value_as_EvaluateNixRequest();
@@ -355,18 +554,19 @@ void Service::evaluate_nix(RequestIn& req) {
 
 namespace {
 auto experiment_preview(FBB& b, const Resolution& graph, const RunPlanData& plan,
-                        sql::Db& db, bool packed) {
+                        const CardPath& selected, sql::Db& db, bool packed) {
   using Reason = R::ExperimentReuse;
   std::vector<std::optional<Reason>> reasons(graph.nodes.size());
   std::vector<size_t> pending;
   for (const auto& path : plan.targets) {
     const auto i = graph.index.at(path_key(path));
-    const auto& settings = graph.nodes[i].settings;
-    auto reason = Reason::candidate;
-    if (packed) reason = Reason::rerun_packed;
-    else if (!settings.record_io) reason = Reason::rerun_recording_off;
-    else if (settings.reuse_worker) reason = Reason::rerun_shared_worker;
-    else if (!History::has_first_recording(db, path)) reason = Reason::rerun_no_recording;
+    auto reason = Scheduler::reuse_policy(graph.nodes[i], packed);
+    if (reason == Reason::candidate) {
+      if (path == selected)
+        reason = Reason::rerun_selected;
+      else if (!History::has_first_recording(db, path))
+        reason = Reason::rerun_no_recording;
+    }
     reasons[i] = reason;
     // The trigger always emits the same empty value, even with recording off.
     if (reason != Reason::candidate && graph.nodes[i].kind != CardType::Trigger)
@@ -393,7 +593,8 @@ void Service::run_plan(RequestIn& req) {
   const auto* r = project_request(req)->value_as_RunPlanRequest();
   auto doc = store_->current();
   check_at_rev(r->at_rev(), *doc);
-  auto plan = Scheduler::plan(*doc->resolution, wire::card_arg(r->card()),
+  const auto card = wire::card_arg(r->card());
+  auto plan = Scheduler::plan(*doc->resolution, card,
                               r->propagate().value_or(true));
   const auto services = remote_targets();
   for (const auto& path : plan.targets)
@@ -412,10 +613,12 @@ void Service::run_plan(RequestIn& req) {
   auto d = wire::diagnostics(b, plan.diagnostics);
   const auto preview = r->preview_reuse().value_or(false)
       ? history_->read([&](sql::Db& db) {
-          return experiment_preview(b, *doc->resolution, plan, db, packed_builds() != nullptr);
+          return experiment_preview(b, *doc->resolution, plan, card, db,
+                                    packed_builds() != nullptr);
         })
       : 0;
   R::RunPlanResultBuilder pb(b);
+  pb.add_start_without_inputs(start_without_inputs(*doc->resolution, card));
   pb.add_experiment(preview);
   pb.add_rev(doc->rev);
   pb.add_targets(t);

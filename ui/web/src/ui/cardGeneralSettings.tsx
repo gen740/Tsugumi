@@ -3,7 +3,7 @@
 // access.
 import { CARD_SYSTEMS } from '../model/cardFields'
 import { useState } from 'react'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { path } from '../model/documentValues'
 import type { CardEditorModel } from '../model/cardEditor'
 import { KIND_ICON, KIND_LABEL } from '../model/cardDefinition'
@@ -14,7 +14,8 @@ import { Icon } from './icons'
 import { SymbolPicker } from './symbolPicker'
 import { CheckpointSettings } from './checkpointSettings'
 import { L } from '../i18n'
-import { InlineParamEdit, RevisionEditNotice } from './revisionEdit'
+import { InlineParamEdit } from '../model/revisionEdit'
+import { RevisionEditNotice } from './revisionEdit'
 
 /** Id, description, params, when it runs, and the worker's permissions. */
 export function GeneralCategory({ model }: { model: CardEditorModel }) {

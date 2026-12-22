@@ -23,7 +23,7 @@ let package = Package(
     .package(name: "TsugumiVM", path: "../../vm/macos/runtime"),
     .package(url: "https://github.com/google/flatbuffers.git", exact: "25.12.19"),
     // Editor syntax colors (UI only; Cards and SDKs never use these).
-    .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter", exact: "0.25.0"),
+    .package(url: "https://github.com/tree-sitter/swift-tree-sitter", revision: "08ef81eb8620617b55b08868126707ad72bf754f"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-c", exact: "0.23.6"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-cpp", exact: "0.23.4"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-json", exact: "0.24.8"),
@@ -78,7 +78,7 @@ let package = Package(
       dependencies: [
         .product(name: "TsugumiRPC", package: "swift"), .product(name: "TsugumiFiles", package: "swift"), "TsugumiLauncher",
         "TsugumiAgentClient", .product(name: "TsugumiViewPresentation", package: "ViewPresentation"),
-        .product(name: "SwiftTreeSitter", package: "SwiftTreeSitter"),
+        .product(name: "SwiftTreeSitter", package: "swift-tree-sitter"),
         .product(name: "TreeSitterC", package: "tree-sitter-c"),
         .product(name: "TreeSitterCPP", package: "tree-sitter-cpp"),
         .product(name: "TreeSitterJSON", package: "tree-sitter-json"),

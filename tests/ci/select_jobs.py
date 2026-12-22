@@ -22,7 +22,7 @@ NATIVE_TESTS = {"agent-rpc", "rpc"}
 CORE = NATIVE_TESTS | {"host", "remote-execution", "adapters", "swift", "vm", "kit", "view-abi"}
 PACK = {"pack-native"}
 WEB = {"docs", "web-typecheck", "web-contracts", "adapters"}
-ALL = CORE | PACK | WEB | {"demos", "prompt"}
+ALL = CORE | PACK | WEB | {"demos", "prompt", "qt"}
 ADAPTER_TESTS = {
     "tests/python/test_claude_code_plugin.py",
     "tests/python/test_mcp_http.py",
@@ -103,6 +103,8 @@ def path_consumers(path):
         if path.startswith("tests/core/test_"):
             return {"rpc"}
         return {"agent-rpc", "rpc", "host", "remote-execution", "adapters", "vm"}
+    if path.startswith("ui/qt/") or path == "nix/qt.nix":
+        return {"qt"}
     if path.startswith(("protocol/", "nix/", ".github/", "tests/ci/")) or path in {
         "flake.nix", "flake.lock", "CMakeLists.txt",
     } or path.endswith(("/CMakeLists.txt", ".cmake")):
@@ -111,6 +113,8 @@ def path_consumers(path):
         return {"docs"}
     if path.startswith("docs/"):
         jobs = {"docs"}
+        if path == "docs/assets/tsugumi-icon.svg":
+            jobs.add("qt")
         # These are inputs to web.sitePlayer.
         if path.startswith(("docs/site/player/", "docs/site/player-data/assets/")) or path in {
             "docs/CardGuide.md", "docs/assets/tsugumi-icon.svg",
@@ -135,7 +139,9 @@ def path_consumers(path):
         return WEB
     if path == DEMOS_PIN:
         # Guide and version tests, demo runs, the MCP plugin, and the Web player.
-        return {"docs", "web-contracts", "adapters", "demos", "agent-rpc", "rpc"}
+        return {"docs", "web-contracts", "adapters", "demos", "agent-rpc", "rpc", "qt"}
+    if path in {"ui/shared/i18n/en.json", "util/src/wire_geometry.cc", "util/include/tsugumi/util/wire_geometry.hh"}:
+        return CORE | PACK | WEB | {"demos", "qt"}
     if path.startswith("ui/shared/dawn/"):
         # The dawn view generator: its own check, the Mac host and the Web shim.
         return {"view-abi", "swift"} | PACK | WEB
@@ -153,7 +159,7 @@ def path_consumers(path):
             if asset in WEB_AGENT_ASSETS:
                 jobs.add("web-contracts")
             if asset == "agent.json":
-                jobs.add("web-typecheck")
+                jobs.update({"web-typecheck", "qt"})
             if asset == "helpers-skill.md":
                 jobs.add("prompt")
         return jobs
@@ -166,6 +172,8 @@ def path_consumers(path):
         return {"agent-rpc", "rpc", "host", "remote-execution", "adapters", "swift", "web-contracts"}
     if path.startswith(("tsugumid/", "workerd/")):
         return CORE | PACK
+    if path.startswith("cli/src/desktop"):
+        return {"adapters", "swift", "qt"}
     if path.startswith("cli/"):
         return {"adapters", "swift"}
     if path.startswith("plugins/") or path in ADAPTER_TESTS:
@@ -191,14 +199,15 @@ def path_consumers(path):
     return ALL
 
 
-STANDALONE = {"darwin-kit", "docs", "prompt", "web-typecheck", "vm"} | PACK
+# The Windows UI check shares the Linux Qt selection and runs without a native host.
+STANDALONE = {"darwin-kit", "docs", "prompt", "web-typecheck", "vm", "qt"} | PACK
 
 
 def select(paths=None):
     changes = [(path, consumers(path)) for path in paths] if paths else [("", ALL)]
     jobs = set().union(*(selected for _, selected in changes))
     matrix = []
-    host_checks = {"host", "adapters", "web-contracts"}
+    host_checks = {"host", "adapters", "web-contracts", "qt"}
     for system, groups in {
         # Linux's host integrations take several minutes. Keep them and their
         # Web consumers parallel to the cold C++ test build and RPC suites.

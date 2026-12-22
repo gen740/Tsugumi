@@ -84,7 +84,7 @@ def test_move_only_old_stores(project, tmp_path, document, runs):
             (state / (runs_db.name + suffix)).chmod(0o444)
     else:
         with closing(sqlite3.connect(runs_db)) as db:
-            db.execute("INSERT INTO run_counter VALUES(1,83)")
+            db.execute("UPDATE invocation_counter SET value=83")
             db.commit()
 
     selected = []
@@ -119,7 +119,7 @@ def test_move_only_old_stores(project, tmp_path, document, runs):
     with closing(sqlite3.connect(document_db)) as db:
         assert db.execute("SELECT rev FROM document_state").fetchone() == (0 if document else 73,)
     with closing(sqlite3.connect(runs_db)) as db:
-        assert db.execute("SELECT value FROM run_counter").fetchall() == ([] if runs else [(83,)])
+        assert db.execute("SELECT value FROM invocation_counter").fetchone() == (0 if runs else 83,)
     # A headless open and a restart do not consume the project view's notice.
     with Daemon(project) as reopened:
         client = reopened.connect()

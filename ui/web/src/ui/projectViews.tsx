@@ -3,7 +3,7 @@ import { splitCardNotes } from '../model/documents'
 import { useEffect, useState } from 'react'
 import { app } from '../model/app'
 import { nixPathLockStatus } from '../model/nixPath'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { definitionIcon, definitionKind, KIND_LABEL } from '../model/cardDefinition'
 import { ProjectSession } from '../model/session'
 import { key, path } from '../model/documentValues'
@@ -16,7 +16,8 @@ import { CodeEditor } from './editor'
 import { Icon } from './icons'
 import { L } from '../i18n'
 import { TrustedFoldersSettings } from './trustedFolders'
-import { RevisionEdit, RevisionEditNotice } from './revisionEdit'
+import { RevisionEdit } from '../model/revisionEdit'
+import { RevisionEditNotice } from './revisionEdit'
 import { CardSecretsSettings } from './cardSecrets'
 import { HostDevicesSettings } from './hostDevices'
 import { HostPathsSettings } from './hostPaths'
@@ -198,27 +199,18 @@ export function WorkflowSettingsView({ session, initial }: { session: ProjectSes
 }
 
 function NixPathSettings({ session }: { session: ProjectSession }) {
-  const [selected, setSelected] = useState('')
-  const projects = [...session.externals.keys()].sort()
-  const prefix = projects.includes(selected) ? selected : ''
   return (
     <Section title={L('Nix 検索パス')} info={L('Card は <名前/パス> でソースを参照します。「更新」で追加または URL が変わったソースを固定し、削除したソースの固定を外します。')}>
-      {projects.length > 0 && <Row label={L('対象プロジェクト')}>
-        <Select value={prefix} onChange={setSelected} options={[
-          { value: '', label: L('ルートプロジェクト') },
-          ...projects.map(value => ({ value, label: value.slice(0, -1) })),
-        ]} />
-      </Row>}
-      <NixPathRows key={prefix} session={session} prefix={prefix} />
+      <NixPathRows session={session} />
     </Section>
   )
 }
 
-function NixPathRows({ session, prefix }: { session: ProjectSession; prefix: string }) {
-  const file = prefix + 'tsugumi.json'
-  const project = prefix ? session.externals.get(prefix)?.project : session.project
+function NixPathRows({ session }: { session: ProjectSession }) {
+  const file = 'tsugumi.json'
+  const project = session.project
   const entries = arr(get(project, 'nixPath')) ?? []
-  const lock = session.nixPathLock(prefix)
+  const lock = session.nixPathLock()
   const [draft, setDraft] = useState<{ original?: J; editing?: string; name: string; url: string }>()
   const [working, setWorking] = useState(false)
   const [message, setMessage] = useState<string>()
@@ -246,7 +238,7 @@ function NixPathRows({ session, prefix }: { session: ProjectSession; prefix: str
   const update = async (name?: string) => {
     setWorking(true)
     setMessage(undefined)
-    try { await session.updateNixPathLock(prefix, name) }
+    try { await session.updateNixPathLock(name) }
     catch (e) { setMessage(rpcErrorText(e)) }
     finally { setWorking(false) }
   }

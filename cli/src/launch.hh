@@ -5,6 +5,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,8 @@ auto LaunchFromEnvironment(const std::filesystem::path& executable,
 /** Starts hostd detached (or its launch agent) when none runs, else reads
  *  the running one. */
 auto EnsureHost(const Launch& launch) -> Ready;
+// A read-only viewer may observe an existing host without starting one.
+auto RunningHost(const Launch& launch) -> std::optional<Ready>;
 
 auto ConnectUserHost(const Ready& ready) -> std::unique_ptr<client::Connection>;
 

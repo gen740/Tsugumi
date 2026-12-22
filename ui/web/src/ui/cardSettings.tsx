@@ -4,7 +4,7 @@
 // this Card only (inside a Card in Card: the Card of the external, this
 // project's copy).
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { prefs } from '../model/prefs'
 import { CardKey } from '../model/documentValues'
 import { ProjectSession } from '../model/session'

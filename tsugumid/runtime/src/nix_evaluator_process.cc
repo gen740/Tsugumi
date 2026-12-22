@@ -148,12 +148,30 @@ struct RegisterProfilerMember {
 
 template struct RegisterProfilerMember<&nix::EvalState::profiler>;
 
+// Keep the target system and access to confirmed Card sources. Nix exposes
+// the clock both as a builtins attribute and as the global __currentTime.
+auto hide_wall_clock(nix::EvalState& state) -> void {
+  // Both names share this value. Reject the global when forced, then omit
+  // the attribute so presence tests and fallback expressions work normally.
+  auto* unavailable = state.parseExprFromString(
+      R"(throw "Card evaluation has no clock. Pass a timestamp in params.nix.")",
+      state.rootPath(nix::CanonPath("/")));
+  state.getBuiltin("currentTime").mkThunk(&state.baseEnv, unavailable);
+  auto& builtins = state.getBuiltins();
+  auto visible = state.buildBindings(builtins.attrs()->size());
+  const auto clock = state.symbols.create("currentTime");
+  for (const auto& attr : *builtins.attrs())
+    if (attr.name != clock) visible.insert(attr);
+  builtins.mkAttrs(visible);
+}
+
 struct EvaluationState {
   using SearchPath = std::map<std::string, std::string>;
   std::string entry_text;
   std::string system;
   std::vector<NixDefinitionScope> definitions;
   SearchPath search_path;
+  LockedNixPath pins;
   // Settings outlive each state's own values, positions and caches.
   bool read_only = false;
   std::unique_ptr<nix::EvalSettings> eval_settings;
@@ -161,7 +179,6 @@ struct EvaluationState {
   nix::ref<nix::Store> store;
   uint64_t& next_epoch;
   uint64_t epoch = 0;
-  std::map<std::string, int64_t>& evaluation_times;
   std::optional<nix::PrimOp> path_exists;
   std::map<std::string, std::pair<nix::RootValue, bool>> existence_checks;
   std::vector<std::unique_ptr<nix::PrimOp>> wrapped_ops;
@@ -173,11 +190,8 @@ struct EvaluationState {
   std::set<std::string> instantiated_derivations;
 
   EvaluationState(nix::fetchers::Settings& fetch, nix::ref<nix::Store> store,
-                  uint64_t& epoch, std::map<std::string, int64_t>& times)
-      : fetch_settings(fetch),
-        store(std::move(store)),
-        next_epoch(epoch),
-        evaluation_times(times) {}
+                  uint64_t& epoch)
+      : fetch_settings(fetch), store(std::move(store)), next_epoch(epoch) {}
 
   auto origin(nix::EvalState& st, nix::PosIdx pos) const
       -> const NixDefinitionScope* {
@@ -207,8 +221,12 @@ struct EvaluationState {
     const auto slash = lookup.find('/');
     const std::string name(lookup.substr(0, slash));
     const auto* owner = origin(st, pos);
+    // The bundled trial wrapper imports the Card's locked nixpkgs too.
+    const auto source = st.positions.originOf(pos);
+    const auto* str = std::get_if<nix::Pos::String>(&source);
+    const bool entry = str && *str->source == entry_text;
     const SearchPath empty;
-    const auto& entries = owner ? search_path : empty;
+    const auto& entries = owner || entry ? search_path : empty;
     const auto found = entries.find(name);
     if (found == entries.end()) {
       // Nix's embedded fetchurl derivation is a language resource, outside
@@ -268,13 +286,7 @@ struct EvaluationState {
     reads->allowed_path = [ptr = access.get()](const nix::CanonPath& path) {
       return ptr->isAllowed(path);
     };
-    // currentTime is constant across filesystem invalidation for this system.
-    auto& time = state->getBuiltin("currentTime");
-    auto [saved, _] = evaluation_times.try_emplace(
-        system,
-        state->forceInt(time, nix::noPos, "while reading evaluator time")
-            .value);
-    time.mkInt(saved->second);
+    hide_wall_clock(*state);
 
     // Fetch primops bypass the filesystem allow-list. Refuse them before
     // forcing any of their arguments, even for a hash already in the store.
@@ -374,17 +386,6 @@ struct EvaluationState {
     return reads->reusable;
   }
 
-  auto reset() -> void {
-    existence_checks.clear();
-    state.reset();
-    wrapped_ops.clear();
-  }
-
-  auto begin() -> void {
-    reset();
-    open();
-  }
-
   auto arguments(const NixCall& call, nix::Value& out) -> void {
     nix::Value entry;
     auto& args = *state->allocValue();
@@ -423,6 +424,7 @@ struct EvaluationState {
     settings.allowedUris = nix::Strings{};
     settings.nixPath = nix::Strings{};
     nix::EvalState glue(nix::LookupPath{}, store, fetch_settings, settings);
+    hide_wall_clock(glue);
     glue.allowPathLegacy(pkgs);
     if (c.needs_worker) glue.allowPathLegacy(c.nix_dir.string());
     auto quote = [](const std::string& s) {
@@ -458,7 +460,6 @@ struct EvaluationState {
   }
 
   auto evaluate(const NixCall& c, SourceFetcher& fetch) -> NixResult {
-    begin();
     nix::Value result;
     arguments(c, result);
     auto* vres = &result;
@@ -505,12 +506,12 @@ struct EvaluationState {
       }
     }
     r.evaluation_epoch = unchanged() ? epoch : 0;
+    r.used_definitions = reads->used_definitions();
     return r;
   }
 
   auto expression(const NixCall& call, const std::string& text, bool build)
       -> E::ExpressionValueT {
-    begin();
     const auto def =
         std::ranges::find(definitions, call.card, &NixDefinitionScope::card);
     if (def == definitions.end())
@@ -560,23 +561,26 @@ struct EvaluationState {
     return result;
   }
 
+  auto same_scope(const NixCall& call) const -> bool {
+    if (system != call.system || pins != call.locked_nix_path ||
+        definitions.size() != call.definitions.size())
+      return false;
+    // A changed allow-list can turn a previously denied lookup into a hit.
+    for (size_t i = 0; i < definitions.size(); ++i)
+      if (definitions[i].directory != call.definitions[i].directory) return false;
+    for (auto i : reads->used_definitions())
+      if (definitions[i] != call.definitions[i]) return false;
+    return true;
+  }
+
   auto reuse(const NixResult& result, bool allow_unbuilt) -> bool {
-    if (!state || !result.evaluation_epoch || result.evaluation_epoch != epoch)
-      return false;
-    if (!unchanged()) {
-      reset();
-      return false;
-    }
+    if (!unchanged()) return false;
     if (result.derivation.path.empty()) return true;
     auto drv = store->parseStorePath(result.derivation.path);
     auto out = store->parseStorePath(result.derivation.output);
     store->addTempRoot(drv);
     store->addTempRoot(out);
-    if (store->isValidPath(drv) && (allow_unbuilt || store->isValidPath(out)))
-      return true;
-    // Nix remembers derivations it may not write a second time after GC.
-    reset();
-    return false;
+    return store->isValidPath(drv) && (allow_unbuilt || store->isValidPath(out));
   }
 };
 
@@ -588,29 +592,21 @@ auto evaluator_main() -> void {
   if (!settings) throw std::runtime_error("missing Nix evaluator settings");
   SourceFetcher fetch;
   uint64_t epoch = settings->epoch - 1;
-  std::map<std::string, int64_t> times;
-  using ScopeKey =
-      std::tuple<std::string, std::vector<NixDefinitionScope>, LockedNixPath>;
-  std::list<std::pair<ScopeKey, std::unique_ptr<EvaluationState>>> warm;
-  auto evaluator = [&](const NixCall& call) -> EvaluationState& {
-    auto key = ScopeKey{call.system, call.definitions, call.locked_nix_path};
-    auto cached =
-        std::ranges::find(warm, key, &decltype(warm)::value_type::first);
-    if (cached != warm.end()) {
-      warm.splice(warm.begin(), warm, cached);
-      return *warm.front().second;
-    }
-    auto eval = std::make_unique<EvaluationState>(fetch.settings, fetch.store,
-                                                  epoch, times);
+  // An epoch belongs to one evaluation, not to every definition that was
+  // visible to it. A new full evaluation always opens a fresh EvalState.
+  std::list<std::unique_ptr<EvaluationState>> warm;
+  auto evaluator = [&](const NixCall& call) {
+    auto eval =
+        std::make_unique<EvaluationState>(fetch.settings, fetch.store, epoch);
     eval->entry_text = settings->entry;
     eval->system = call.system;
     eval->definitions = call.definitions;
+    eval->pins = call.locked_nix_path;
     // Fetch (and verify) everything before opening the restricted state.
     for (const auto& [name, source] : call.locked_nix_path)
       eval->search_path.emplace(name, fetch.materialize(source));
-    if (warm.size() >= 4) warm.pop_back();
-    warm.emplace_front(std::move(key), std::move(eval));
-    return *warm.front().second;
+    eval->open();
+    return eval;
   };
   auto evaluate = [&](const E::RequestT& request) {
     NixCall call;
@@ -646,7 +642,10 @@ auto evaluator_main() -> void {
         };
       call.args = op->args;
       call.max_implementations = op->max_implementations;
-      const auto result = evaluator(call).evaluate(call, fetch);
+      if (warm.size() >= 4) warm.pop_back();
+      auto eval = evaluator(call);
+      auto result = eval->evaluate(call, fetch);
+      if (result.evaluation_epoch) warm.push_front(std::move(eval));
       E::EvaluationT reply;
       reply.drv = result.derivation.path;
       reply.out = result.derivation.output;
@@ -654,6 +653,7 @@ auto evaluator_main() -> void {
       reply.implementation_count = result.implementation_count;
       reply.implementation_labels = result.implementation_labels;
       reply.epoch = result.evaluation_epoch;
+      reply.used_definitions = std::move(result.used_definitions);
       send<E::Reply>(sink, std::move(reply));
     } else if (const auto* op = request.body.AsLockSource()) {
       const auto source = fetch.lock(op->url);
@@ -667,17 +667,26 @@ auto evaluator_main() -> void {
       call.args = op->args;
       call.card = op->card;
       call.definition_dir = op->definition_dir;
-      auto& eval = evaluator(call);
-      auto result = eval.expression(call, op->text, op->build);
+      auto result = evaluator(call)->expression(call, op->text, op->build);
       send<E::Reply>(sink, std::move(result));
     } else if (const auto* op = request.body.AsReuse()) {
       NixResult result;
-      result.evaluation_epoch = op->epoch;
       result.derivation.path = op->drv;
       result.derivation.output = op->out;
       E::ReusableT reply;
       unpack_scope(*op->scope, call);
-      reply.value = evaluator(call).reuse(result, op->allow_unbuilt);
+      auto found = std::ranges::find_if(warm, [&](const auto& eval) {
+        return eval->epoch == op->epoch;
+      });
+      if (found != warm.end()) {
+        auto& eval = **found;
+        reply.value = eval.same_scope(call) &&
+                      eval.reuse(result, op->allow_unbuilt);
+        if (reply.value)
+          warm.splice(warm.begin(), warm, found);
+        else
+          warm.erase(found);  // A changed or GC'd input needs a fresh state.
+      }
       send<E::Reply>(sink, std::move(reply));
     } else {
       throw std::runtime_error("unknown Nix evaluator operation");

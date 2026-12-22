@@ -1,13 +1,16 @@
 import Foundation
 import TsugumiRPC
 
-enum RunMarkLabel {
-  static var partial: String { String(localized: "部分実行") }
-  static var derived: String { String(localized: "部分実行の結果を使用") }
+func isRunID(_ value: String) -> Bool {
+  UUID(uuidString: value)?.uuidString.lowercased() == value
 }
 
-/// Map the core's run provenance to a localized mark. Do not infer it from
-/// propagation: downstream runs can use saved inputs too.
+enum RunMarkLabel {
+  static var partial: String { String(localized: "実験モード") }
+  static var derived: String { String(localized: "保存済みの入出力を使用") }
+}
+
+/// Show the requested mode and actual reuse independently.
 func runMark(_ run: Tsugumi_RPC_RunStatusT?) -> String? {
   guard let run else { return nil }
   let marks = [run.partialRun ? RunMarkLabel.partial : nil,

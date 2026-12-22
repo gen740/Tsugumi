@@ -13,6 +13,12 @@ commit it started from ([Versions](../Versions.md): the project folder becomes
 a repository when it opens), so the definition a run used is always that
 commit's.
 
+Each accepted run has a random UUIDv4. Its lowercase text is stored in
+`runs.run_id` and used in receipts, Git notes, evidence links and file paths.
+The local integer `runs.seq` orders history and joins rows within one database.
+An older backup can assign the same internal key to another run, so references
+outside the database always use the UUID.
+
 The primary database is `.tsugumi/runs.sqlite` ([where it
 opens](#where-the-database-opens)). The database stores no file paths: each row in `history_files` records a file by its kind, the integer
 keys of its owner (run sequence, Card index, invocation, a port or stream key)
@@ -28,9 +34,8 @@ run-list entry and view. Long failure diagnostics live under
 `diagnostics/<sha256>.txt`; the recorded failure keeps the digest.
 The `checkpoints` table holds each checkpoint a run reached, with its expanded text ([Checkpoints](Workflow.md#checkpoints)); it is small text kept in the database and deleted with the run. The sound is the definition's: replies read it from the run's commit, since it presents the notice and is not part of the trial. Recorded values share reflection schemas under `schemas/<sha256>.bfbs`.
 Large operation replies live under `receipts/<uuid>` until their normal replay
-expiry. Identifiers and digests the core computes are kept as bytes: the
-run's commit, artifact tree hashes, receipt and deletion
-request digests, remote job IDs and fingerprints. Text stays where another
+expiry. The core stores the run's commit, artifact tree hashes, receipt and deletion
+request digests, remote job IDs and fingerprints as bytes. Text stays where another
 party chose the value (a remote worker's instance, a client's operation ID)
 and in the source run ID of a reused invocation. Artifacts are keyed by run and Card index; their directory,
 `.tsugumi/artifacts/<run ID>/<card path>/@<invocation>/<counter>`, is derived.
@@ -61,8 +66,8 @@ Cards by their path; the core converts at the edge.
   repository: its definition is fixed at export and its runs read it from
   the app. A Card counts as recorded in a run once it has an
   invocation or a batch row.
-- `runs` holds what is known only at run time (state, times, failure, target
-  and the partial-run flags) and `run_commits` the commit. The document
+- `runs` holds what is known only at run time (state, times, failure, target,
+  requested mode and actual reuse) and `run_commits` the commit. The document
   revisions a run executed are the live document store's, not the trial's:
   `RunStatus.rev` and `execution_rev` come from the running process, and a
   run read from history reports the current `execution_rev` only when its
@@ -142,9 +147,11 @@ and tree hash. Its size is the sum of its members, taken from the sealed
 tree when a listing or a value's reply asks for it. Until then the invocation tracks the UUID and KEEP flag
 while its files are staged. If the core stops after placing the files but
 before committing the row, startup removes the unrecorded directory during
-interrupted-run recovery. Run History
-can show IDs found by schema reflection in recorded values. IDs hidden in
-opaque data, including Collect members and Any values, can still be opened by UUID.
+interrupted-run recovery. Run History identifies references through
+`tsugumi.ArtifactId` fields in the port schema. A Card can decode a UUID from
+opaque data, including Collect members and Any values, and open the artifact
+while it is available. These embedded IDs are outside the
+[reuse checks](CardABI.md#artifact-references-in-experiment-mode).
 
 `ArtifactList` and `ArtifactRead` share a bounded in-memory cache of observed
 tree and member hashes and member sizes. A hit checks file and directory
@@ -203,6 +210,10 @@ and Open** on the Mac or Web project page, or runs
 `tsugumi state move-aside --project FOLDER`. The ordinary
 `tsugumi state --project FOLDER` attempts to open the project and reports the
 available action. An external Agent can see the block when opening a project.
+
+Histories that assigned decimal run numbers use the old layout. Moving those
+histories aside leaves Git notes intact. An old number cannot select a new
+run. Each new run uses its own UUID.
 
 The core archives the affected units together in one
 `.tsugumi/old-YYYYMMDDTHHMMSSZ/` directory. The time is UTC and a numeric

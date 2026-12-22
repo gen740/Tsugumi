@@ -1149,8 +1149,8 @@ TEST(AgentPresentation,
      LinksUseTypedCardPathsRunReceiptsAndTheRequestedLogInvocation) {
   const auto conversation = Snapshot(R"({"id":"s","messages":[
     {"role":"assistant","content":[{"type":"tool_use","id":"run","name":"run","input":"{\"card\":{\"segments\":[\"outer\",\"a\"]}}"}]},
-    {"role":"user","content":[{"type":"tool_result","tool_use_id":"run","content":"{\"reply\":\"RunAccepted\",\"value\":{\"run\":{\"run_id\":\"12\"}}}"}]},
-    {"role":"assistant","content":[{"type":"tool_use","id":"log","name":"log_range","input":"{\"run_id\":\"12\",\"card\":{\"segments\":[\"outer\",\"a\"]},\"invocation\":\"2\",\"stream\":\"output\",\"offset\":\"16\"}"}]}]})");
+    {"role":"user","content":[{"type":"tool_result","tool_use_id":"run","content":"{\"reply\":\"RunAccepted\",\"value\":{\"run\":{\"run_id\":\"b8f65325-3c3c-4415-bd77-0bea910f4b27\"}}}"}]},
+    {"role":"assistant","content":[{"type":"tool_use","id":"log","name":"log_range","input":"{\"run_id\":\"b8f65325-3c3c-4415-bd77-0bea910f4b27\",\"card\":{\"segments\":[\"outer\",\"a\"]},\"invocation\":\"2\",\"stream\":\"output\",\"offset\":\"16\"}"}]}]})");
   ASSERT_EQ(conversation.rows.size(), 1u);
   const auto& calls = conversation.rows[0]->children;
   ASSERT_EQ(calls.size(), 2u);
@@ -1158,9 +1158,9 @@ TEST(AgentPresentation,
   for (const auto& link : calls[0]->links) run_links.push_back(link->url);
   for (const auto& link : calls[1]->links) log_links.push_back(link->url);
   EXPECT_TRUE(std::ranges::contains(run_links, "card:outer/a"));
-  EXPECT_TRUE(std::ranges::contains(run_links, "run:12"));
+  EXPECT_TRUE(std::ranges::contains(run_links, "run:b8f65325-3c3c-4415-bd77-0bea910f4b27"));
   EXPECT_TRUE(std::ranges::contains(
-      log_links, "log:12/outer/a?invocation=2&stream=output&offset=16"));
+      log_links, "log:b8f65325-3c3c-4415-bd77-0bea910f4b27/outer/a?invocation=2&stream=output&offset=16"));
 }
 TEST(AgentPresentation,
      InvalidToolArgumentsRemainVisibleInsteadOfBreakingTheSnapshot) {

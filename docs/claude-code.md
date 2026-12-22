@@ -14,8 +14,8 @@ Claude Code ── MCP (stdio) ── tsugumi mcp ── Agent RPC (external) �
 
 - The MCP server (`tsugumi mcp`, `cli/src/mcp.cc`) calls `tsugumi-hostd` on its Agent socket as the external-agent principal. The service validates tool arguments, applies saves with `origin: agent` and follows runs through the project RPC.
 - Agent events and project notifications let the app and the Web UI show the work and run progress. A model key in Tsugumi is not required for Claude Code to use the tools.
-- Connecting the plugin is your go-ahead: Claude Code reads, changes and runs the open project and uses its shell without a prompt. A save that widens a Card's permissions (network, host folders, a host-kept secret, looser isolation) waits for your decision. Deleting run history, clearing the build cache, version changes, lock updates and adding templates are done when you ask. The call returns `decision_required` naming what waits; the request stays open and the app or the Web UI shows it on the project, also when one opens later. A disconnected page does not cancel a core conversation. [Agent permission boundary](design/security.md#the-agents-permission-boundary)
-- The MCP server exposes hostd's tool catalog, `tsugumi_open`, `tsugumi_close`, `tsugumi_projects` (the open projects, then the recent ones, each with its display name, folder path and whether it is open, so a project known by name can be opened), and Agent API operations prefixed with `agent_` (described from the embedded `agent.bfbs`, `cli/src/agent_catalog.cc`). Its tool list names only the operations that read the person's side (`agent_decision_list`, `agent_conversation_list`, `agent_conversation_get`), since a client resends the list every turn; the others stay callable and are `tsugumi agent` commands. Claude Code can also use its own file tools and subagents; their permissions belong to Claude Code.
+- The MCP client controls tool approval. Tsugumi also asks for a decision when a save widens a Card's permissions (network, host folders, a host-kept secret, looser isolation) or when a public data download batch starts or retries failures. Deleting run history, clearing the build cache, version changes, lock updates and adding templates are done when you ask. The call returns `decision_required` naming what waits; the request stays open and the app or the Web UI shows it on the project, also when one opens later. A disconnected page does not cancel a core conversation. [Agent permission boundary](design/security.md#the-agents-permission-boundary)
+- The MCP server exposes hostd's tool catalog, `tsugumi_open`, `tsugumi_close`, `tsugumi_projects` (the open projects, then the recent ones, each with its display name, folder path and whether it is open, so a project known by name can be opened), and Agent API operations prefixed with `agent_` (described from the embedded `agent.bfbs`, `cli/src/agent_catalog.cc`). Its tool list names only the operations that read the person's side (`agent_decision_list`, `agent_conversation_list`, `agent_conversation_get`), since a client resends the list every turn. Other Agent operations remain callable through MCP subject to the host's access checks. Claude Code controls permissions for its own file tools and subagents.
 - Local stdio MCP also exposes [remote worker registration](codex.md#registering-a-remote-worker). `tsugumi_workers` lists registered remote services. `tsugumi_worker_put` can replace the execution destination and public key for all projects. Claude Code controls approval for this operation. Tsugumi does not prompt again.
 - Each open project's environment holds one of the shared VM's 16 project slots. A session holds the project it opened last until `tsugumi_close` or until it ends; a window or Web UI page holds the project it shows. When a start finds every slot taken, hostd stops the least recently used environment that nothing holds and nothing runs in; when none is free, the start fails and names what holds each slot.
 
@@ -55,20 +55,31 @@ claude mcp add tsugumi -- "/Applications/Tsugumi.app/Contents/Helpers/tsugumi" m
 | `TSUGUMI_SUPPORT_DIR` | The support folder (VM, store, host state), as for the app |
 | `TSUGUMI_WEB_PORT` | The Web UI port of a host it starts (by default 8780, else a free port) |
 
+For saved-input experiments, temporary Bash checks, helper scopes and Worker downloads, see [Trying one Card](codex.md#trying-one-card) and the sections that follow.
+
 ## From a shell
 
-The same tools are subcommands of the `tsugumi` command, generated from the catalog the MCP server offers (hostd's project tools and the `agent_*` operations of `agent.bfbs`), with the same external principal and access:
+Use `tsugumi tool <name> <json|-> [--project <folder>]` to call a published Agent tool. The CLI and MCP use the same project tools, JSON arguments and external Agent permissions. Project tools use the nearest `tsugumi.json` in the current folder or its parents. Use `--project` to choose a folder explicitly. The CLI leaves open windows and Web pages where they are.
 
-```bash
-tsugumi --help                      # the tools and families
-tsugumi runs plan --help            # one tool's options, from its schema
-tsugumi project inspect             # the project at or above this folder (or --project <folder>)
-tsugumi run status --run-id <id>    # a run's status
-tsugumi runs cancel --run-id <id>   # a family action (through the `tools` tool)
-tsugumi call ConversationGetRequest '{"conversation_id":"…"}'   # one raw Agent request, for debugging
+```sh
+tsugumi tool --help
+tsugumi tool run --help
+tsugumi tool project_inspect '{}'
+tsugumi tool tools '{"family":"runs"}'
+tsugumi tool tools '{"family":"runs","action":"history","arguments":{"limit":4}}'
+printf '%s' '{"sections":["run"]}' | tsugumi tool project_inspect - --project /path/to/project
 ```
 
-Options take each argument's name (`--run-id`); objects and lists of objects are JSON, and `--json '<object>'` gives all arguments at once. The result is printed as JSON; an error result exits with 1. A project tool first shows the project through `ShowRequest` without opening a window.
+Use `--help` after a tool name for its JSON input schema. To discover a family's actions and arguments, pass the family name to `tools`. Supply one JSON object on the command line or use `-` to read it from standard input. The CLI prints the tool's text to standard output and exits with 1 on a tool error. Images are omitted.
+
+Use the revision returned by `project_inspect` for `base_rev`. Each example below starts a run. The first runs the workflow. The second tries one Card with saved input. Only the JSON boolean `true` enables downstream execution for a Card start. Omitting `propagate` has the same effect as `false`.
+
+```sh
+tsugumi tool run '{"base_rev":"42","mode":"workflow"}'
+tsugumi tool run '{"base_rev":"42","mode":"experiment","card":"fit","propagate":false}'
+```
+
+The CLI also lists three read-only `agent_*` tools for decisions and conversations. They run without a project argument. For a pending decision, use the conversation and request IDs returned in the tool response. Local administration commands such as `state`, `host-path` and `host-device` use the user's privileges and stay separate from Agent tools. Run `tsugumi --help` for the command list.
 
 ## Where Cards run
 
@@ -80,7 +91,7 @@ can check out a saved version. In the shared VM, `project_shell` can edit
 sources of writable Cards and use private scratch. Attached folders are
 read-only. A successful command saves its source changes together. Use
 `edit` for Card metadata and schemas. The `project` family's
-`delete_cards` (`tsugumi project delete cards --base-rev <rev> --cards
-outer/step`, one `--cards` per Card) deletes Cards as the canvas does: their wires, layout and a
-Card in Card's project go in the same save, which versions keep. Widening a Card's permissions
+`delete_cards` action takes a `base_rev` and an array of Card paths in `cards`.
+It deletes the Cards, their wires, layout and nested projects in one versioned save.
+Widening a Card's permissions
 still requires the person's approval, including on external reload.

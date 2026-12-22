@@ -76,7 +76,7 @@ Only runs the Agent started in that conversation count; external tool calls (MCP
 
 ## Edits during a run
 
-A run executes the document it was accepted with (`RunStatus.rev`, `execution_rev`, and the commit it records); saves made while it runs create new revisions that the next run uses. The core still reads one thing from the project folder after acceptance: each Card's definition directory (with its project's `tsugumi.lock`) when the run first evaluates that Card. A save that changes those files for a Card in the active run's plan, or a Card whose Nix exports it reads, is refused (`busy`, naming the run and the Card) until the run ends. README, comments and `_card.json` are taken from the run's document, so they can change. A run's resident workers end with the run, so a save never reaches them.
+A run executes the document it was accepted with (`RunStatus.rev`, `execution_rev`, and the commit it records); saves made while it runs create new revisions that the next run uses. The core still reads one thing from the project folder after acceptance: each Card's definition directory (with the shared root `tsugumi.lock`) when the run first evaluates that Card. A save that changes those files for a Card in the active run's plan, or a Card whose Nix exports it reads, is refused (`busy`, naming the run and the Card) until the run ends. README, comments and `_card.json` are taken from the run's document, so they can change. A run's resident workers end with the run, so a save never reaches them.
 
 ## Choosing Claude's features by purpose
 
@@ -178,6 +178,8 @@ The host-side `tsugumi-hostd` discovers Skills, parses their metadata and report
 
 ## The thrush (chat and guide)
 
+The model-backed Guide can read project records and offer controls. A `guide_show` acknowledgment confirms presentation only. Pressing **Generate Cards** sends the implementation request to the editing chat. The build supplies the Guide with the control IDs and their Japanese and English labels from `agent.json` and the shared UI dictionary.
+
 The host-side `tsugumi-hostd` embeds and interprets `hostd/agent/Shared/guide-script{,.en}.json`, FlatBuffers JSON text of `protocol/guide_script.fbs` that the build compiles with flatc. `GuideGetRequest` reads a session in Japanese or English; `GuideAdvanceRequest` reports an interest, a message or choice, a demo opening, a run observation, or a completed client action. The reply contains the step, text, choices, semantic actions, highlight and panel request. Scripted guidance works without a model connection.
 
 Scripted tours and the model-backed `$demo` tour give short guidance: run, open the result's location, optionally change a parameter, Apply and rerun. The person reads and judges the results. Tours do not require checklists or confirmations of saving and running, and do not infer output values or changes from a successful run. In a script, `finished` names the step after success; other terminal states lead to the tour's `failed` step with logs and a retry button. Only steps with `finished` react to run endings. A result step also offers a run with unchanged settings to explore reproducibility. Detailed interpretation in model-backed chat is an optional response to a question, grounded in actual run records and saved artifacts.
@@ -190,17 +192,21 @@ The clients draw anchors, position and animate the bird, open panels and perform
 
 ## Skills, references and project trust
 
-A Skill reaches the model only when the person names it with `$name`; no Skill
-is applied automatically. The Agent reads the host's own references on demand
-with `read reference:<name>.md`: `project-files` (Card and project file
-fields, Drafts, comments, runs), `card-settings` (Checkpoint, host paths,
-devices, secrets, limits, Card in Card), `cards` (implementing a Draft and using the
-project’s tsugumi-kit language templates to implement Code Cards), `start` (starting from a demo or
-template) and `helpers` (delegation, also the built-in `$helpers` Skill). The system prompt
-lists them in one line each; a helper's instruction says that its final reply
-is all its parent reads.
+Chat and the first MCP project open share the workflow design and evidence rules in
+`hostd/agent/Shared/system-prompt.md`. These guide how the Agent writes and interprets
+Cards. A checking Card must signal failure for a discrepancy to fail the Run.
+A boolean saved in a report has no effect on the execution state. An observation
+outside a target range can be a valid measurement.
 
-The built-in research Skills cover running, continuing and comparing trials
+People can select Skills with `$name` or **Run Skill**. A demo tour supplies the
+built-in `demo` Skill. The Agent can also read bundled references on demand with
+`read` and the path `reference:<name>.md`. These include `project-files` (project
+and Card files), `card-settings` (permissions and execution settings), `cards`
+(implementing Drafts and Code Cards), `start` (demos and templates) and `helpers`
+(delegation).
+
+The built-in research Skills cover pinning public data on a Worker
+(`manage-research-data`), running, continuing and comparing trials
 (`run-trial`, `continue-trials`, `design-comparison`, `trace-evidence`), displaying
 results (`visualize-results`, `build-html-view`, `build-wasm-view`), and organizing a
 Canvas (`organize-canvas`, `group-cards`, `attach-note`, `make-subgraph`).

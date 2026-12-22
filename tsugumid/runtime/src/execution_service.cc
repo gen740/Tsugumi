@@ -183,8 +183,9 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
 
   // Only a salted digest participates in residency. The values are sent
   // through the local launch channel when the process is first started.
-  const auto card_key =
-      path_key(node.path) + (build.card_probe ? "|probe" : "");
+  const auto card_key = path_key(node.path) + (build.card_probe ? "|probe"
+                                               : request.trial  ? "|trial"
+                                                                : "");
   auto secrets = std::make_shared<WorkerSecrets>();
   try {
     secrets->values = request.secrets.card(node);
@@ -299,9 +300,11 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
 
   std::filesystem::path destination;
   if (!build.card_probe) {
-    destination = service_.artifact_destination(s);
+    destination = request.trial ? request.directory / "out"
+                                : service_.artifact_destination(s);
     sp.artifact_store = (state_dir / "artifacts").string();
-    sp.artifact_staging = state_dir / "artifact-invocations";
+    sp.artifact_staging = request.trial ? request.directory / "staging"
+                                        : state_dir / "artifact-invocations";
     std::filesystem::create_directories(sp.artifact_store);
   }
 
@@ -331,6 +334,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
 
   workerd::Invocation invocation;
   invocation.inputs = request.inputs;
+  invocation.trial = request.trial;
   invocation.outputs = node.outputs;
   invocation.artifact_directory = destination;
   invocation.artifact_sequence = s.artifact_sequence;
@@ -368,7 +372,7 @@ auto LocalExecutionService::run(const ExecutionRequest& request)
         workers_.release(std::move(worker), keep, reason);
       },
       lease, reuse, invocation);
-  if (!build.card_probe) {
+  if (!build.card_probe && !request.trial) {
     service_.record_artifacts(s, completed.created);
     // The Card has run: publishing never delays its start.
     const auto error = service_.remote_execution().publish_local_build(

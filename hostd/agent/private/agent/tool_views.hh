@@ -14,7 +14,7 @@
 namespace tsugumi::agent {
 
 /** Recorded values decoded from their FlatBuffers schema into JSON (value),
- *  and binary schemas dropped from ports, anywhere in a reply. */
+ *  with binary schemas and byte hashes omitted from ports. */
 auto DecodeRecordedValues(std::string reply) -> std::string;
 
 /** A project snapshot's chosen sections as objects: cards, wires, files,

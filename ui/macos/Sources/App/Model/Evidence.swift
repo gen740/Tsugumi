@@ -71,9 +71,7 @@ struct EvidenceTarget: Hashable, Identifiable {
       return target
     }
     let run = parts.removeFirst()
-    guard run.range(of: #"^[1-9][0-9]{0,18}$"#, options: .regularExpression) != nil,
-          let runNumber = Int64(run), runNumber > 0,
-          parts.isEmpty || validCard(parts) else { return nil }
+    guard isRunID(run), parts.isEmpty || validCard(parts) else { return nil }
     target.run = run
     target.card = parts.isEmpty ? nil : parts
     if kind == "run" {

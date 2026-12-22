@@ -1,7 +1,7 @@
 import { CSSProperties, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { L } from '../i18n'
 import { decodeLog, logLineNumber, LogAnchor, LogForm, LogHeights, LogReadFrames, LogWindow, ReadKind, VisibleLines } from '../model/logWindow'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { plainText } from '../model/terminalText'
 import { prefs } from '../model/prefs'
 import { ProjectSession } from '../model/session'

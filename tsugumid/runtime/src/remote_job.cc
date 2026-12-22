@@ -513,6 +513,20 @@ auto RemoteJobClient::cache_file(std::string_view service,
     throw BrokerRequestRejected("built-in binary cache request failed");
   return true;
 }
+auto RemoteJobClient::prefetch(const RemoteTarget& target,
+                               Tsugumi::Data::PrefetchBatchT batch,
+                               std::stop_token stop) const
+    -> Tsugumi::Data::PrefetchPageT {
+  const auto live = probe(target.id, target.server_id, stop);
+  const auto id = batch.job_id;
+  auto reply =
+      request(command(std::move(batch), target.id, live.instance, id), stop);
+  auto* page = reply.body.AsPrefetchPage();
+  if (!page || page->job_id != id)
+    throw BrokerDisconnected("Expected this worker's prefetch page");
+  return std::move(*page);
+}
+
 auto RemoteJobClient::probe_lookup(std::string_view service,
                                    std::string_view key, std::string_view life,
                                    std::stop_token stop) const

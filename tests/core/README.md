@@ -181,11 +181,11 @@ detects repeated evaluation; it does not prevent it or measure Nix's internal
 thunk forcing. If the evaluator later splits full and light operations, move
 the counter to the full operation. No production API or behavior is added.
 
-Restricted Card evaluation is not `pureEval`: `getEnv` is masked and outside
-reads are rejected, but `currentTime` and `currentSystem` remain available.
-The economy cases therefore do not establish that arbitrary Card Nix is pure,
-or justify a cache policy for those ambient inputs. The SDK path is also a real
-evaluation input; a version-number-only edit is not an artificial cache key.
+Restricted Card evaluation uses `restrictEval`. The evaluator masks `getEnv`,
+rejects outside reads and hides the wall clock. `builtins.currentSystem`
+identifies the selected execution target and participates in the cache key.
+The clock tests cover direct and indirect reads, explicit timestamp parameters,
+warm reuse and restarts. The SDK path also contributes to evaluation.
 
 Build the real daemon/worker and updated double, then run from the checkout:
 

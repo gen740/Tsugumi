@@ -41,6 +41,53 @@ jobs:
       - name: Static tests
         run: bash tests/check-fast.sh --no-nix
 
+  qt:
+    name: Qt desktop (Windows)
+    needs: changes
+    if: ${{ fromJSON(needs.changes.outputs.selection).qt }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the pinned demos revision
+        id: demos
+        shell: pwsh
+        run: |
+          $pin = (Get-Content -Raw flake.lock | ConvertFrom-Json).nodes.'tsugumi-demos'.locked.rev
+          if ($pin -notmatch '^[0-9a-f]{40}$') { throw "Missing demo revision" }
+          "rev=$pin" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        with:
+          repository: gen740/tsugumi-demos
+          ref: ${{ steps.demos.outputs.rev }}
+          path: build/demos
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-flatbuffers
+            mingw-w64-ucrt-x86_64-libarchive
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-declarative
+            mingw-w64-ucrt-x86_64-qt6-svg
+            mingw-w64-ucrt-x86_64-qt6-imageformats
+            mingw-w64-ucrt-x86_64-webview2-loader
+      - name: Build and exercise the Windows client with the CLI fixture
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S ui/qt -B build/qt -G Ninja -DBUILD_TESTING=ON
+          cmake --build build/qt --parallel 3
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+          build/qt/tsugumi-qt-check.exe "$(cygpath -am build/demos)"
+
   platform:
     name: Platform (${{ matrix.system }})
     needs: changes
@@ -119,7 +166,7 @@ jobs:
 
   result:
     name: CI
-    needs: [changes, static, platform, darwin-kit, web-typecheck, vm, pack-native, prompt, docs]
+    needs: [changes, static, platform, darwin-kit, web-typecheck, vm, pack-native, prompt, docs, qt]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:

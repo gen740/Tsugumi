@@ -2,22 +2,22 @@
 
 ## Implementing a Draft
 
-One project_shell command writes the Card's files under definitions/<id>/ and rebinds its wire ends in tsugumi.json;
-when it exits 0 they are saved as one edit. The command sees tsugumi.json as saved. Programs not on the shell's PATH run
-through `nix shell nixpkgs#<pkg> -c <cmd>`. README.md stays as the person wrote it.
+Read the Draft's README and incident wires. Keep its ID and the person's README. Use `tools` with family `project`,
+action `save` to write the definition, sources and replacement wire ends together. Include boundary wires.
+When a project VM provides `project_shell`, one successful command can also save the changes together.
 
 A wire end on the implemented Card names its port: an incoming end the input's name in _card.json `inputs`, an
-outgoing end a field of `Outputs` in _outputs.fbs. A trigger's output port is `out`.
+outgoing end a field of `Outputs` in _outputs.fbs. A trigger or a Code Card with `run = null;` has one output, `out`.
 
 ## Implementing a Code Card from a language template
 
 Use the language the person requests. Otherwise choose one that fits the existing code, required libraries and workload. The [tsugumi-kit template index](https://github.com/gen740/tsugumi-kit/blob/main/templates/README.md) describes the examples by language and task.
 
-Open the template index for the version pinned by the project. You can browse the examples without importing them.
+Check for an existing Card using the same SDK first. If you need an example, browse the project's pinned templates.
 
-If the same project scope already has a saved Code Card, pass its `card` path to `tools` (family `sdk`, action `evaluate_nix`) and evaluate `builtins.readFile <tsugumi-kit/templates/README.md>`. Use `builtins.readDir` to list files as needed.
+If the same project scope already has a saved Code Card, pass its `card` path to `tools` (family `sdk`, action `evaluate_nix`) and evaluate `builtins.readFile <tsugumi-kit/templates/README.md>`. Discover unfamiliar paths with `builtins.readDir` before reading files.
 
-For the first Code Card, look up the `tsugumi-kit` revision in `tsugumi.lock`. For the standard GitHub source, substitute it for `<rev>` in `nix flake prefetch --json github:gen740/tsugumi-kit/<rev>` and run the command in `project_shell`. Open `templates/README.md` under the returned `storePath`.
+For the first Code Card, `read` a matching bundled `demo:` or inspect the available templates (see `reference:start.md`). Check the SDK version against `tsugumi.lock`. If the project VM and network access are available, the standard GitHub source can be inspected with `nix flake prefetch --json github:gen740/tsugumi-kit/<rev>` in `project_shell`. Use the locked revision and open `templates/README.md` under the returned `storePath`.
 
 Choose an example for the task and open the directory containing `_card.json`. In a project template this is `definitions/<id>/`. In a Card-only template it is `<id>/`.
 

@@ -55,9 +55,9 @@ auto MakeSubgraph(const std::string& project,
       !std::ranges::all_of(selected, valid_name))
     throw std::runtime_error("Choose Cards and a new Card id");
   auto outer = json::Object(project);
-  // Carry all project conditions, including pinned Nix sources and future
-  // settings. Only the graph, name and boundary change in the new project.
+  // Settings travel with the selection. Source declarations stay at the root.
   auto inner = outer;
+  inner["nixPath"] = "[]";
   auto graph = json::Object(json::Get(outer, "canvas", "{}"));
   auto inner_graph = graph;
   std::vector<std::string> inside, outside, inner_wires, outer_wires;

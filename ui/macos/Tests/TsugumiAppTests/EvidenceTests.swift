@@ -7,6 +7,7 @@ import TsugumiRPC
   struct Case: Decodable {
     let href: String
     let kind: String?
+    let run: String?
     let card: [String]?
     let invocation: String?
     let offset: String?
@@ -22,6 +23,7 @@ import TsugumiRPC
     let target = EvidenceTarget.parse(c.href)
     #expect(target?.kind == c.kind, "\(c.href)")
     if c.kind != nil {
+      #expect(target?.run == c.run)
       #expect(target?.card == c.card)
       #expect(target?.invocation.map(String.init) == c.invocation)
       if c.kind == "log" { #expect(target.map { String($0.offset) } == c.offset) }
@@ -38,11 +40,11 @@ import TsugumiRPC
   let document = MarkdownDocument.make("""
   > [Card](card:spectrum)
 
-  - [Run](run:12)
+  - [Run](run:b8f65325-3c3c-4415-bd77-0bea910f4b27)
 
   `[ignored](card:code)`
   """)
-  #expect(EvidenceMarkup.links(document.blocks) == ["card:spectrum", "run:12"])
+  #expect(EvidenceMarkup.links(document.blocks) == ["card:spectrum", "run:b8f65325-3c3c-4415-bd77-0bea910f4b27"])
 }
 
 @Test func findingParagraphsKeepExactSourceLocations() throws {

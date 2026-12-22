@@ -145,7 +145,6 @@ class History {
   auto read(F&& f) -> decltype(f(std::declval<sql::Db&>()));
 
   // --- write helpers (call inside a Work) ---
-  static auto next_run_id(sql::Db& db) -> std::string;
   static void insert_run(sql::Db& db, const RunSummaryData& s);
   static void update_run(sql::Db& db, const RunStatusData& s);
   static auto start_execution(sql::Db& db, const InvocationSummaryData& s)
@@ -224,6 +223,10 @@ class History {
   static std::vector<InvocationSummaryData> invocations(
       sql::Db& db, const std::string& run_id, const CardPath& card,
       uint64_t after, uint64_t limit);
+  // Loads only recorded inputs, never the potentially large outputs.
+  static auto saved_inputs(sql::Db& db, const CardPath& card, std::string run,
+                           std::optional<uint64_t> invocation)
+      -> InvocationRecordData;
   static std::optional<InvocationRecordData> invocation(
       sql::Db& db, const std::string& run_id, const CardPath& card, uint64_t n);
   static std::optional<InvocationSummaryData> status(sql::Db& db,

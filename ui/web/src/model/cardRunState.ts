@@ -12,11 +12,15 @@ export interface StageRecord {
   end?: number
 }
 
-export const stageRecords = (list: R.StageTimeT[]): StageRecord[] =>
-  list.flatMap((t) => {
-    const st = stageOfPhase(t.phase)
-    return st === undefined ? [] : [{ stage: st, outcome: t.outcome, start: t.start !== null ? Number(t.start) : undefined, end: t.end !== null ? Number(t.end) : undefined }]
-  })
+export function stageRecords(list: R.StageTimeT[]): StageRecord[] {
+  const records: StageRecord[] = []
+  for (const t of list) {
+    const stage = stageOfPhase(t.phase)
+    if (stage !== undefined) records.push({ stage, outcome: t.outcome,
+      start: t.start !== null ? Number(t.start) : undefined, end: t.end !== null ? Number(t.end) : undefined })
+  }
+  return records
+}
 
 /** Latest invocation of a Card in the current run, as the core reports it. */
 export interface CardRunState {

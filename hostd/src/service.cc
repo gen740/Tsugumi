@@ -1511,7 +1511,7 @@ auto Service::dispatch(RequestIn request) -> void {
   std::shared_ptr<std::stop_source> tool_stop;
   bool tool = false, waiting = false;
   if (!host) {
-    std::lock_guard lock(state_->mutex);
+    std::unique_lock lock(state_->mutex);
     human = state_->events->principals.at(request.conn);
     request.connection_stop =
         state_->connection_stops.at(request.conn).get_token();
@@ -1534,9 +1534,20 @@ auto Service::dispatch(RequestIn request) -> void {
       tool_stop = std::make_shared<std::stop_source>();
       state_->tool_stops.emplace(
           std::make_pair(request.conn, request.request_id), tool_stop);
-      const auto name =
-          payload->value_as_ToolCallRequest()->name()->string_view();
-      waiting = name == "run" || name == "run_status";
+      lock.unlock();
+      const auto* call = payload->value_as_ToolCallRequest();
+      const auto name = call->name()->string_view();
+      waiting = name == "run" || name == "run_status" || name == "probe";
+      if (name == "tools") {
+        // Long-running trials share the wait lane so reads stay responsive.
+        try {
+          const auto args = json::Object(call->arguments_json()->string_view());
+          waiting = json::Text(args, "family") == "runs" &&
+                    json::Text(args, "action") == "probe";
+        } catch (const json::DecodeFailure&) {
+          // Dispatch reports invalid arguments.
+        }
+      }
     }
   }
   const auto* host_request =

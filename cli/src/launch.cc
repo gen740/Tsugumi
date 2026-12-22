@@ -317,6 +317,10 @@ auto StartAgent(const Launch& launch) -> Ready {
 }
 }  // namespace
 
+auto RunningHost(const Launch& launch) -> std::optional<Ready> {
+  return LiveHost(launch.state);
+}
+
 auto EnsureHost(const Launch& launch) -> Ready {
   if (!launch.agent.empty()) return StartAgent(launch);
   if (!f::exists(launch.hostd))

@@ -217,6 +217,26 @@ def test_empty_batch_is_delivered_to_collect_without_starting_a_worker(core_fact
                for line in text(journal.text).splitlines())
 
 
+def test_null_run_preserves_batch_size_without_using_worker_budget(core_factory, project, tmp_path):
+    client = core_factory(mocked_builds=True, mocked_worker=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    producer(graph, "seed", [10, 20, 30])
+    graph.card("signal", {"type": "code", "inputs": [{"name": "in"}]}, plan=mock_plan([]))
+    graph.card("collect", {"type": "collect", "recordIO": "on"})
+    graph.connect("seed", "out", "signal", "in").connect("signal", "out", "collect", "in")
+    graph.save(client)
+    set_project_settings(client, runWorkerLimit=3)
+
+    run_id = run(client, "start", propagate=True)
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
+    page = invocation_page(client, run_id, "signal")
+    batch, = page.batches
+    assert batch.complete and batch.executionList and batch.invocationCount == 3
+    assert len(page.records) == 3
+    assert collected(client, tmp_path / "decode", run_id) == [{}, {}, {}]
+
+
 def test_singleton_run_list_and_vector_value_have_different_execution_shapes(core_factory, project, tmp_path):
     """A vector remains one value, while a singleton run list stays a one-item execution batch."""
     client = core_factory(mocked_builds=True).connect()

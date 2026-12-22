@@ -91,9 +91,10 @@ TEST(HostSkillScope, CatalogExposesDeclarationsButNeverSkillBodies) {
     EXPECT_FALSE(named(builtin).description.empty());
   }
   for (const auto* name :
-       {"run-trial", "continue-trials", "design-comparison", "trace-evidence",
-        "visualize-results", "build-html-view", "build-wasm-view",
-        "organize-canvas", "group-cards", "attach-note", "make-subgraph"}) {
+       {"run-trial", "manage-research-data", "continue-trials",
+        "design-comparison", "trace-evidence", "visualize-results",
+        "build-html-view", "build-wasm-view", "organize-canvas", "group-cards",
+        "attach-note", "make-subgraph"}) {
     SCOPED_TRACE(name);
     const auto& skill = named(name);
     EXPECT_EQ(skill.path, std::string("builtin:") + name);

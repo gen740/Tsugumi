@@ -48,8 +48,13 @@ auto RunText(const Tsugumi::RPC::VersionRunFactsT& record, bool en)
          : (record.whole
                 ? "全体"
                 : record.card + (record.propagate ? " から" : " だけ"));
-  if (record.saved_inputs)
-    out += en ? " (with saved inputs)" : "（保存済みの入力で）";
+  if (record.input_invocation) {
+    const auto source = "Run " + record.input_run + " #" +
+                        std::to_string(*record.input_invocation);
+    out += en ? " (inputs from " + source + ")" : "（" + source + " の入力を使用）";
+  } else if (record.saved_inputs) {
+    out += en ? " (reused outputs)" : "（出力を再利用）";
+  }
   if (!ran.empty()) out += ": " + Names(ran, en);
   if (!failed.empty())
     out += (en ? " / failed: " : " / 失敗: ") + Names(failed, en);

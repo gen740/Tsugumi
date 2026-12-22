@@ -201,7 +201,12 @@ auto Service::card_dependencies(RequestIn& req) -> void {
   const auto& settings = build.node->settings;
   // Placement can build and run a Card probe. Inspect only a plan shared by
   // all eligible targets, without reserving a worker or measuring a probe.
-  for (auto& target : remote_targets(build.cancel)) {
+  std::vector<RemoteTarget> targets;
+  if (build.node->nix_only)
+    build.use_native_store();
+  else
+    targets = remote_targets(build.cancel);
+  for (auto& target : targets) {
     if (!target.available || !supports_target(settings, target)) continue;
     const auto local = target.id == kLocalExecutionService;
     if (!local) {
@@ -458,6 +463,34 @@ auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
   return result;
 }
 
+void Service::prefetch(RequestIn& req) {
+  const auto* r = project_request(req)->value_as_PrefetchRequest();
+  const auto worker = r->worker()->str();
+  auto targets = remote_targets(req.connection_stop);
+  auto selected = std::ranges::find(targets, worker, &RemoteTarget::id);
+  if (selected == targets.end() || packed_builds())
+    throw Failed(FailureKind::unsupported,
+                 "Unavailable prefetch worker: " + worker);
+  if (!selected->available)
+    throw Failed(FailureKind::unsupported, selected->unavailable_reason);
+  D::PrefetchBatchT batch;
+  r->batch()->UnPackTo(&batch);
+  D::PrefetchPageT page;
+  try {
+    page = worker == kLocalExecutionService
+               ? prefetch_queue_.request(project_id(), batch)
+               : remote_jobs_.prefetch(*selected, std::move(batch),
+                                       req.connection_stop);
+  } catch (const std::exception& error) {
+    throw Failed(FailureKind::invalid_request, error.what());
+  }
+  FBB b;
+  const auto result =
+      R::CreatePrefetchResult(b, D::PrefetchPage::Pack(b, &page));
+  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::PrefetchResult,
+                         result.Union()));
+}
+
 void Service::worker_probe_measure(RequestIn& req) {
   const auto* request =
       project_request(req)->value_as_WorkerProbeMeasureRequest();
@@ -467,8 +500,7 @@ void Service::worker_probe_measure(RequestIn& req) {
   BuildRequest build;
   build.doc = store_->current();
   build.node = build.doc->resolution->find(wire::card_arg(request->card()));
-  if (!build.node || build.node->kind != CardType::Code ||
-      build.node->is_virtual)
+  if (!build.node || !build.node->uses_worker() || build.node->is_virtual)
     throw Failed(FailureKind::not_found,
                  "The Card with this probe is unavailable");
   build.timeout_seconds = build.node->settings.build_timeout_seconds;
@@ -815,7 +847,7 @@ auto Service::execution_diagnostic(const Node& node,
                                    const std::vector<RemoteTarget>& targets)
     -> std::optional<Diag> {
   const auto& settings = node.settings;
-  if (node.kind != CardType::Code) return std::nullopt;
+  if (!node.uses_worker()) return std::nullopt;
   const auto error = [&](std::string message) -> Diag {
     return {true, Tsugumi::Data::DiagnosticCode::invalid_setting,
             std::move(message), node.path, {}, {}};

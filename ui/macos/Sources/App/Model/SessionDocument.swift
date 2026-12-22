@@ -70,8 +70,8 @@ extension ProjectSession {
     return d
   }
 
-  func nixPathLock(prefix: String) -> JSONValue? {
-    let file = prefix + "tsugumi.lock"
+  func nixPathLock() -> JSONValue? {
+    let file = "tsugumi.lock"
     guard sources[file] != nil, let text = carriedText(file) else { return nil }
     return try? JSONValue.parse(text)
   }

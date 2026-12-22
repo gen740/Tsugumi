@@ -1,21 +1,12 @@
 import { useEffect, useState } from 'react'
 import { L } from '../i18n'
 import { type ProjectSession } from '../model/session'
-import { TEMPLATES, type DefinitionTemplate } from '../model/cardDefinition'
+import type { TemplatePlacement } from './menu'
+export { newCardItems, type TemplatePlacement } from './menu'
 import * as H from '../../shared/gen/tsugumi/host'
 import { s, rpcErrorText } from '../wire/rpc'
-import { Button, Select, Sheet, Spinner, TextField, type MenuItem } from './controls'
+import { Button, Select, Sheet, Spinner, TextField } from './controls'
 import { FolderPicker } from './sidebar'
-
-export type TemplatePlacement = { scope: string[]; at: { x: number; y: number } }
-
-export function newCardItems(add: (kind: DefinitionTemplate) => void, pickTemplate: () => void): MenuItem[] {
-  return [
-    ...TEMPLATES.map(({ id, label }) => ({ label, action: () => add(id) })),
-    'divider',
-    { label: L('テンプレートから…'), action: pickTemplate },
-  ]
-}
 
 const stores = [
   { value: H.TemplateStore.Project, label: L('プロジェクト') },

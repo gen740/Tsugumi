@@ -1,4 +1,4 @@
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { decodeLog } from '../model/logWindow'
 import { runMark } from '../model/runMark'
 import { createContext, ReactNode, useContext, useEffect, useState } from 'react'

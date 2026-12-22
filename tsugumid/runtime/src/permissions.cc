@@ -12,13 +12,11 @@ std::vector<std::string> widenings(const Resolution* before,
   std::vector<std::string> out;
   std::set<std::pair<std::string, std::string>> sources;
   if (before)
-    for (const auto& node : before->nodes)
-      for (const auto& entry : node.nix_path)
-        sources.emplace(entry.name, entry.url);
-  for (const auto& node : after.nodes)
-    for (const auto& entry : node.nix_path)
-      if (sources.emplace(entry.name, entry.url).second)
-        out.push_back("nix_source " + entry.name + " " + entry.url);
+    for (const auto& entry : before->nix_path)
+      sources.emplace(entry.name, entry.url);
+  for (const auto& entry : after.nix_path)
+    if (!sources.contains({entry.name, entry.url}))
+      out.push_back("nix_source " + entry.name + " " + entry.url);
 
   for (const auto& n : after.nodes) {
     auto key = path_key(n.path);

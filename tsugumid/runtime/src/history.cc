@@ -829,11 +829,9 @@ void History::init_schema(sql::Db& db) {
   history_files::initialize(db);
   history_log::initialize(db);
   db.exec(R"SQL(
-CREATE TABLE IF NOT EXISTS run_counter(
-  singleton INTEGER PRIMARY KEY CHECK(singleton=1), value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS runs(
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
-  run_id TEXT NOT NULL UNIQUE,
+  run_id CHAR(36) NOT NULL UNIQUE,
   state INTEGER NOT NULL,
   accepted_at INTEGER, started_at INTEGER, ended_at INTEGER, failure BLOB,
   target TEXT NOT NULL, propagate INTEGER NOT NULL,
@@ -1032,15 +1030,6 @@ void History::writer_loop() {
     for (auto& queued : batch)
       if (queued.done) queued.done(true);
   }
-}
-
-auto History::next_run_id(sql::Db& db) -> std::string {
-  db.exec("INSERT OR IGNORE INTO run_counter VALUES(1,0)");
-  auto q = db.prepare(
-      "UPDATE run_counter SET value=value+1 WHERE singleton=1 "
-      "AND value<9223372036854775807 RETURNING value");
-  if (!q.step()) throw std::runtime_error("project run numbers exhausted");
-  return std::to_string(q.i64(0));
 }
 
 void History::insert_run(sql::Db& db, const RunSummaryData& s) {
@@ -1715,6 +1704,32 @@ std::vector<InvocationSummaryData> History::invocations(
   std::vector<InvocationSummaryData> out;
   while (st.step()) out.push_back(inv_row(db, cards, st, run_id));
   return out;
+}
+
+auto History::saved_inputs(sql::Db& db, const CardPath& card, std::string run,
+                           std::optional<uint64_t> number)
+    -> InvocationRecordData {
+  if (!number) number = latest_completed(db, run, card);
+  auto record = number ? invocation(db, run, card, *number) : std::nullopt;
+  if (!record || !record->record_io)
+    throw Failed(FailureKind::input_missing,
+                 "No recorded inputs for " + path_key(card) + " in run " + run +
+                     ". Choose a recorded invocation or run the workflow with "
+                     "recordIO enabled.");
+  for (const auto& stored : stored_values(db, run, card, *number, 0)) {
+    auto bytes = history_files::read_registered(db, stored.path);
+    auto type = std::make_shared<types::Type>();
+    type->bfbs = history_files::read_registered(db, schema_path(stored.schema));
+    type->hash = stored.schema;
+    type->root_type = stored.root_type;
+    if (crypto::sha256_hex(bytes) != stored.hash ||
+        crypto::sha256_hex(type->bfbs) != stored.schema || !type->root())
+      throw Failed(FailureKind::input_invalid,
+                   "Damaged recorded input " + stored.port);
+    record->inputs.push_back(
+        {stored.port, type, std::move(bytes), schema_id(*type)});
+  }
+  return std::move(*record);
 }
 
 std::optional<InvocationRecordData> History::invocation(

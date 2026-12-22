@@ -3,7 +3,7 @@ import { canvasFor } from '../model/canvas'
 // Detail windows (Card settings, history, artifacts, ...) floating inside the
 // page: movable, resizable, stacked; each one shows one project's session.
 import { app, DetailWindow } from '../model/app'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { CardSettingsEditor } from './cardSettings'
 import { ChatPanel } from './chat'
 import { CardArtifactsView } from './history'

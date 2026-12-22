@@ -5,7 +5,7 @@ description: Repeat, revise or branch from an earlier trial in the same project.
 
 # Continue from an earlier trial
 
-Read the requested Run. If its ID is missing, use the `runs` family's `history` action to find it by Card, conditions and output. Identify the baseline Run ID, its starting commit and what should change. If the latest version differs from the previously accepted version and either could fit the request, explain the difference and ask which to use.
+Read the requested Run. If its ID is missing, use `runs / history` to list Runs for the Card and inspect the relevant records as in `trace-evidence`. Identify the baseline Run ID, its starting commit and what should change. If the latest version differs from the previously accepted version and either could fit the request, explain the difference and ask which to use.
 
 For an independent repeat, check the current definition and inputs against the baseline. If they match, start a Workflow run from that definition. Several Runs may share a commit. When randomness matters, distinguish repeating the same seed from taking another sample with a different seed.
 

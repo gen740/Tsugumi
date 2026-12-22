@@ -3,6 +3,7 @@
   scope,
   viewsOnly ? false,
   probeOnly ? false,
+  trialPackages ? null,
   expressionOnly ? false,
 }:
 let
@@ -56,7 +57,8 @@ let
     }) scope.cards
   );
   arguments = argumentsFor scope.self;
-  self = import (/. + scope.self.definition) arguments;
+  self =
+    if trialPackages == null then import (/. + scope.self.definition) arguments else { run = trial; };
   unknown = builtins.filter (
     key:
     !(builtins.elem key [
@@ -90,13 +92,22 @@ let
     if !(self ? probe) then
       [ ]
     else if isDerivation probe then
-      [ { label = ""; run = probe; } ]
+      [
+        {
+          label = "";
+          run = probe;
+        }
+      ]
     else
       throw "probe must be a derivation with an executable at bin/probe";
   runs =
     if probeOnly then
       probeRuns
     else if viewsOnly then
+      [ ]
+    # A null run has no worker implementation and is scalar. The empty
+    # list also has no implementations, but keeps its batch dimension.
+    else if run == null then
       [ ]
     else if executionList then
       map checkEntry run
@@ -108,7 +119,51 @@ let
         }
       ]
     else
-      throw "run must be a derivation or a list of labelled derivations";
+      throw "run must be a derivation, a list of labelled derivations, or null";
+  # Only the pinned package set and command names affect the shell.
+  # The worker supplies the script and recorded values in private scratch.
+  trial =
+    let
+      pkgs = import <nixpkgs> { };
+      package =
+        name:
+        let
+          value = pkgs.lib.attrByPath (pkgs.lib.splitString "." name) null pkgs;
+        in
+        if isDerivation value then value else throw "Expected a nixpkgs package: ${name}";
+      path = pkgs.lib.makeBinPath (
+        [
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.flatbuffers
+        ]
+        ++ map package trialPackages
+      );
+    in
+    pkgs.writeShellScriptBin "tsugumi-trial" ''
+      set -euo pipefail
+      export PATH=${path}
+      export TSUGUMI_PARAMS="$PWD/params.json"
+      export TSUGUMI_INPUTS="$PWD/inputs"
+
+      input_json() {
+        local dir="$TSUGUMI_INPUTS/$1"
+        flatc --json --strict-json --defaults-json --raw-binary -o "$dir" "$dir/schema.bfbs" -- "$dir/value.bin" || return
+        cat "$dir/value.json"
+      }
+      show_png() {
+        if [[ ! -f "$1" ]] || (( $(stat -c %s -- "$1") > 131072 )) ||
+           [[ $(od -An -tx1 -N8 -- "$1" | tr -d ' \n') != 89504e470d0a1a0a ]]; then
+          echo 'show_png expects a PNG file up to 128 KiB' >&2
+          return 1
+        fi
+        printf '\nTSUGUMI_PROBE_PNG '
+        base64 -w0 < "$1"
+        printf '\n'
+      }
+
+      source ./trial.sh
+    '';
   declarations = self.views or [ ];
   viewOf =
     view:

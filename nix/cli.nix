@@ -14,7 +14,7 @@ runCommand "tsugumi-${lib.fileContents ../VERSION}"
     meta = {
       description = "Tsugumi: the tsugumi command and the host that serves the Web UI";
       mainProgram = "tsugumi";
-      platforms = lib.platforms.linux;
+      platforms = lib.platforms.linux ++ [ "aarch64-darwin" ];
     };
   }
   ''

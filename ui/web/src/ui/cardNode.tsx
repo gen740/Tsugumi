@@ -1,106 +1,28 @@
-// A Card as drawn on the main canvas, in Card settings and in the demo
+// A Card as drawn in Card settings and in the demo
 // player, at the screen scale `zoom`:
 // fonts and spacing are multiplied by the zoom, so text stays sharp at any
 // zoom and the hit areas are the geometry's. Also the wire layer.
-import { CSSProperties, useEffect, useRef, useState } from 'react'
+import { CSSProperties, useEffect, useState } from 'react'
 import {
-  Camera, CardGeometry, CardNodeData, currentStage, failedStage, notRunStages, PortData, Pt, Rect, Stage, STAGE_INFO,
-  markedStages, NEW_PORT, StageItem, StageProgress,
+  CardGeometry, CardNodeData, notRunStages, Pt, Rect, STAGE_INFO,
+  markedStages, StageProgress,
 } from '../model/canvasKit'
 import { BoundaryPort, WireStyle } from '../model/canvas'
 import { CardKey } from '../model/documentValues'
-import type { InlineDraft } from '../model/sessionState'
 import { KIND_LABEL } from '../model/cardDefinition'
 import { cardState } from '../model/cardRunState'
-import { formatDuration, formatShortDuration, relativeAge } from '../model/format'
 import { D } from '../wire/rpc'
 import { Icon } from './icons'
 import { CardStateMark, SECTION_STATUS_LABEL, sectionStatus, StageDot } from './statusSymbol'
 
-export { StageDot }
 import { permissionInfo } from '../model/permissions'
-import { L, language } from '../i18n'
-import { plainText } from '../model/terminalText'
+import { L } from '../i18n'
+import { colorVar } from './dom/stage'
+import { cardAppearance, portLabel, checkpointMark, runText, statusLine, portHelp, stageHelp, GEAR_PATH, wireStrokes, WIRE_DOT, WIRE_DOT_MIN, WIRE_DOT_SELECTED } from './dom/cardVisuals'
 
-// ---- Texts ------------------------------------------------------------------------
-
-/** "Invocation #3 · Succeeded" and the like; undefined before the first invocation. */
-export function runText(d: CardNodeData): string | undefined {
-  if (d.executionList && d.state !== undefined) return cardState(d.state).label + (d.runMark ? ` · ${d.runMark}` : '')
-  if (d.state === undefined || d.invocation <= 0n) return d.runMark
-  let s = L('実行 #{0}', d.invocation)
-  const cur = currentStage(d.stage)
-  if (d.activity) {
-    s += ' · ' + d.activity
-  } else if (cur && (d.state === D.CardState.running || d.state === D.CardState.preparing)) {
-    s += ' · ' + STAGE_INFO[cur.stage].active
-  } else {
-    s += ' · ' + cardState(d.state).label
-    if (d.state === D.CardState.succeeded && d.runContinues) s += L('（次の入力を待てます）')
-  }
-  return s + (d.runMark ? ` · ${d.runMark}` : '')
-}
-
-/** Plain status for a Card that did not run in this run. */
-export function idleText(d: CardNodeData): string {
-  if (d.kind === 'draft') return L('未実装（Draft）')
-  if (d.kind === 'invalid') return L('定義エラー')
-  if (d.state !== undefined && d.state !== D.CardState.not_started) return cardState(d.state).label
-  return L('未実行（0 回）')
-}
-
-/** The first line of a diagnostic that says something: blank lines and a bare "error:" prefix are skipped. */
-function firstMeaningfulLine(text: string): string {
-  for (const raw of plainText(text).split('\n')) {
-    let line = raw.trim()
-    if (line.toLowerCase().startsWith('error:')) line = line.slice(6).trim()
-    if (line) return line
-  }
-  return ''
-}
-
-/** A Card's status line: its text and colour (a colour name of the theme),
- *  and what its hover says, when more than the line. */
-export interface StatusLine { text: string; color: string; hover?: string }
-
-/** The one line under a Card's name: what it is doing now, how its last
- *  invocation ended, or the gist of its failure. Always one line, so the
- *  Card's size never changes with its state. */
-export function statusLine(d: CardNodeData, now = Date.now()): StatusLine {
-  const mark = d.runMark ? ` · ${d.runMark}` : ''
-  const failedColor = cardState(D.CardState.failed).color
-  const st = d.state
-  // No worker could be chosen (core failure stage=worker_selection): the Card
-  // never started, and the hover says each worker's reason.
-  if (st === D.CardState.failed && d.notStarted !== undefined) {
-    return { text: L('worker を選べず未開始') + mark, color: failedColor, hover: d.notStarted || undefined }
-  }
-  if (st === D.CardState.failed || st === D.CardState.blocked) {
-    let text = (d.failure !== undefined ? firstMeaningfulLine(d.failure) : '') || cardState(st).label
-    const stage = d.stage?.failedPart ?? failedStage(d.stage)?.stage
-    if (stage !== undefined && STAGE_INFO[stage].name !== text) text = STAGE_INFO[stage].name + ': ' + text
-    return { text: text + mark, color: st === D.CardState.failed ? failedColor : cardState(st).color }
-  }
-  if (d.errors.length && (st === undefined || st === D.CardState.not_started)) return { text: firstMeaningfulLine(d.errors[0]), color: failedColor }
-  if (d.executionList) return { text: runText(d) ?? idleText(d), color: st === undefined ? 'secondary' : cardState(st).color }
-  if (st === undefined || st === D.CardState.not_started) return { text: (d.result ?? L('未実行')) + mark, color: 'secondary' }
-  switch (st) {
-    case D.CardState.running:
-    case D.CardState.preparing: {
-      const cur = currentStage(d.stage)
-      return { text: (d.activity ?? (cur ? STAGE_INFO[cur.stage].active : cardState(st).label)) + mark, color: cardState(st).color }
-    }
-    case D.CardState.succeeded: {
-      let text = cardState(st).label
-      if (d.invocation > 1n) text += ` ×${d.invocation}`
-      if (d.endedAt !== undefined) text += ' · ' + relativeAge(d.endedAt, now)
-      if (d.seconds !== undefined) text += ' · ' + formatShortDuration(d.seconds)
-      return { text: text + mark, color: 'secondary' }
-    }
-    case D.CardState.skipped: return { text: cardState(st).label + mark, color: 'secondary' }
-    default: return { text: cardState(st).label + mark, color: cardState(st).color }
-  }
-}
+export { StageDot }
+export { checkpointMark, gridStyle, runText, idleText, statusLine, type StatusLine } from './dom/cardVisuals'
+export { drive } from './dom/gestures'
 
 /** Now, again every 30 seconds while `on` (for "3 min ago"). */
 function useNow(on: boolean): number {
@@ -113,19 +35,7 @@ function useNow(on: boolean): number {
   return on ? now : Date.now()
 }
 
-const colorVar = (c: string) => `var(--${c})`
-const fade = (c: string, opacity: number) => `color-mix(in srgb, ${colorVar(c)} ${Math.round(opacity * 100)}%, transparent)`
-
 // ---- Card view -----------------------------------------------------------------------
-
-/** Writing a Draft on its Card: what is typed so far, where it goes, and how it ends. */
-interface DraftEdit {
-  draft: InlineDraft
-  /** Why the Card cannot take the name typed so far. */
-  onChange: (change: Partial<Pick<InlineDraft, 'content'>>) => void
-  /** Done, the focus having moved elsewhere (undefined) or by the keyboard (true). */
-  onDone: (byKey?: boolean) => void
-}
 
 export interface CardNodeProps {
   data: CardNodeData
@@ -133,12 +43,6 @@ export interface CardNodeProps {
   selected?: boolean
   /** What the guide calls this Card when it points at it ("card:<id>"). */
   guide?: string
-  /** Pointer down on a port: start drawing a wire (from an output, or back from an input). */
-  onPortDown?: (port: string, output: boolean, e: React.PointerEvent) => void
-  draftEdit?: DraftEdit
-  onStageTap?: (stage: Stage) => void
-  /** The badge of open comments: opens them (undefined: only shows the number). */
-  onComments?: () => void
   /** What the start Card's button does now (undefined: not offered): run, or
    *  stop while a run is on, with its tooltip. */
   start?: { stop: boolean; enabled: boolean; help: string }
@@ -172,20 +76,11 @@ export function CardNodeView(p: CardNodeProps) {
   const o = g.outlineRect
   const outline = g.outline({ x: o.x * z, y: o.y * z, width: o.width * z, height: o.height * z })
   const selected = !!p.selected
+  const { fill, border, label } = cardAppearance(data, selected)
   const draft = data.kind === 'draft'
-  const fill = data.recordingSurface === 'recordedUpstream' ? 'var(--card-saved-sources)'
-    : data.recordingSurface === 'unrecordedUpstream' || data.recordingSurface === 'residentWorker' ? 'var(--card-live-sources)' : 'var(--card-normal)'
-  // A Card whose definition cannot be read is drawn as a failure.
-  const border = selected ? 'var(--accent)' : data.kind === 'invalid' ? fade(cardState(D.CardState.failed).color, 0.7)
-    : data.state !== undefined && data.state !== D.CardState.not_started
-    ? fade(cardState(data.state).color, 0.7) : fade('secondary', draft ? 0.7 : 0.4)
   const w = s(g.size.width), h = s(g.size.height)
-  const parts = [`Card ${data.title}`, KIND_LABEL[data.kind], runText(data) ?? idleText(data)]
-  if (data.summary) parts.push(data.summary)
-  if (data.errors.length) parts.push(data.errors.join(' '))
-
   return (
-    <div className={`cv-card ${p.className ?? ''}`} style={{ width: w, height: h, ...p.style }} data-guide={p.guide} role="group" aria-label={parts.join(', ')}
+    <div className={`cv-card ${p.className ?? ''}`} style={{ width: w, height: h, ...p.style }} data-guide={p.guide} role="group" aria-label={label}
       onPointerDown={p.onPointerDown} onDoubleClick={p.onDoubleClick} onContextMenu={p.onContextMenu}>
       <svg className="cv-card-fill" width={w} height={h}>
         <path d={outline} fill={fill} style={{ filter: `drop-shadow(0 1px ${selected ? 4 : 1.5}px rgba(0,0,0,${selected ? 0.2 : 0.07}))` }} />
@@ -197,10 +92,9 @@ export function CardNodeView(p: CardNodeProps) {
       </svg>
       <PortLabels data={data} g={g} z={z} />
       {!!data.openComments && (
-        <button type="button" className="cv-comments" disabled={!p.onComments} aria-label={L('未解決のコメント {0} 件', data.openComments)}
+        <button type="button" className="cv-comments" disabled aria-label={L('未解決のコメント {0} 件', data.openComments)}
           title={L('未解決のコメント {0} 件', data.openComments)} {...stopping}
-          style={{ left: (o.x + o.width) * z, top: o.y * z, fontSize: font(9.5), height: s(15), minWidth: s(15), padding: `0 ${s(4)}px`, gap: s(2), borderRadius: s(8) }}
-          onClick={(e) => { e.stopPropagation(); p.onComments?.() }}>
+          style={{ left: (o.x + o.width) * z, top: o.y * z, fontSize: font(9.5), height: s(15), minWidth: s(15), padding: `0 ${s(4)}px`, gap: s(2), borderRadius: s(8) }}>
           <Icon name="bubble.left" size={font(9)} />{data.openComments}
         </button>
       )}
@@ -208,57 +102,15 @@ export function CardNodeView(p: CardNodeProps) {
         const pt = g.port(port.name, output)
         const hit = g.portHitSize(z)
         return (
-          <div key={(output ? 'o:' : 'i:') + port.name} className={`cv-port${p.onPortDown ? ' connectable' : ''}`}
+          <div key={(output ? 'o:' : 'i:') + port.name} className="cv-port"
             style={{ left: s(pt.x) - hit / 2, top: s(pt.y) - hit / 2, width: hit, height: hit }}
-            title={portHelp(port, output) + (p.onPortDown ? (output ? L('（ドラッグして入力ポートへ接続）') : L('（ドラッグして出力ポートへ接続）')) : '')}
-            onPointerDown={p.onPortDown ? (e) => {
-              if (e.button !== 0) return
-              e.stopPropagation()
-              p.onPortDown!(port.name, output, e)
-            } : undefined}>
+            title={portHelp(port, output)}>
             <PortMark output={output} connected={port.connected} recorded={port.recorded} zoom={z} />
-          </div>
-        )
-      })}
-      {p.onPortDown && [false, true].map((output) => {
-        const pt = g.newPort(output)
-        if (!pt) return null
-        const hit = Math.max(16, s(18)), mark = s(8)
-        return (
-          <div key={output ? 'new-o' : 'new-i'} className="cv-port connectable"
-            style={{ left: s(pt.x) - hit / 2, top: s(pt.y) - hit / 2, width: hit, height: hit }}
-            title={output ? L('ドラッグして次の Card へ接続（出力は線に合わせて作られます）') : L('ドラッグして前の Card から接続（入力は線に合わせて作られます）')}
-            onPointerDown={(e) => {
-              if (e.button !== 0) return
-              e.stopPropagation()
-              p.onPortDown!(NEW_PORT, output, e)
-            }}>
-            <span className="cv-port-new" style={{ width: mark, height: mark }} />
           </div>
         )
       })}
     </div>
   )
-}
-
-function useDraftFields(edit: DraftEdit | undefined) {
-  const content = useRef<HTMLTextAreaElement>(null)
-  const editing = !!edit
-  // A Draft's name is its id; what is written is its content.
-  useEffect(() => {
-    if (!editing) return
-    const c = content.current
-    c?.focus({ preventScroll: true })
-    c?.setSelectionRange(c.value.length, c.value.length)
-  }, [editing])
-  const keys = (e: React.KeyboardEvent, _field: 'content') => {
-    if (!edit || e.nativeEvent.isComposing) return
-    if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) edit.onDone(true)
-    else return
-    e.preventDefault()
-    e.stopPropagation()
-  }
-  return { content, keys }
 }
 
 const stopping = {
@@ -272,22 +124,19 @@ function CardBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
   const s = (v: number) => v * z
   const font = (size: number) => size * z
   const rt = runText(data)
-  const edit = g.draftEditing ? p.draftEdit : undefined
-  const fields = useDraftFields(edit)
   const permissions = data.permissions?.map((p) => (
     <Icon key={p} name={permissionInfo(p).icon} size={font(10)} title={permissionInfo(p).label}
       style={{ color: p === 'sandbox_off' ? 'var(--orange)' : 'var(--secondary)', flex: 'none' }} />
   ))
   return (
-    <div className="cv-card-body" style={{ width: s(g.cardWidth) }}
-      onBlur={edit ? (e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) edit.onDone() } : undefined}>
+    <div className="cv-card-body" style={{ width: s(g.cardWidth) }}>
       <div style={{ height: s(g.topLabels) }} />
       {g.face ? <CardFace p={p} g={g} marks={<>{permissions}{data.warnings.length ? <Icon name="exclamationmark.triangle.fill" size={font(10)}
         style={{ color: 'var(--yellow)', flex: 'none' }} title={data.warnings.join('\n')} /> : null}</>} />
         : g.untitled ? <div style={{ height: s(g.headerRow), flex: 'none' }} /> : <div className="cv-card-header" style={{ height: s(CardGeometry.header), padding: `0 ${s(9)}px`, gap: s(6) }}>
         <span className="secondary cv-center" style={{ width: s(15) }}><Icon name={data.symbol ?? 'xmark.octagon'} size={font(12)} /></span>
-        <span className="cv-title" style={{ fontSize: font(12) }}>{data.untitled && !edit ? data.summary?.split('\n')[0] ?? data.title : data.title}</span>
-        {!edit && <span style={{ flex: 1, minWidth: s(2) }} />}
+        <span className="cv-title" style={{ fontSize: font(12) }}>{data.untitled ? data.summary?.split('\n')[0] ?? data.title : data.title}</span>
+        <span style={{ flex: 1, minWidth: s(2) }} />
         {permissions}
         {data.errors.length ? <Icon name="xmark.octagon.fill" size={font(11)} style={{ color: 'var(--stage-failed)' }} title={data.errors.join('\n')} />
           : data.warnings.length ? <Icon name="exclamationmark.triangle.fill" size={font(11)} style={{ color: 'var(--yellow)' }} title={data.warnings.join('\n')} /> : null}
@@ -298,18 +147,12 @@ function CardBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
           </span>
         )}
       </div>}
-      {g.draft && (edit ? (
-        <div className="cv-draft-edit" style={{ height: s(g.draftRow), padding: `0 ${s(10)}px ${s(8)}px`, gap: s(2) }} {...stopping}>
-          <textarea ref={fields.content} style={{ fontSize: font(11), lineHeight: `${s(14)}px` }} value={edit.draft.content}
-            placeholder={L('何を受け取り、何を出し、どう処理するかを書きます')} aria-label={L('Draft の内容')}
-            onChange={(e) => edit.onChange({ content: e.target.value })} onKeyDown={(e) => fields.keys(e, 'content')} />
-        </div>
-      ) : (
+      {g.draft && (
         <div className={`cv-draft-text secondary${data.summary ? '' : ' placeholder'}`}
           style={{ height: s(g.draftRow), padding: `0 ${s(10)}px`, fontSize: font(11), lineHeight: `${s(14)}px` }}>
           <span>{data.summary ?? L('ダブルクリックで内容を書く')}</span>
         </div>
-      ))}
+      )}
       {g.summary && data.summary && (
         <div className="cv-summary" title={data.summary}
           style={{ fontSize: font(10), height: s(CardGeometry.summaryRow), padding: `0 ${s(10)}px`, color: colorVar(cardState(D.CardState.failed).color) }}>{data.summary}</div>
@@ -337,7 +180,7 @@ function CardFace({ p, g, marks }: { p: CardNodeProps; g: CardGeometry; marks: J
             // Too small to read, it keeps its room (the name stays where it is).
             visibility: font(10) < CardGeometry.minText ? 'hidden' : undefined }}>{line.text}</span>
       </div>
-      {g.stages ? <StageDots progress={markedStages(data.stage && data.invocation > 0n ? data.stage : notRunStages(true), data.state)} zoom={z} onTap={p.onStageTap} />
+      {g.stages ? <StageDots progress={markedStages(data.stage && data.invocation > 0n ? data.stage : notRunStages(true), data.state)} zoom={z} />
         : data.kind === 'subgraph' ? <span className="secondary cv-center"><Icon name={data.symbol ?? 'link'} size={font(10)} /></span> : null}
     </div>
   )
@@ -369,16 +212,6 @@ function StartBody({ p, g }: { p: CardNodeProps; g: CardGeometry }) {
       </span>
     </div>
   )
-}
-
-/** What a checkpoint pill says of the latest run: when it was reached, that an
- *  upstream failure kept the run from reaching it, or nothing. */
-export function checkpointMark(data: Pick<CardNodeData, 'state' | 'endedAt'>):
-  { text: string; reached: boolean } | undefined {
-  if (data.state === D.CardState.succeeded && data.endedAt !== undefined)
-    return { text: new Date(data.endedAt).toLocaleTimeString(language(), { hour: '2-digit', minute: '2-digit' }), reached: true }
-  if (data.state === D.CardState.blocked) return { text: L('届かず'), reached: false }
-  return undefined
 }
 
 /** A flag, its name and, after a run, when it was reached ("届かず" when an
@@ -422,7 +255,6 @@ function RoutingBody({ data, g, z }: { data: CardNodeData; g: CardGeometry; z: n
 
 /** Port names centred on their ports; hidden when there is no room or they would be too small to read (the whole name and type then show on hover). */
 function PortLabels({ data, g, z }: { data: CardNodeData; g: CardGeometry; z: number }) {
-  const s = (v: number) => v * z
   const font = (size: number) => size * z
   const out: JSX.Element[] = []
   // Too small to read, they are left out (the name and type stay on hover).
@@ -430,55 +262,12 @@ function PortLabels({ data, g, z }: { data: CardNodeData; g: CardGeometry; z: nu
   for (const [list, output] of [[data.inputs, false], [data.outputs, true]] as const) {
     if (!g.showLabels(!output)) continue
     for (const p of list) {
-      const pt = g.port(p.name, output)
-      const w = g.spacing(!output)
-      let style: CSSProperties
-      if (g.shape === 'card') {
-        // Inside an ordinary Card: below its input, above its output.
-        const half = CardGeometry.portRow / 2 + 0.5
-        style = { left: s(pt.x - w / 2), top: s(pt.y + (output ? -half : half)), width: s(w), textAlign: 'center' }
-      } else {
-        // Beside the port of a routing Card, so the wire (vertical at the port) never runs through the name.
-        const left = pt.x < g.outlineRect.x + g.outlineRect.width / 2 - 1 && g.spacing(!output) < 70
-        const lw = Math.max(CardGeometry.minLabel, Math.min(w, 80))
-        const dy = output ? CardGeometry.portRow / 2 : -CardGeometry.portRow / 2
-        const x = left ? pt.x - 6 - lw : pt.x + 6
-        style = { left: s(x), top: s(pt.y + dy), width: s(lw), textAlign: left ? 'right' : 'left' }
-      }
+      const style = portLabel(g, p.name, output, z)
       out.push(<span key={(output ? 'o:' : 'i:') + p.name} className="cv-port-label secondary" style={{ ...style, fontSize: font(9.5) }}>{p.name}</span>)
     }
   }
   return <>{out}</>
 }
-
-function portHelp(p: PortData, output: boolean): string {
-  let s = (output ? L('出力 ') : L('入力 ')) + p.name
-  if (p.typeName) s += ` : ${p.typeName}`
-  return s
-}
-
-// ---- Stage circles -----------------------------------------------------------------------
-
-function stageHelp(item: StageItem, tappable: boolean, waiting = false): string {
-  let t = STAGE_INFO[item.stage].label + L('：') + SECTION_STATUS_LABEL[sectionStatus(item.status, waiting)]
-  if (item.seconds !== undefined) t += ' · ' + formatDuration(item.seconds)
-  if (item.status === 'failed' || item.status === 'cancelled') t += L('（クリックでこの段階のログ）')
-  else if (tappable && item.status !== 'pending') t += L('（クリックでログ）')
-  return t
-}
-
-/** Eight teeth, outer radius 10, teeth 2.6 deep, a hole of 3.2, in a box of 24 (as RunGearShape in the Mac app). */
-const GEAR_PATH = (() => {
-  const at = (r: number, deg: number) => {
-    const a = (deg - 90) * Math.PI / 180
-    return `${(r * Math.cos(a)).toFixed(3)} ${(r * Math.sin(a)).toFixed(3)}`
-  }
-  const teeth = Array.from({ length: 8 }, (_, i) => {
-    const a = i * 45
-    return [at(7.4, a - 13), at(10, a - 8), at(10, a + 8), at(7.4, a + 13)].join('L')
-  }).join('L')
-  return `M${teeth}Z M3.2 0A3.2 3.2 0 1 0 -3.2 0A3.2 3.2 0 1 0 3.2 0Z`
-})()
 
 /** What a run is doing as a gear in the running colour: it steps one tooth at
  *  a time (an eased 45° turn, then a hold). Still and dimmed while the run
@@ -492,20 +281,15 @@ export function RunGear({ size = 15, waiting = false }: { size?: number; waiting
   )
 }
 
-/** Stages of the latest invocation as small circles stacked top to bottom
- *  (build, run, validate). Shape and colour say how each went; a click opens
- *  that stage in the log. */
-function StageDots({ progress, zoom = 1, onTap }: { progress: StageProgress; zoom?: number; onTap?: (s: Stage) => void }) {
+function StageDots({ progress, zoom = 1 }: { progress: StageProgress; zoom?: number }) {
   const s = (v: number) => v * zoom
   return (
     <div className="cv-dots" style={{ gap: s(4) }}>
       {progress.items.map((item) => {
         const waits = item.waiting === true
         return (
-          <button key={item.stage} type="button" className="cv-stage" disabled={!onTap} title={stageHelp(item, !!onTap, waits)}
-            aria-label={STAGE_INFO[item.stage].label + L('：') + SECTION_STATUS_LABEL[sectionStatus(item.status, waits)]}
-            onPointerDown={(e) => onTap && e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
-            onClick={(e) => { e.stopPropagation(); onTap?.(item.stage) }}>
+          <button key={item.stage} type="button" className="cv-stage" disabled title={stageHelp(item, false, waits)}
+            aria-label={STAGE_INFO[item.stage].label + L('：') + SECTION_STATUS_LABEL[sectionStatus(item.status, waits)]}>
             <StageDot status={item.status} size={s(9)} waiting={waits} />
           </button>
         )
@@ -529,24 +313,10 @@ export interface WireDraw {
   fork?: Pt
 }
 
-/** A Draft's wires: round dots, spaced so that they flow without a jump at the
- *  phase of the active wires' dashes (a whole number per period, cv-dash), and
- *  never smaller than can be seen on a Canvas zoomed out. */
-const WIRE_DOT = `0 ${14 / 3}`
-/** A selected wire is thicker: further apart, its dots still read as dots. */
-const WIRE_DOT_SELECTED = `0 ${14 / 2}`
-const WIRE_DOT_MIN = 2.2
-
 /** Wires drawn at screen scale; active wires move while a run is going on. */
 export function WireLayer({ wires, animate = false, zoom = 1, width, height }: { wires: WireDraw[]; animate?: boolean; zoom?: number; width: number; height: number }) {
   const anyActive = animate && wires.some((w) => w.style === 'active')
-  const w = Math.max(1, 1.6 * Math.min(1.4, zoom))
-  const stroke: Record<WireStyle, { color: string; width: number; dash?: string }> = {
-    normal: { color: fade('secondary', 0.75), width: w },
-    carried: { color: fade('orange', 0.8), width: w + 0.4 },
-    active: { color: 'var(--orange)', width: w + 0.6, dash: anyActive ? '8 6' : undefined },
-    selected: { color: 'var(--accent)', width: w + 1.4 },
-  }
+  const { w, stroke } = wireStrokes(zoom, anyActive)
   return (
     <svg className="cv-wires" width={Math.max(1, width)} height={Math.max(1, height)} aria-hidden>
       {wires.map((wire, i) => {
@@ -566,39 +336,6 @@ export function WireLayer({ wires, animate = false, zoom = 1, width, height }: {
       })}
     </svg>
   )
-}
-
-/** Dot grid behind a canvas. */
-export function gridStyle(camera: Camera, show: boolean, size: number): CSSProperties {
-  const step = size * camera.zoom
-  if (!show || step < 6) return {}
-  const mod = (v: number) => ((v % step) + step) % step
-  return {
-    backgroundImage: 'radial-gradient(circle at 0.8px 0.8px, var(--grid-dot) 0.8px, transparent 1px)',
-    backgroundSize: `${step}px ${step}px`,
-    backgroundPosition: `${mod(camera.x)}px ${mod(camera.y)}px`,
-  }
-}
-
-/** Follows a pointer from `e` until it is released: `move` once it moved past
- *  `threshold` pixels, `end` with whether it did. */
-export function drive(e: React.PointerEvent | PointerEvent, threshold: number, move: (ev: PointerEvent) => void, end?: (ev: PointerEvent, moved: boolean) => void) {
-  const sx = e.clientX, sy = e.clientY
-  let moved = false
-  const onMove = (ev: PointerEvent) => {
-    if (!moved && Math.hypot(ev.clientX - sx, ev.clientY - sy) < threshold) return
-    moved = true
-    move(ev)
-  }
-  const onUp = (ev: PointerEvent) => {
-    window.removeEventListener('pointermove', onMove)
-    window.removeEventListener('pointerup', onUp)
-    window.removeEventListener('pointercancel', onUp)
-    end?.(ev, moved)
-  }
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
-  window.addEventListener('pointercancel', onUp)
 }
 
 // ---- Card in Card boundary -------------------------------------------------------------------

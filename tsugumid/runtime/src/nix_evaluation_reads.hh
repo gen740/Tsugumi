@@ -32,7 +32,7 @@ class EvaluationReads : public nix::SourceAccessor {
       : next_(std::move(next)) {
     for (const auto& definition : definitions) {
       const nix::CanonPath root(definition.directory);
-      roots_.push_back(root);
+      roots_.emplace_back(root, false);
       directories_.try_emplace(root);
       const auto add_file = [&](const std::string& name) {
         auto path = root / nix::CanonPath(name);
@@ -50,6 +50,15 @@ class EvaluationReads : public nix::SourceAccessor {
       }
     }
   }
+  // The entry probes default.nix lazily, so this also covers dynamically
+  // selected inputs, re-exports and failed lookups, without parsing Nix.
+  auto used_definitions() const -> std::vector<uint32_t> {
+    std::vector<uint32_t> result;
+    for (uint32_t i = 0; i < roots_.size(); ++i)
+      if (i == 0 || roots_[i].second) result.push_back(i);
+    return result;
+  }
+
   bool reusable = true;
   // Collected in filesystem callbacks, rooted only after evaluation returns:
   // a callback may be serializing a source on an already-locked store
@@ -68,12 +77,13 @@ class EvaluationReads : public nix::SourceAccessor {
 
   auto readFile(const nix::CanonPath& p, nix::Sink& sink,
                 nix::fun<void(uint64_t)> size) -> void override {
+    const bool definition = definition_path(p);
     if (const auto file = generated_.find(p); file != generated_.end()) {
       size(file->second.size());
       sink(file->second);
       return;
     }
-    if (definition_path(p) && !files_.contains(p))
+    if (definition && !files_.contains(p))
       throw nix::Error("definition source '%s' is not confirmed", p.abs());
     if (!should_record(p)) {
       next_->readFile(p, sink, std::move(size));
@@ -94,10 +104,11 @@ class EvaluationReads : public nix::SourceAccessor {
     return result;
   }
   auto readDirectory(const nix::CanonPath& p) -> DirEntries override {
+    const bool definition = definition_path(p);
     if (const auto directory = directories_.find(p);
         directory != directories_.end())
       return directory->second;
-    if (definition_path(p))
+    if (definition)
       throw nix::Error("definition directory '%s' is not confirmed", p.abs());
     auto result = next_->readDirectory(p);
     const bool filtered = std::any_of(
@@ -130,7 +141,7 @@ class EvaluationReads : public nix::SourceAccessor {
  private:
   using Key = std::pair<char, std::string>;
   nix::ref<nix::SourceAccessor> next_;
-  std::vector<nix::CanonPath> roots_;
+  std::vector<std::pair<nix::CanonPath, bool>> roots_;
   std::set<nix::CanonPath> files_;
   std::map<nix::CanonPath, DirEntries> directories_;
   std::map<nix::CanonPath, std::string> generated_;
@@ -148,9 +159,13 @@ class EvaluationReads : public nix::SourceAccessor {
     // directory listing or a negative lookup of a not-yet-existing object.
     return p.abs().starts_with("/nix/store/");
   }
-  auto definition_path(const nix::CanonPath& p) const -> bool {
-    return std::ranges::any_of(
-        roots_, [&](const auto& root) { return p.isWithin(root); });
+  auto definition_path(const nix::CanonPath& p) -> bool {
+    for (auto& [root, used] : roots_) {
+      if (!p.isWithin(root)) continue;
+      used = true;
+      return true;
+    }
+    return false;
   }
   auto fresh_lstat(const nix::CanonPath& p) -> std::optional<Stat> {
     if (definition_path(p)) {

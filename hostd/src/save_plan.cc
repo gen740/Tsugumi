@@ -103,18 +103,6 @@ auto ReadSavePlan(const json::Members& args) -> SavePlan {
       def.keep_readme = flag("keep_readme");
       def.keep_comments = flag("keep_comments");
       entry->value.Set(std::move(def));
-    } else if (tag == "SetProjectLock" && value.contains("json")) {
-      R::SetProjectLockT lock;
-      check_fields(value, {"path", "json", "base_hash"});
-      lock.path = string("path");
-      lock.base_hash = json::Text(value, "base_hash");
-      if (value.at("json") != "null") {
-        const auto text = string("json");
-        R::LockFileCopyT file;
-        file.bytes.assign(text.begin(), text.end());
-        lock.content.Set(std::move(file));
-      }
-      entry->value.Set(std::move(lock));
     } else {
       core_changes.push_back(changes[i]);
       continue;

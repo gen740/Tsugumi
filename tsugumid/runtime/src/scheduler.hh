@@ -54,6 +54,8 @@ struct RunParams {
   CardPath card;
   bool propagate = true;
   bool reuse_recorded = false;
+  std::string input_run;
+  uint64_t input_invocation = 0;
   // The root project's settings as of the run's revision.
   uint32_t max_concurrency = 0;
   // None keeps the environment's Nix configuration.
@@ -72,18 +74,20 @@ class Scheduler {
   auto start_remote_cleanup() -> void;
   static RunPlanData plan(const Resolution& res, const CardPath& card,
                           bool propagate);
+  // Shared by the plan preview and the scheduler before consulting history.
+  static auto reuse_policy(const Node& node, bool packed)
+      -> Tsugumi::RPC::ExperimentReuse;
   /// Drafts and the Cards that need their outputs (they do not run).
   // Accepts a run (durable before returning) and starts it. Returns the
   // OperationReceipt bytes of the RunAccepted result.
   std::string accept(DocumentPtr doc, const RunParams& p);
   std::optional<RunStatusData> active_status();
   // Files of the project folder the active run may still read: each Card is
-  // evaluated from its definition folder when the run reaches it, with its
-  // project's lock file. Everything else the run uses is in its document.
+  // evaluated from its definition folder and the shared root lock.
+  // Everything else the run uses is in its document.
   struct ActiveReads {
     std::string run_id;
     std::map<std::string, CardPath> definitions;  // def_dir -> Card
-    std::set<std::string> locks;
   };
   std::optional<ActiveReads> active_reads();
   auto live_log(const std::string& run_id, const std::function<LogRead(sql::Db&)>& read) -> LogRead;

@@ -26,6 +26,7 @@ struct InvocationResult {
 struct Invocation {
   // Borrowed for this synchronous invocation; never retained by the pool.
   std::span<const Value> inputs;
+  const Tsugumi::Worker::TrialT* trial = nullptr;
   std::vector<types::PortType> outputs;
   std::filesystem::path artifact_directory;
   uint64_t artifact_sequence = 0;

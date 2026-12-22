@@ -214,10 +214,7 @@ auto is_short_id(std::string_view value) -> bool {
          value.find_first_not_of(kShortAlphabet) == value.npos;
 }
 auto is_run_id(std::string_view value) -> bool {
-  if (value.empty() || value.size() > 19 || value.front() == '0' ||
-      value.find_first_not_of("0123456789") != value.npos)
-    return false;
-  return value.size() < 19 || value <= "9223372036854775807";
+  return is_uuid(value) && value.find_first_of("ABCDEF") == value.npos;
 }
 auto is_operation_id(std::string_view value) -> bool {
   return !value.empty() && value.size() <= 128 && value != "." &&

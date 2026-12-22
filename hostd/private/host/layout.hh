@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "tsugumi/util/wire_geometry.hh"
+
 namespace tsugumi::layout {
 
 struct Port {
@@ -52,18 +54,6 @@ struct Box {
   double width = 0;
   double height = 0;
   std::string card{};
-};
-
-struct Point {
-  double x = 0;
-  double y = 0;
-};
-
-struct Rect {
-  double x = 0;
-  double y = 0;
-  double width = 0;
-  double height = 0;
 };
 
 // One port of a Card in Card and the inner Card it goes to or comes from.
@@ -153,9 +143,7 @@ auto junctions(const Scene& scene, const Proposal& arranged,
 auto untangle(const Scene& scene, const std::vector<std::string>& around)
     -> Proposal;
 
-// Card placement and port ordering (layout_place.cc, layout_wires.cc).
-
-auto sorted_unique(std::vector<double> coordinates) -> std::vector<double>;
+// Card placement and port ordering (layout_place.cc, layout_layers.cc).
 
 // A layered drawing of the graph, the way a person lays one out by hand: wires
 // that can be straight are, what comes after a split in the graph stays in its
@@ -170,22 +158,5 @@ auto place(const Scene& scene) -> Proposal;
 // the drawing, as notes do.
 auto place_missing(const Scene& scene, const std::vector<std::string>& missing)
     -> Proposal;
-
-// Where the canvas draws each wire (its points), given the Cards in
-// its way: a wire going along the flow whose curve touches no Card stays that
-// curve (sampled), any other takes the cheapest path on a grid of lines beside
-// the Cards. The same search as the clients' WireRouter, whose routes it must
-// give (tests/fixtures/wire-routes.json).
-struct WireEnds {
-  Point a;
-  Point b;
-};
-auto route_wires(const std::vector<Rect>& obstacles,
-                 const std::vector<WireEnds>& wires)
-    -> std::vector<std::vector<Point>>;
-
-// Pairs of wires that cross, each counted once.
-auto crossing_pairs(const std::vector<std::vector<Point>>& paths,
-                    const std::vector<WireEnds>& ends) -> int;
 
 }  // namespace tsugumi::layout

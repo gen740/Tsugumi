@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { api, Demo, projectsFolder } from '../api'
 import { app } from '../model/app'
-import { useObserve } from '../model/observable'
+import { useObserve } from './useObserve'
 import { relativeAge } from '../model/format'
 import { Button, Empty, showMenu, Sheet, TextField, Toggle } from './controls'
 import { DemoThumbnailPlayer } from './demoPlayer'

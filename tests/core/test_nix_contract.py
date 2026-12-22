@@ -64,20 +64,22 @@ def test_evaluation_reads_only_confirmed_definition_sources(client, project):
 
 @pytest.mark.environment
 def test_nix_inputs_are_transitive_exports_and_merge_passes_on_what_its_inputs_share(client, project):
-    graph = Project(project)
-    graph.card("a", {"type": "trigger"}, sources={
-        "default.nix": '{ params, inputs }: { exports.message = params.text; }',
+    graph = Project(project).card("start", {"type": "trigger"})
+    graph.card("a", {"type": "code", "inputs": [{"name": "go"}]}, sources={
+        "default.nix": '{ params, inputs }: { run = null; exports.message = params.text; }',
         "params.nix": '{ text = "from A"; }',
     })
-    graph.card("b", {"type": "code", "inputs": [{"name": "in"}]}, outputs=OUTPUTS, sources={
-        "default.nix": '{ params, inputs }: { exports.message = inputs.a.message + " via B"; }',
+    graph.card("b", {"type": "code", "inputs": [{"name": "in"}]}, sources={
+        "default.nix": '{ params, inputs }: { run = null; exports.message = inputs.a.message + " via B"; }',
     })
     for name in ("c", "d"):
         graph.card(name, {"type": "code", "inputs": [{"name": "in"}]}, outputs=EMPTY_OUTPUTS)
     graph.card("merge", {"type": "merge", "inputs": [{"name": "a"}]})
+    graph.connect("start", "out", "a", "go")
     graph.connect("a", "out", "b", "in").connect("b", "out", "c", "in")
     graph.connect("a", "out", "merge", "a").connect("merge", "out", "d", "in")
     graph.save(client)
+    assert evaluated(client, "a", "inputs") == {}
     assert evaluated(client, "c", "inputs") == {
         "a": {"message": "from A"}, "b": {"message": "from A via B"},
     }

@@ -63,7 +63,7 @@ enum ArtifactBulkDownload {
 
   private static func stage(_ artifact: Tsugumi_RPC_ArtifactInfoT, run: String, rpc: RPCClient,
                             in contents: URL) async throws {
-    guard Int64(run).map({ $0 > 0 && String($0) == run }) == true,
+    guard isRunID(run),
           artifact.runId == run, UUID(uuidString: artifact.artifactId) != nil else { throw Failure.invalidPath }
     let folder = contents.appendingPathComponent(run, isDirectory: true)
       .appendingPathComponent(artifact.artifactId, isDirectory: true)

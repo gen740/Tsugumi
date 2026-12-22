@@ -61,6 +61,8 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
   plan.execution_list = entry.execution_list;
   plan.implementation_labels = std::move(entry.implementation_labels);
   plan.implementations = std::move(entry.runs);
+  if (node.nix_only != (!plan.execution_list && plan.implementations.empty()))
+    throw invalid("run shape does not match Card " + path_key(node.path));
   for (const auto& view : entry.views) {
     schema::CardView& added = plan.common.views.emplace_back();
     *added.blob = view->blob;

@@ -4,7 +4,6 @@
 
 #include <atomic>
 #include <cstdlib>
-#include <sstream>
 #include <stdexcept>
 #include <string_view>
 
@@ -16,18 +15,6 @@ namespace {
 auto ReadEnvironment(const char* name) -> std::string {
   const auto* value = std::getenv(name);
   return value ? value : "";
-}
-
-auto Executable(const std::string& name, const std::string& path)
-    -> std::string {
-  std::istringstream dirs(path);
-  std::string dir;
-  while (std::getline(dirs, dir, ':')) {
-    const auto candidate = std::filesystem::path(dir) / name;
-    if (candidate.is_absolute() && ::access(candidate.c_str(), X_OK) == 0)
-      return candidate.string();
-  }
-  throw std::runtime_error(name + " is unavailable for cache publishing");
 }
 
 struct PrivateConfig {
@@ -96,16 +83,17 @@ auto publish_to_external_cache(const ExternalCacheTarget& target,
                            target.endpoint + "\"\ntoken = \"" + target.secret +
                            "\"\n",
                        0600);
-      spec.argv = {Executable("attic", path), "push", "--no-closure",
+      spec.argv = {proc::executable("attic", path), "push", "--no-closure",
                    target.name};
       break;
     case ExternalCacheKind::cachix:
-      spec.argv = {Executable("cachix", path), "push", target.name};
+      spec.argv = {proc::executable("cachix", path), "push", target.name};
       if (!target.secret.empty())
         spec.env.push_back("CACHIX_AUTH_TOKEN=" + target.secret);
       break;
     case ExternalCacheKind::nix_copy:
-      spec.argv = {Executable("nix", path), "copy", "--to", target.endpoint};
+      spec.argv = {proc::executable("nix", path), "copy", "--to",
+                   target.endpoint};
       nix_options += "experimental-features = nix-command\n";
       nix_options += NetrcOption(target, config);
       if (!target.secret.empty() && target.endpoint.starts_with("s3://")) {

@@ -13,15 +13,15 @@ import pytest
 
 import flatbuffers
 
-from Tsugumi.RPC.LockContent import LockContent
 from harness.document import card_readme, card_table, document_fields, lock_table, project_table
 from harness.definition_evaluation import (
     EMPTY_OUTPUTS, completed_definition, edit_json, local_plans, reload_project, synthetic_run, synthetic_sources,
 )
 from harness.host import Host
-from harness.nix_path import test_lock_entries as fixture_locks, write_lock
+from harness.nix_path import declarations, test_lock_entries as fixture_locks, write_lock
 from harness.real_cards import nix_string
 from harness.scenario import Project, run, wait_run
+from harness.values import collected_items
 from projects import card, card_in_card, conn, write_nix_project as write
 from tsugumi_client import RpcFailure, change, new_id, path, text
 from Tsugumi.Data.FailureKind import FailureKind
@@ -78,6 +78,68 @@ def test_minimal_card_saves_and_runs_with_default_settings(core_factory, project
     assert dependencies.built and text(dependencies.output) == str(plan)
     requisites = subprocess.check_output(["nix-store", "--query", "--requisites", plan], text=True)
     assert [text(p) for p in dependencies.paths] == sorted(requisites.splitlines())
+
+
+def test_null_run_emits_trigger_empty_and_exports_without_a_worker(core_factory, project):
+    client = core_factory().connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    graph.card("data", {"type": "code", "inputs": [{"name": "go"}], "recordIO": "on"},
+               sources={"default.nix": """{ params, inputs }: assert inputs == {}; {
+                 run = null;
+                 exports.message = "from Nix";
+                 exports.unused = throw "unused exports must remain lazy";
+                 probe = throw "a null run must skip worker selection";
+               }"""})
+    graph.card("work", definition(inputs=[{"name": "data"}], recordIO="on"),
+               outputs=EMPTY_OUTPUTS, sources=sources(expression(
+                   'assert builtins.attrNames inputs == [ "data" ]; inputs.data.message')))
+    graph.connect("start", "out", "data", "go").connect("data", "out", "work", "data")
+    graph.save(client)
+
+    output, _, invocation = completed_definition(client, project, start="start")
+    assert "from Nix" in output
+    record = client.call("RunRecordRequest", runId=text(invocation.runId), card=path("data")).record
+    before, = record.inputs
+    after, = record.outputs
+    assert text(after.name) == "out"
+    assert text(after.rootType) == text(before.rootType) == "tsugumi.builtin.Empty"
+    assert bytes(after.schemaBfbs) == bytes(before.schemaBfbs)
+    assert bytes(after.inlineBytes) == bytes(before.inlineBytes) != b""
+    assert not record.summary.executionJobId
+
+
+@pytest.mark.parametrize("value,outputs,expected", [
+    ("null", None, [{}]),
+    ("[]", "table Value {} table Outputs { out:Value; } root_type Outputs;", []),
+])
+def test_collect_distinguishes_null_run_from_empty_list(core_factory, project, tmp_path,
+                                                       value, outputs, expected):
+    client = core_factory().connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    graph.card("work", {"type": "code", "inputs": [{"name": "in"}]}, outputs=outputs,
+               sources={"default.nix": "{ params, inputs }: { run = " + value + "; }"})
+    graph.card("collect", {"type": "collect", "recordIO": "on"})
+    graph.connect("start", "out", "work", "in").connect("work", "out", "collect", "in")
+    graph.save(client)
+    run_id = run(client, "start", propagate=True)
+    status = wait_run(client, run_id)
+    assert status.state == RunState.succeeded, status.failure and text(status.failure.diagnostic)
+    assert collected_items(client, tmp_path / "decode", run_id) == expected
+
+
+@pytest.mark.parametrize("body,outputs,diagnostic", [
+    ("", None, "a Card needs run"),
+    ("run = [];", None, "_outputs.fbs"),
+    ("run = null;", EMPTY_OUTPUTS, "_outputs.fbs"),
+])
+def test_null_run_must_match_the_static_output_contract(core_factory, project, body, outputs, diagnostic):
+    client = core_factory().connect()
+    Project(project).card("work", {"type": "code"}, outputs=outputs, sources={
+        "default.nix": "{ params, inputs }: { " + body + " }",
+    }).save(client)
+    status = wait_run(client, run(client))
+    assert status.state == RunState.failed
+    assert diagnostic in text(status.failure.diagnostic)
 
 
 @pytest.mark.parametrize("probe_body,score,diagnostic", [
@@ -299,7 +361,7 @@ def test_project_requires_a_lock_for_each_declared_name(core_factory, project, c
                 in text(status.failure.diagnostic))
     else:
         assert 'nixPath "nixpkgs" needs an update' in text(status.failure.diagnostic)
-        assert "tsugumi lock update" in text(status.failure.diagnostic)
+        assert '"action":"lock_update","arguments":{"name":"nixpkgs"}' in text(status.failure.diagnostic)
 
 
 def test_lock_refuses_a_tarball_without_a_locked_reference(core_factory, tmp_path):
@@ -336,8 +398,7 @@ def test_explicit_lock_returns_a_revision_and_hash(core_factory, project):
     locked = {"entries": [dict(pin, url=url)]}
     old = next(info for info in snapshot.sources if info.path == b"tsugumi.lock")
     client.call("ProjectSaveRequest", baseRev=snapshot.rev, opId=new_id(), origin="ui:test",
-                changes=[change("SetProjectLock", path="tsugumi.lock", contentType=LockContent.Update,
-                                content=lock_table(locked), baseHash=text(old.hash))])
+                changes=[change("SetProjectLock", path="tsugumi.lock", content=lock_table(locked), baseHash=text(old.hash))])
     assert json.loads(target.read_text()) == locked
     evaluated = client.call("EvaluateNixRequest", card=path("work"),
                             expression="builtins.baseNameOf <nixpkgs/flake.nix>")
@@ -473,7 +534,7 @@ def test_legacy_definition_forms_are_rejected(core_factory, project, body, messa
     assert message in text(status.failure.diagnostic)
 
 
-def test_root_and_external_cards_resolve_their_own_projects(core_factory, project):
+def test_subgraph_shares_root_pins_but_not_parent_exports(core_factory, project):
     pins = {entry["name"]: entry for entry in fixture_locks()}
     root_lock = [pins["nixpkgs"], dict(pins["nixpkgs"], name="shared"),
                  dict(pins["nixpkgs"], name="root-only")]
@@ -484,10 +545,10 @@ def test_root_and_external_cards_resolve_their_own_projects(core_factory, projec
     producer = (ARGUMENTS + "{ exports.marker = import ./nested/lookup.nix; run = "
                 + synthetic_run('"producer"') + "; }")
     consumer = expression(
-        'if (builtins.tryEval <root-only>).success then throw "root name leaked" '
-        'else if inputs ? producer then throw "external Card received root exports" '
-        'else if builtins.pathExists <external-only/flake.nix> then "independent" '
-        'else throw "external name missing"')
+        'if inputs ? producer then throw "external Card received root exports" '
+        'else if (builtins.tryEval <external-only>).success then throw "nested pin leaked" '
+        'else if import ./nested/lookup.nix == builtins.hashFile "sha256" <root-only/flake.nix> '
+        'then "shared" else throw "different root pins"')
     defs = {
         "producer": {**definition(), "_nix": producer, "_outputs": outputs},
         "work": {**definition(inputs=[{"name": "data"}]), "_nix": consumer, "_outputs": EMPTY_OUTPUTS},
@@ -502,11 +563,78 @@ def test_root_and_external_cards_resolve_their_own_projects(core_factory, projec
     write(project, defs, [card("producer", "producer"), outer],
           [conn("producer", "out", "outer", "data")], files, locked=root_lock)
     external = project / "externals/outer"
-    from harness.nix_path import declarations
     edit_json(external / "tsugumi.json", lambda doc: doc.update(nixPath=declarations(external_lock)))
     write_lock(external, external_lock)
     client = core_factory().connect()
-    assert completed_definition(client, project, card="outer/work", start="producer")[0] == "independent\n"
+    assert completed_definition(client, project, card="outer/work", start="producer")[0] == "shared\n"
+
+
+def test_nested_lock_cannot_supply_missing_root_pins(core_factory, project):
+    outer = card_in_card("outer", [card("work", "work")], [], {
+        "outputs": {"data": {"card": "work", "port": "out"}},
+    })
+    write(project, {"work": {"type": "code", "_nix": "{ params, inputs }: { run = null; }"}},
+          [outer], [], {}, locked=fixture_locks())
+    # An old copy may still have a complete lock beside its own document.
+    nested = project / "externals/outer"
+    edit_json(nested / "tsugumi.json", lambda doc: doc.update(nixPath=declarations(fixture_locks())))
+    root_lock = project / "tsugumi.lock"
+    root_lock.rename(nested / "tsugumi.lock")
+    client = core_factory().connect()
+
+    def lookup():
+        return client.call("EvaluateNixRequest", card=path("outer", "work"), expression="toString <nixpkgs>")
+
+    result = lookup()
+    assert result.failure and "needs an update to tsugumi.lock" in text(result.failure.diagnostic)
+    (nested / "tsugumi.lock").rename(root_lock)
+    reload_project(client)
+    assert not lookup().failure
+
+
+def test_root_lock_change_refreshes_nested_exports_and_their_consumers(core_factory, project):
+    pins = {entry["name"]: entry for entry in fixture_locks()}
+
+    def entries(name):
+        return [pins["nixpkgs"], dict(pins[name], name="shared")]
+
+    outer = card_in_card("outer", [card("data", "data")], [], {
+        "outputs": {"data": {"card": "data", "port": "out"}},
+    })
+    defs = {
+        "data": {"type": "code", "_nix":
+                 "{ params, inputs }: { run = null; exports.marker = import ./nested/lookup.nix; }"},
+        "work": {**definition(inputs=[{"name": "data"}]), "_outputs": EMPTY_OUTPUTS,
+                 "_nix": expression("inputs.outer.marker")},
+    }
+    write(project, defs, [outer, card("work", "work")], [conn("outer", "data", "work", "data")],
+          {"definitions/data/nested/lookup.nix": 'builtins.hashFile "sha256" <shared/flake.nix>',
+           **{f"definitions/work/{k}": v for k, v in synthetic_sources().items()}},
+          locked=entries("nixpkgs"))
+    client = core_factory().connect()
+
+    def marker(card, expr):
+        result = client.call("EvaluateNixRequest", card=path(*card), expression=expr)
+        assert not result.failure, result.failure and text(result.failure.diagnostic)
+        return json.loads(text(result.json))
+
+    def snapshot():
+        direct = marker(["outer", "data"], "import ./nested/lookup.nix")
+        assert marker(["work"], "inputs.outer.marker") == direct
+        plan = client.call("CardDependenciesRequest", card=path("work"))
+        return direct, text(plan.derivation)
+
+    first, plan = snapshot()
+    assert snapshot() == (first, plan)
+    # Only the root lock changes. The declaration's URL remains the same.
+    updated = entries("tsugumi-kit")
+    updated[1]["url"] = pins["nixpkgs"]["url"]
+    write_lock(project, updated)
+    reload_project(client)
+    second, new_plan = snapshot()
+    assert first != second
+    assert plan != new_plan
+    assert not (project / "externals/outer/tsugumi.lock").exists()
 
 
 def test_target_system_change_selects_new_packages_and_definition(core_factory, project):
@@ -529,6 +657,31 @@ def test_target_system_change_selects_new_packages_and_definition(core_factory, 
     plan = json.loads(foreign_plan.read_text())
     assert plan["worker"].endswith("/bin/tsugumi-worker")
     assert Path(plan["worker"]).is_file()
+
+
+def test_only_explicit_timestamp_changes_the_plan_across_restarts(daemon, project):
+    client = daemon.connect()
+    entry = expression("toString (builtins.currentTime or params.timestamp)")
+    Project(project).card("work", definition(params={"timestamp": 1700000000}),
+                          outputs=EMPTY_OUTPUTS, sources=sources(entry)).save(client)
+
+    def snapshot():
+        output, _, _ = completed_definition(client, project)
+        plan = client.call("CardDependenciesRequest", card=path("work"))
+        return output, text(plan.derivation)
+
+    first = snapshot()
+    assert first[0] == "1700000000\n"
+    assert snapshot() == first
+    daemon.restart()
+    client = daemon.connect()
+    assert snapshot() == first
+
+    (project / "definitions/work/params.nix").write_text("{ timestamp = 1700000001; }")
+    reload_project(client)
+    output, plan = snapshot()
+    assert output == "1700000001\n"
+    assert plan != first[1]
 
 
 def test_process_environment_is_not_an_implicit_definition_input(core_factory, project, monkeypatch):

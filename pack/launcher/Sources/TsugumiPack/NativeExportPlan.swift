@@ -56,7 +56,9 @@ struct NativeExportPlan {
           throw PackError("The build manifest contains an invalid Nix closure")
         }
         let plan = try JSONDecoder().decode(CardPlan.self, from: Data(contentsOf: URL(fileURLWithPath: card.plan)))
-        guard !plan.runs.isEmpty, plan.runs.count == card.implementationLabels.count else {
+        // A null run and an empty batch both have zero implementations.
+        // The manifest preserves executionList to distinguish them.
+        guard plan.runs.count == card.implementationLabels.count else {
           throw PackError("The implementation labels do not match the build plan")
         }
         var packages: [URL] = []

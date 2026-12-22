@@ -856,9 +856,11 @@ def test_lock_update_pins_immutable_tarballs_and_refuses_moving_ones(tmp_path):
     (definition / "default.nix").write_text("{ params, inputs }: { }")
     env = isolated_environment(tmp_path, TSUGUMI_NIX_DIR=str(NIX.resolve()))
 
-    def update(*args):
+    def update(name=None):
+        request = {"family": "sdk", "action": "lock_update", "arguments": {"name": name} if name else {}}
         for _ in range(4):
-            updated = subprocess.run([str(CLI.resolve()), "lock", "update", *args, "--project", str(project)],
+            updated = subprocess.run([str(CLI.resolve()), "tool", "tools", json.dumps(request),
+                                      "--project", str(project)],
                                      env=env, capture_output=True, text=True, timeout=30)
             if updated.returncode == 0 or '"decision_required"' not in updated.stdout:
                 return updated

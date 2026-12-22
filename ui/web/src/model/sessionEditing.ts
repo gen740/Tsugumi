@@ -4,7 +4,7 @@ import { structuredValue } from "../../shared/structuredValue"
 import type { InlineDraft, SyncState, UndoEntry } from './sessionState'
 import { projectOperation, operationInverse } from './projectOperation'
 import { H } from '../wire/hostLayout'
-import { RevisionEdit } from '../ui/revisionEdit'
+import { RevisionEdit } from './revisionEdit'
 import { clone, get, isObj, J, jeq, JObj, obj, serialize, str } from '../../shared/json'
 import { D, R, RPCError, RPCFailure, uuid, rpcErrorText } from '../wire/rpc'
 import { type CardKey, cloneDef, type DefinitionDraft } from './documentValues'
@@ -27,9 +27,9 @@ export abstract class SessionEditing extends SessionDocument {
   redoStack: UndoEntry[] = []
   saveError?: string
   operateProject = projectOperation
-  private operationTask?: Promise<R.SaveResultT>
+  protected readonly pendingOperations: Promise<R.SaveResultT>[] = []
 
-  get dirty(): boolean { return !!this.operationTask }
+  get dirty(): boolean { return this.pendingOperations.length > 0 }
   get syncState(): SyncState {
     if (!this.connected) return { kind: 'offline' }
     if (this.saveError) return { kind: 'failed', message: this.saveError }
@@ -127,7 +127,7 @@ export abstract class SessionEditing extends SessionDocument {
 
   /** Submit one action, then complete only after its reply is in the confirmed state. */
   async operate(bodyType: H.ProjectOperationBody, body: H.ProjectOperateRequestT['body'] | (() => H.ProjectOperateRequestT['body']), record = true, applied?: (result: R.SaveResultT) => void): Promise<R.SaveResultT> {
-    const previous = this.operationTask
+    const previous = this.pendingOperations.at(-1)
     const task = (async () => {
       await previous?.catch(() => undefined)
       const client = this.client
@@ -148,12 +148,15 @@ export abstract class SessionEditing extends SessionDocument {
       }
       applied?.(result)
       this.saveError = undefined
-      this.changed()
       return result
     })()
-    this.operationTask = task
+    this.pendingOperations.push(task)
+    if (!previous) this.changed()
     try { return await task }
-    finally { if (this.operationTask === task) this.operationTask = undefined }
+    finally {
+      this.pendingOperations.shift()
+      this.changed()
+    }
   }
 
   /** Field values are captured at the gesture, never diffed against an editor save base. */
@@ -171,7 +174,7 @@ export abstract class SessionEditing extends SessionDocument {
   }
 
   /** Wait for submitted actions; editors retain any rejected text themselves. */
-  async save() { await this.operationTask?.catch(e => { this.saveError = rpcErrorText(e) }) }
+  async save() { await this.pendingOperations.at(-1)?.catch(e => { this.saveError = rpcErrorText(e) }) }
 
   reloadApproval?: { baseRev: bigint; permissions: string[] }
   reloadingExternal = false
@@ -258,37 +261,38 @@ export abstract class SessionEditing extends SessionDocument {
   async finishDraftEdit(overwrite = false): Promise<void> {
     if (this.draftFinishTask) return this.draftFinishTask
     if (!this.inlineDraft) return
-    const task = (async () => {
-      do {
-        await this.finishDraftEditOnce(overwrite)
-        const current = this.inlineDraft
-        if (!current || current.revision.conflictRev !== undefined || current.revision.error) break
-      } while (true)
-    })()
+    const task = this.saveDraftChanges(overwrite)
     this.draftFinishTask = task
     try { return await task } finally { this.draftFinishTask = undefined; this.changed() }
   }
 
-  private async finishDraftEditOnce(overwrite: boolean): Promise<void> {
-    const e = this.inlineDraft
-    if (!e) return
-    if (!this.instance(e.card) || e.content === e.initialContent) {
-      this.inlineDraft = undefined; this.changed(); return
+  /** Repeat only after a successful write when more text arrived during that write. */
+  private async saveDraftChanges(overwrite: boolean): Promise<void> {
+    while (this.inlineDraft) {
+      const e: InlineDraft = this.inlineDraft
+      if (!this.instance(e.card) || e.content === e.initialContent) {
+        this.inlineDraft = undefined
+        return
+      }
+      const dir = this.definitionDir(e.card)
+      const base = dir && e.revision.jsonBase(dir + 'README.md', e.initialReadme, overwrite)
+      const before = typeof base === 'string' ? base : undefined
+      const readme = parseReadme(before ?? '')
+      if (!dir || !readme) {
+        e.revision.error = L('Draft を保存できません。Card の README.md を確認してください。')
+        e.revision.changed()
+        return
+      }
+      const after = printReadme({ ...readme, body: e.content })
+      const ok = await e.revision.apply(this as SessionEditing as ProjectSession,
+        x => x.appendEdits([x.jsonEdit(dir + 'README.md', before, after)]))
+      if (!ok || this.inlineDraft?.revision !== e.revision) return
+      if (this.inlineDraft.content === e.content) {
+        this.inlineDraft = undefined
+        return
+      }
+      this.inlineDraft = { ...this.inlineDraft, initialContent: e.content, initialReadme: after }
+      overwrite = false
     }
-    const dir = this.definitionDir(e.card)
-    if (!dir) return
-    // The README.md as it was when writing began (or as the conflict found it).
-    const base = e.revision.jsonBase(dir + 'README.md', e.initialReadme, overwrite)
-    const before = typeof base === 'string' ? base : undefined
-    const readme = parseReadme(before ?? '')
-    if (!readme) return
-    const after = printReadme({ ...readme, body: e.content })
-    // Every SessionEditing is a ProjectSession.
-    const ok = await e.revision.apply(this as SessionEditing as ProjectSession, x => x.appendEdits([x.jsonEdit(dir + 'README.md', before, after)]))
-    if (ok && this.inlineDraft?.revision === e.revision) {
-      if (this.inlineDraft.content === e.content) this.inlineDraft = undefined
-      else this.inlineDraft = { ...this.inlineDraft, initialContent: e.content, initialReadme: after }
-    }
-    this.changed()
   }
 }

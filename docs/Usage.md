@@ -17,7 +17,7 @@ Switch to the deep observation ObsID 114 (50 ks, about 15 million photons in the
 
 ### Seeing the whole flow
 
-A sticky note states the aim of the analysis, and below it runs the flow `load` → `bands` → `rgb` / `spectrum`.
+A sticky note states the aim of the analysis. Two branches leave the `start` Trigger. `load` pins the observation and `ciao` supplies the analysis tool. They meet at `bands`, which feeds `rgb` and `spectrum`.
 When it runs, each Card shows its progress on the Canvas, and the table of photon counts per band, the RGB image and the spectrum appear in the Cards' views as they are made.
 The spectrum shows that the green band (1.65–2.25 keV) contains exactly the Si line, while S, Ar, Ca and Fe fall in blue. What the colours of the image mean can be checked on the same screen.
 From the chat on the right you can ask the Agent to implement or change things.
@@ -202,7 +202,7 @@ Project conversations are saved in `.tsugumi/sessions/`, one readable JSONL file
 
 One host service at a time can open a project's conversations. If another host service has them open, the chat shows its application name and process ID (PID) when it can verify them. Quit the indicated host service and click **Reload** (`再読込`) to open the conversations here. On a Mac, you can find the host process by its PID in Activity Monitor. Host services can keep running after their browser tab or last project window closes.
 
-When a run the Agent started in a conversation ends after its answer, the conversation continues on its own once, with a note row such as **Run #12 ended (failed) — continuing**, so the Agent can look at the outcome. This does not happen after you wrote another message or stopped the answer (**Continue** stays yours), and it waits while a turn is still running. Turn it off for a conversation with **Continue When a Run the Agent Started Ends** in the chat's **⋯** menu.
+When a run the Agent started in a conversation ends after its answer, the conversation continues on its own once, with a note row such as **Run b8f65325 ended (failed) — continuing**, so the Agent can look at the outcome. This does not happen after you wrote another message or stopped the answer (**Continue** stays yours), and it waits while a turn is still running. Turn it off for a conversation with **Continue When a Run the Agent Started Ends** in the chat's **⋯** menu.
 
 An interrupted conversation stays interrupted when opened, refreshed, reconnected or after a service restart. The chat shows the operation recorded by the core at interruption (including the tool call and its arguments, when applicable). Choose **Resume** to continue, or send a new message. Resuming reconciles in-flight tool calls against their durable receipts; it does not blindly run them again. Work still running in the core can be observed from another window without resuming it.
 

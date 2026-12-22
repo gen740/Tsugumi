@@ -131,6 +131,11 @@ auto EditorField(std::string_view owner, std::string_view field) -> std::string_
   return {};
 }
 
+// A byte-backed enum has a schema index and uses the enum names in JSON.
+auto IsByteBuffer(reflection::BaseType element, int index) -> bool {
+  return index < 0 && (element == reflection::UByte || element == reflection::Byte);
+}
+
 auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
                 int index, int depth) -> std::string {
   using namespace reflection;
@@ -139,7 +144,7 @@ auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
   if (type == Obj)
     return ObjectSchema(*Schema().objects()->Get(index), depth + 1, false);
   if (type == Vector) {
-    if (element == UByte || element == Byte)
+    if (IsByteBuffer(element, index))
       return R"({"oneOf":[{"type":"string"},{"type":"object","properties":{"base64":{"type":"string"}},"required":["base64"],"additionalProperties":false}]})";
     return json::Encode(
         json::Members{{"type", json::Quote("array")},
@@ -148,6 +153,8 @@ auto TypeSchema(reflection::BaseType type, reflection::BaseType element,
   if (type == Union) {
     std::vector<std::string> alternatives;
     for (const auto* value : *Schema().enums()->Get(index)->values()) {
+      // Only the explicit pin update operation can write the root lock.
+      if (value->name()->string_view() == "SetProjectLock") continue;
       if (value->union_type() && value->union_type()->base_type() == Obj)
         alternatives.push_back(
             ObjectSchema(*Schema().objects()->Get(value->union_type()->index()),
@@ -190,7 +197,8 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
     if (type.base_type() == reflection::UType) {
       std::vector<std::string> values;
       for (const auto* value : *Schema().enums()->Get(type.index())->values())
-        if (value->value()) values.push_back(json::Quote(value->name()->str()));
+        if (value->value() && value->name()->string_view() != "SetProjectLock")
+          values.push_back(json::Quote(value->name()->str()));
       properties[name] = json::Encode(json::Members{
           {"type", json::Quote("string")}, {"enum", json::Encode(values)}});
     } else {
@@ -217,13 +225,6 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   if (object.name()->string_view() == "Tsugumi.Data.CardPath")
     properties["segments"] =
         R"({"type":"array","items":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,63}$"}})";
-  // Direct lock changes are denied to Agents. Keep their published tool input
-  // unchanged; authorized host operations construct the union themselves.
-  if (object.name()->string_view() == "Tsugumi.RPC.SetProjectLock") {
-    properties.erase("content_type");
-    properties.erase("content");
-    properties["json"] = R"({"type":"string"})";
-  }
   // Agent save conveniences belong to hostd, not the project protocol.
   if (object.name()->str() == "Tsugumi.RPC.PutDefinition") {
     properties["fill_description"] =
@@ -294,6 +295,8 @@ auto Scalar(reflection::BaseType type, Visit visit) -> decltype(auto) {
 template <class T>
 auto Number(const Dom& value, reflection::BaseType type, int enum_index,
             const reflection::Field& field) -> T {
+  if (type == reflection::Bool)
+    return static_cast<T>(Decode<schema::v::Bool>(value, field.name()->string_view()));
   const auto raw = value[""].source();
   const bool quoted = raw.starts_with('"');
   const auto text =
@@ -312,8 +315,6 @@ auto Number(const Dom& value, reflection::BaseType type, int enum_index,
                         field.name()->str() + " must be one of " + choices +
                             " (got \"" + text + "\")");
   }
-  if (type == reflection::Bool && (text == "true" || text == "false"))
-    return static_cast<T>(text == "true");
   T number{};
   if (text.contains('\0') || !F::StringToNumber(text.c_str(), &number))
     throw host::Failure(FailureCode::invalid_request,
@@ -329,8 +330,7 @@ auto WriteVector(F::FlatBufferBuilder& builder, const reflection::Field& field,
                  const Dom& input) -> F::Offset<void> {
   const auto& type = *field.type();
   const auto name = field.name()->string_view();
-  if ((type.element() == reflection::UByte ||
-       type.element() == reflection::Byte) &&
+  if (IsByteBuffer(type.element(), type.index()) &&
       !input[""].source().starts_with('[')) {
     std::string bytes;
     if (input[""].source().starts_with('"'))
@@ -423,7 +423,8 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
                             "Unknown field: " + key);
       field = *found;
     }
-    if (value[""].source() != "null")
+    // An explicit null must not select an RPC boolean default (e.g. propagate).
+    if (field->type()->base_type() == reflection::Bool || value[""].source() != "null")
       members.emplace(field->name()->str(), &value);
   }
   bool keep_comments = false;
@@ -544,8 +545,7 @@ auto ReadTable(const reflection::Object& object, const F::Table& table)
 
 auto ReadVector(const reflection::Type& type, const F::VectorOfAny& items)
     -> std::string {
-  if (type.element() == reflection::Byte ||
-      type.element() == reflection::UByte) {
+  if (IsByteBuffer(type.element(), type.index())) {
     const std::string_view bytes(reinterpret_cast<const char*>(items.Data()),
                                  items.size());
     return text::valid_utf8(bytes) && !bytes.contains('\0')
@@ -705,6 +705,14 @@ Catalog::Catalog() {
                        name,
                        false};
       tool.host = host_schema;
+      if (const auto* card = object.fields()->LookupByKey("card");
+          card && card->type()->base_type() == reflection::Obj) {
+        tool.takes_card_path = Schema()
+                                   .objects()
+                                   ->Get(card->type()->index())
+                                   ->name()
+                                   ->string_view() == "Tsugumi.Data.CardPath";
+      }
       // Client-only RPC fields are not model arguments.
       if (settings.notForModels())
         for (const auto* hidden : *settings.notForModels()) {
@@ -749,14 +757,25 @@ Catalog::Catalog() {
       if (tool.spec.name == "project_save")
         tool.spec.description +=
             " " + (settings.saveNote() ? settings.saveNote()->str() : "");
+      if (tool.spec.name == "probe") {
+        auto schema = json::Object(tool.spec.input_schema);
+        auto fields = json::Object(schema.at("properties"));
+        fields["card"] = R"({"type":"string"})";
+        schema["properties"] = json::Encode(fields);
+        schema["required"] = R"(["base_rev","card","run_id","script"])";
+        tool.spec.input_schema = json::Encode(schema);
+      }
       if (tool.spec.name == "run" || tool.spec.name == "run_status") {
         auto schema = json::Object(tool.spec.input_schema);
         auto properties = json::Object(json::Get(schema, "properties"));
         properties["wait_seconds"] = SharedToolSchema("wait_seconds");
         if (tool.spec.name == "run") {
-          properties.erase("card");
-          properties.erase("propagate");
+          properties["card"] =
+              R"({"type":"string","description":"Code Card path, e.g. fit or group/fit. Experiment only."})";
+          properties["propagate"] =
+              R"({"type":"boolean","description":"Continue downstream from card (default false)."})";
           properties.erase("reuse_recorded");
+          properties.erase("inputs");
           properties["mode"] = R"({"type":"string","enum":["workflow","experiment"]})";
           schema["required"] = R"(["mode","base_rev"])";
         }
@@ -764,8 +783,10 @@ Catalog::Catalog() {
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "Start at the root trigger. workflow runs every reached step fresh; "
-                   "experiment reuses matching recorded outputs."
+                 ? "workflow runs fresh from the root trigger. experiment "
+                   "reuses matching outputs, or runs card fresh. Only connected "
+                   "inputs need history (from_run defaults to latest, invocation to last). "
+                   "Only propagate:true continues downstream."
                  : "Get status of run_id, active run, or latest run.") +
             std::string(" ") + settings.runWait()->description()->str();
       }
@@ -1017,27 +1038,26 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
             json::Encode(json::Members{
                 {"edits", json::Encode(std::vector{json::Encode(edit)})}})};
   }
-  if (call.name != "tools") return call;
-  const auto args = json::Object(call.arguments);
-  const auto action = json::Text(args, "action");
-  if (action.empty()) return call;
-  const auto tool = FamilyTool(json::Text(args, "family"), action, role);
-  auto arguments = json::Get(args, "arguments", "{}");
-  // A Card path written as "outer/inner" where the action
-  // takes the CardPath object.
-  if (const auto* found = Find(tool); found && arguments.starts_with('{')) {
-    auto object = json::Object(arguments);
-    const auto properties = json::Object(
-        json::Get(json::Object(found->spec.input_schema), "properties", "{}"));
-    const auto card = json::Get(object, "card");
-    if (card.starts_with('"') &&
-        json::Text(json::Object(json::Get(properties, "card", "{}")), "type") ==
-            "object") {
+  ToolCall resolved;
+  if (call.name == "tools") {
+    const auto args = json::Object(call.arguments);
+    const auto action = json::Text(args, "action");
+    if (action.empty()) return call;
+    resolved = {call.id, FamilyTool(json::Text(args, "family"), action, role),
+                json::Get(args, "arguments", "{}")};
+  } else {
+    resolved = call;
+  }
+  // Only RPCs declaring a CardPath accept "outer/inner" as shorthand.
+  const auto* spec = Find(resolved.name);
+  if (spec && spec->takes_card_path && resolved.arguments.starts_with('{')) {
+    auto object = json::Object(resolved.arguments);
+    if (const auto card = json::Get(object, "card"); card.starts_with('"')) {
       object["card"] = CardPathObject(json::String(card));
-      arguments = json::Encode(object);
+      resolved.arguments = json::Encode(object);
     }
   }
-  return {call.id, tool, arguments};
+  return resolved;
 }
 
 auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const

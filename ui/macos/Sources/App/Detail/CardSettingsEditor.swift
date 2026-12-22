@@ -276,6 +276,11 @@ final class CardEditorModel {
   /// the resolved ports apply).
   var editedOutputs: OutputCatalog.Result? {
     guard let p = outputsPath else { return nil }
+    let nix = prefix + "default.nix"
+    if kind == .code, removed.contains(p) || created.contains(nix),
+       !files.contains(p), files.contains(nix) {
+      return .ports([PortData(name: "out", typeName: "tsugumi.builtin.Empty")])
+    }
     if removed.contains(p) { return .ports([]) }
     guard isEdited(p), let t = texts[p] else { return nil }
     return OutputCatalog.parse(t)
