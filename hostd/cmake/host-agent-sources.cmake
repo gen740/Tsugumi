@@ -3,7 +3,6 @@ set(_tsugumi_host_agent_sources
   ${_agent_prompts}
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/catalog.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/provider.cc
-  ${PROJECT_SOURCE_DIR}/hostd/agent/src/providers.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/store.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/runtime.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/context.cc

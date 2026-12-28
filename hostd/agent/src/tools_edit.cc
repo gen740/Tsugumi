@@ -1,5 +1,6 @@
 #include <algorithm>
 
+#include "agent/tool_views.hh"
 #include "agent/tools.hh"
 #include "host/failure.hh"
 #include "host/identifiers.hh"
@@ -96,14 +97,6 @@ auto Edits(const json::Members& arguments) -> H::ProjectEditsT {
   }
   return result;
 }
-auto Outcome(const std::string& response) -> json::Members {
-  const auto reply = json::Object(response);
-  const auto value = json::Object(json::Get(reply, "value", "{}"));
-  if (json::Text(reply, "reply") == "Failure")
-    throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
-                  json::Text(value, "diagnostic"));
-  return value;
-}
 }  // namespace
 
 auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
@@ -112,7 +105,7 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
                             bool recovering, std::stop_token stop,
                             H::ProjectEditsT* edits) -> std::string {
   if (recovering) {
-    const auto status = Outcome(RawProjectCall(
+    const auto status = host::ProjectValue(RawProjectCall(
         project, "operation_get",
         json::Encode(json::Members{{"op_id", json::Quote(operation)}}), stop));
     if (const auto state = json::Text(status, "state"); state != "completed")
@@ -124,15 +117,6 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
         json::Members{{"reply", json::Get(receipt, "result_type")},
                       {"value", json::Get(receipt, "result", "{}")}});
   }
-  auto refused = [](FailureCode kind, const std::string& message) {
-    return json::Encode(json::Members{
-        {"reply", json::Quote("Failure")},
-        {"value", json::Encode(json::Members{
-                      {"kind", json::Quote(host::FailureName(kind))},
-                      {"message", json::Quote(message)},
-                      {"diagnostic", json::Quote(message)},
-                      {"args", "[]"}})}});
-  };
   try {
     H::ProjectOperateRequestT request;
     request.project_id = project;
@@ -176,8 +160,10 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
       if (selected_store() == H::TemplateStore::Host) {
         const auto policy = Exclusions(project, stop);
         policy.Check(dependencies.host_templates / value.name);
-        AddHostTemplate(value, stop,
-                        [&](const auto& path) { policy.Check(path); });
+        host::AddHostTemplate(
+            dependencies.host_templates, value.name,
+            host::ReadTemplateSource(
+                value, stop, [&](const auto& path) { policy.Check(path); }));
         return R"({"reply":"Acknowledgement","value":{}})";
       }
       request.body.Set(std::move(value));
@@ -397,7 +383,7 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
     envelope["value"] = json::Encode(value);
     return json::Encode(envelope);
   } catch (const json::DecodeFailure& error) {
-    return refused(FailureCode::invalid_request, error.what());
+    return ToolFailure(FailureCode::invalid_request, error.what());
   } catch (const Cancelled&) {
     throw;
   } catch (const Failure& error) {
@@ -408,9 +394,9 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
       throw;
     // Preflight scope refusals also need a terminal receipt. ScopedResult
     // redacts the diagnostic when delivering it to a helper.
-    return refused(error.code, error.what());
+    return ToolFailure(error.code, error.what());
   } catch (const std::exception& error) {
-    return refused(FailureCode::validation_failed, error.what());
+    return ToolFailure(FailureCode::validation_failed, error.what());
   }
 }
 

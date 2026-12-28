@@ -46,7 +46,20 @@ auto ProjectRegistry::ReserveLocation(const std::string& project,
   ++pending.starts;
   return release;
 }
+auto ProjectRegistry::SaveMutex(const std::string& project)
+    -> std::shared_ptr<std::mutex> {
+  std::lock_guard lock(gate.mutex);
+  std::erase_if(writers_,
+                [](const auto& writer) { return writer.second.expired(); });
+  auto& entry = writers_[project];
+  if (auto mutex = entry.lock()) return mutex;
+  auto mutex = std::make_shared<std::mutex>();
+  entry = mutex;
+  return mutex;
+}
+
 auto ProjectRegistry::Lookup(std::string_view id) -> ProjectRegistry::Project {
+  std::lock_guard lock(gate.mutex);
   auto q = db.prepare("SELECT endpoint,token FROM projects WHERE id=?");
   q.bind(1, id);
   if (!q.step())

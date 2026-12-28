@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -28,6 +29,9 @@ struct ProjectRegistry {
   auto ReplacePath(const std::string& project,
                    const std::filesystem::path& folder) -> void;
   auto Lookup(std::string_view id) -> Project;
+  // Serialize read/prepare/save within one project. Never hold the state
+  // gate while waiting for a writer or a reply from the core.
+  auto SaveMutex(const std::string& project) -> std::shared_ptr<std::mutex>;
   auto Location(const std::string& project)
       -> std::optional<std::filesystem::path>;
   auto Locations() -> std::vector<std::string>;
@@ -58,5 +62,6 @@ struct ProjectRegistry {
     size_t starts = 0;
   };
   std::map<std::string, PendingLocation> pending_;
+  std::map<std::string, std::weak_ptr<std::mutex>> writers_;
 };
 }  // namespace tsugumi::host

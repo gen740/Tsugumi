@@ -133,6 +133,21 @@ TEST_F(AgentExcludeTest, AttachmentsAndDemoToolsShareTheRealPathBoundary) {
   EXPECT_NO_THROW(references.Read("en/draft/tsugumi.json", &demo_policy));
   EXPECT_TRUE(references.List().contains("Finished"));  // Human view.
 }
+TEST_F(AgentExcludeTest, ProjectionPreservesOriginalBytesUnlessAnItemIsHidden) {
+  const std::string graph = R"({ "canvas": {
+    "cards": [{"id":"a"}, {"id":"b"}],
+    "connections": [{"from":{"card":"a"},"to":{"card":"b"}}]},
+    "boundary":{"inputs":[{"name":"in","card":"b"}]}})";
+  EXPECT_EQ(AgentExclude(root, R"({"agentExclude":[]})").ProjectText(graph),
+            graph);
+  AgentExclude policy(root, R"({"agentExclude":["definitions/b"]})");
+  const auto shown = j::Object(policy.ProjectText(graph));
+  const auto canvas = j::Object(shown.at("canvas"));
+  EXPECT_EQ(canvas.at("cards"), R"([{"id":"a"}])");
+  EXPECT_EQ(canvas.at("connections"), "[]");
+  EXPECT_EQ(j::Object(shown.at("boundary")).at("inputs"), "[]");
+}
+
 TEST_F(AgentExcludeTest, SavesAndExpandedEditsCannotChangePolicyOrHiddenFiles) {
   const std::string project =
       R"({"agentExclude":["definitions/hidden"],"canvas":{"cards":[{"id":"hidden"},{"id":"public"}],"connections":[]}})";

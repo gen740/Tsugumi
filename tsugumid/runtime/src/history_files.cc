@@ -31,18 +31,6 @@ auto root(sql::Db& db) -> stdfs::path {
   return stdfs::path(sqlite3_db_filename(db.get(), "main")).parent_path();
 }
 
-auto sync_file(const stdfs::path& path) -> void {
-  const int fd = ::open(path.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) throw std::system_error(errno, std::generic_category(), path);
-  int result;
-  do {
-    result = ::fsync(fd);
-  } while (result < 0 && errno == EINTR);
-  const int error = errno;
-  ::close(fd);
-  if (result < 0) throw std::system_error(error, std::generic_category(), path);
-}
-
 auto check_file(const stdfs::path& path, uint64_t size) -> uint64_t {
   if (!stdfs::is_regular_file(stdfs::symlink_status(path)) ||
       stdfs::hard_link_count(path) != 1)
@@ -418,7 +406,7 @@ auto recover(sql::Db& db) -> void {
     const auto end = rows.u64(6);
     if (check_file(path, end) > end) {
       stdfs::resize_file(path, end);
-      sync_file(path);
+      fs::fsync_file(path, O_WRONLY);
     }
     keep.insert(path);
   }
@@ -447,7 +435,7 @@ auto write(sql::Db& db, std::shared_mutex& readers,
   try {
     sql::Transaction transaction(db);
     work();
-    for (const auto& path : changes.dirty) sync_file(path);
+    for (const auto& path : changes.dirty) fs::fsync_file(path, O_WRONLY);
     transaction.commit();
   } catch (...) {
     // SQLite rolled back. Restore every original end before the writer retries.
@@ -455,7 +443,7 @@ auto write(sql::Db& db, std::shared_mutex& readers,
       if (size) {
         check_file(path, *size);
         stdfs::resize_file(path, *size);
-        sync_file(path);
+        fs::fsync_file(path, O_WRONLY);
       } else {
         fs::remove_file_durable(path);
       }
@@ -463,7 +451,8 @@ auto write(sql::Db& db, std::shared_mutex& readers,
     throw;
   }
   try {
-    if (db.prepare("SELECT 1 FROM pending_file_unlinks LIMIT 1").step()) {
+    if (db.prepare_cached("SELECT 1 FROM pending_file_unlinks LIMIT 1")
+            .step()) {
       std::unique_lock lock(readers);
       reclaim(db);
     }

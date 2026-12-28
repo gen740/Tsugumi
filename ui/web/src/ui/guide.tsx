@@ -111,7 +111,7 @@ function Choices({ choices, actions, perform, onChoice, busy }: { choices: strin
     <div className="col gap6">
       {!!actions.length && (
         <div className="row gap6 wrap">
-          {actions.map((a, i) => <Button key={i} small kind={i === 0 ? 'prominent' : 'bordered'} disabled={!actionEnabled(a)} onClick={() => perform(a)}>{a.label}</Button>)}
+          {actions.map((a, i) => <Button key={i} small kind={i === 0 ? 'prominent' : 'bordered'} disabled={!actionEnabled(a, guide.speakingChat?.session ?? guide.contextSession)} onClick={() => perform(a)}>{a.label}</Button>)}
         </div>
       )}
       {!!choices.length && (
@@ -200,8 +200,7 @@ function ReplyField({ onSend, placeholder = L('ツグミに返事'), autoFocus }
   )
 }
 
-function actionEnabled(a: GuideAction): boolean {
-  const session = guide.speakingChat?.session ?? guide.contextSession
+function actionEnabled(a: GuideAction, session?: ProjectSession): boolean {
   switch (a.kind) {
     case 'run': return !!session && session.connected && !session.runActive
     case 'stop': return !!session?.runActive
@@ -476,15 +475,6 @@ function GuidePanel({ screen, session, perform }: { screen: GuideScreen; session
     guide.ask(q, session)
     setText('')
   }
-  const enabled = (a: GuideAction) => {
-    switch (a.kind) {
-      case 'run': return !!session && session.connected && !session.runActive
-      case 'stop': return !!session?.runActive
-      case 'open_card': return !!session
-      case 'home': return !session?.runActive
-      default: return true
-    }
-  }
   return (
     <div className="guide-panel material" role="dialog" aria-label={L('ガイドのツグミとの会話')}
       onKeyDown={(e) => {
@@ -513,7 +503,7 @@ function GuidePanel({ screen, session, perform }: { screen: GuideScreen; session
             ))}
           </div>
         )}
-        {guide.items.map((it) => <Row key={it.id} item={it} perform={perform} enabled={enabled} />)}
+        {guide.items.map((it) => <Row key={it.id} item={it} perform={perform} session={session} />)}
         {guide.status && (
           <div className="col gap4">
             <span className={`caption selectable${guide.failed ? ' guide-error' : ' secondary'}`}><Icon name={guide.failed ? 'exclamationmark.triangle' : 'info.circle'} /> {guide.status}</span>
@@ -575,7 +565,7 @@ function Offer({ onLater, perform }: { onLater: () => void; perform: (a: GuideAc
   )
 }
 
-function Row({ item, perform, enabled }: { item: GuideItem; perform: (a: GuideAction) => void; enabled: (a: GuideAction) => boolean }) {
+function Row({ item, perform, session }: { item: GuideItem; perform: (a: GuideAction) => void; session?: ProjectSession }) {
   if (item.role === 'user') return <div className="guide-user callout selectable">{item.text}</div>
   if (item.role === 'note') return <div className="guide-note caption secondary"><Icon name="info.circle" /> {item.text}</div>
   return (
@@ -585,7 +575,7 @@ function Row({ item, perform, enabled }: { item: GuideItem; perform: (a: GuideAc
       {!!item.actions?.length && (
         <div className="row gap8 wrap">
           {item.actions.map((a, i) => (
-            <Button key={i} small kind={i === 0 ? 'prominent' : 'bordered'} disabled={!enabled(a)} onClick={() => perform(a)}>{a.label}</Button>
+            <Button key={i} small kind={i === 0 ? 'prominent' : 'bordered'} disabled={!actionEnabled(a, session)} onClick={() => perform(a)}>{a.label}</Button>
           ))}
         </div>
       )}

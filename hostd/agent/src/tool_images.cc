@@ -6,8 +6,8 @@
 #include <utility>
 
 #include "tsugumi/util/crypto.hh"
-#include "tsugumi/util/json.hh"
 #include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/json_schema.hh"
 
 namespace tsugumi::agent {
 namespace {
@@ -179,8 +179,9 @@ struct Extractor {
       -> std::string {
     if (depth > 64)
       throw std::runtime_error("tool image result exceeds nesting limit");
-    const auto value = schema::capture(raw);
-    const auto source = value.source();
+    const auto first = raw.find_first_not_of(" \r\n\t");
+    if (first == raw.npos) return std::string(raw);
+    const auto source = raw.substr(first);
     if (source.starts_with('{')) {
       auto object = json::Object(source);
       if (object.size() == 1 && object.contains("base64")) {
@@ -203,9 +204,9 @@ struct Extractor {
     }
     if (source.starts_with('[')) {
       if (field == "bytes" || field == "data" || field == "inline_bytes") {
-        schema::v::Array<schema::v::Uint8> bytes;
-        if (!value[""].decode_into(bytes)) {
-          const auto& data = bytes.value();
+        hosq::Document<schema::v::Array<schema::v::Uint8>> bytes;
+        if (!schema::decode(source, bytes)) {
+          const auto data = bytes->value();
           const auto view = std::string_view(
               reinterpret_cast<const char*>(data.data()), data.size());
           if (auto replacement = Extract(view)) return *replacement;

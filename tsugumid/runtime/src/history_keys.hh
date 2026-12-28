@@ -23,7 +23,7 @@ namespace tsugumi::history_keys {
 
 // The run's key; a run is recorded before anything that refers to it.
 inline auto run(sql::Db& db, const std::string& run_id) -> int64_t {
-  auto st = db.prepare("SELECT seq FROM runs WHERE run_id=?");
+  auto st = db.prepare_cached("SELECT seq FROM runs WHERE run_id=?");
   if (!st.bind(1, run_id).step())
     throw sql::Error("no recorded run " + run_id);
   return st.i64(0);
@@ -35,9 +35,10 @@ inline auto run(sql::Db& db, const std::string& run_id) -> int64_t {
 inline auto card(sql::Db& db, int64_t run, const std::string& path)
     -> int64_t {
   if (path.empty()) return 0;
-  auto st = db.prepare("SELECT card FROM run_cards WHERE run=? AND path=?");
+  auto st =
+      db.prepare_cached("SELECT card FROM run_cards WHERE run=? AND path=?");
   if (st.bind(1, run).bind(2, path).step()) return st.i64(0);
-  auto insert = db.prepare(
+  auto insert = db.prepare_cached(
       "INSERT INTO run_cards(run, card, path) SELECT ?1, "
       "coalesce(max(card), 0) + 1, ?2 FROM run_cards WHERE run=?1 "
       "RETURNING card");

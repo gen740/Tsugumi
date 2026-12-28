@@ -574,17 +574,30 @@ final class ChatController {
 
   private var lastReply: String { items.last { $0.role == "assistant" }?.text ?? "" }
 
-  /// Sends a request the app wrote for the model; the chat shows `display`.
-  private func sendRequest(display: String, prompt: String) {
-    guard let agent else { return }
-    items.append(Item(role: "user", text: display))
+  /// Wait for a previous cancellation before starting the next user action.
+  private func startTurn(
+    _ agent: Agent, _ action: @escaping @MainActor (Agent, @escaping @Sendable (AgentEvent) -> Void) async -> Void
+  ) {
     let events = begin()
+    let number = answer
     let stopping = self.stopping
     Task {
       await stopping?.value
+      guard number == answer else { return }
       await CorePreferences.shared.reload()
       await agent.setProvider(provider)
-      await agent.send(prompt: prompt, display: display, skillNames: demoMode ? ["demo"] : [], events: events)
+      guard number == answer else { return }
+      await action(agent, events)
+    }
+  }
+
+  /// Sends a request the app wrote for the model. The chat shows the display text.
+  private func sendRequest(display: String, prompt: String) {
+    guard let agent else { return }
+    items.append(Item(role: "user", text: display))
+    let skills = demoMode ? ["demo"] : []
+    startTurn(agent) { agent, events in
+      await agent.send(prompt: prompt, display: display, skillNames: skills, events: events)
     }
   }
 
@@ -714,26 +727,12 @@ final class ChatController {
   func continueWork() {
     guard ready, let agent else { return }
     items.append(Item(role: "user", text: String(localized: "（止まったところから続けます）")))
-    let events = begin()
-    let stopping = self.stopping
-    Task {
-      await stopping?.value
-      await CorePreferences.shared.reload()
-      await agent.setProvider(provider)
-      await agent.continueWork(events: events)
-    }
+    startTurn(agent) { await $0.continueWork(events: $1) }
   }
 
   func retry() {
     guard ready, let agent else { return }
-    let events = begin()
-    let stopping = self.stopping
-    Task {
-      await stopping?.value
-      await CorePreferences.shared.reload()
-      await agent.setProvider(provider)
-      await agent.retry(events: events)
-    }
+    startTurn(agent) { await $0.retry(events: $1) }
   }
 
   func setRunWake(_ on: Bool) {
@@ -750,15 +749,8 @@ final class ChatController {
   /// /compact: focus is what the summary should keep in view.
   func compact(focus: String = "") {
     guard ready, let agent else { return }
-    let events = begin()
+    startTurn(agent) { await $0.compact(focus: focus, events: $1) }
     status = .info(String(localized: "会話を圧縮しています…"))
-    let stopping = self.stopping
-    Task {
-      await stopping?.value
-      await CorePreferences.shared.reload()
-      await agent.setProvider(provider)
-      await agent.compact(focus: focus, events: events)
-    }
   }
 
   /// An answer begins; what it reports goes to the returned closure.

@@ -20,6 +20,7 @@
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/process.hh"
+#include "tsugumi/workerd/card_plan.hh"
 
 #ifndef TSUGUMI_CARD_NIXPKGS_REV
 #define TSUGUMI_CARD_NIXPKGS_REV ""
@@ -281,7 +282,7 @@ auto BuildRequest::use_native_store() -> void {
 }
 
 auto NixRunner::declared_views(const BuildRequest& req)
-    -> std::vector<schema::CardView> {
+    -> std::vector<BuiltView> {
   if (const auto* packed = svc_.packed_builds())
     return packed->build(req).common.views;
   auto view_request = req;
@@ -753,17 +754,20 @@ auto NixRunner::build_plan(const BuildRequest& req, bool views_only)
     plan.implementations.resize(res.implementation_count);
     return plan;
   }
-  schema::CardPlan product;
-  if (auto error = schema::decode_card_plan(res.plan_json, product))
+  hosq::Document<schema::CardPlan> product;
+  if (auto error = schema::decode(res.plan_json, product))
     throw Failed(FailureKind::nix_failed,
                  "the Card build plan is invalid: " + error->message);
-  plan.implementations = std::move(product.runs->value());
+  plan.implementations.assign(product->runs->begin(), product->runs->end());
   if (plan.implementations.size() != res.implementation_count)
     throw Failed(FailureKind::nix_failed,
                  "the Card build plan has a different implementation count");
-  build.views = std::move(product.views->value());
+  build.views.reserve(product->views->size());
+  for (const auto& view : *product->views)
+    build.views.push_back({std::string(*view.blob), std::string(*view.name),
+                           std::string(*view.type)});
   build.emulator = emulator;
-  if (const auto* worker = schema::get(product.worker)) build.worker = *worker;
+  if (product->worker) build.worker = **product->worker;
   if (call.needs_worker && build.worker.empty())
     throw Failed(FailureKind::nix_failed,
                  "the Card build plan lacks its target worker");

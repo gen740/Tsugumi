@@ -42,11 +42,11 @@ class HelperScope {
   // model-authored layout reads/edits must be authorized separately.
   auto CheckCurrentSave(const host::SavePlan& plan, const Reader& read) const
       -> void;
+  // Authorize the entire plan, restoring hidden graph entries in the result.
   auto ExpandSave(host::SavePlan plan, const Reader& read) const
       -> host::SavePlan;
-  auto CheckSave(const host::SavePlan& plan, const Reader& read) const -> void;
-  auto ProjectPrefix(const std::string& path, const Reader& read) const
-      -> std::string;
+  auto ProjectPrefix(const std::string& path, const Reader& read,
+                     bool writing = false) const -> std::string;
   auto FailureResult(const std::string& result, const Reader& read) const
       -> std::string;
   auto CheckBindings(const Reader& before, const Reader& now) const -> void;
@@ -73,7 +73,16 @@ class HelperScope {
   }
 
  private:
+  auto ProjectPath(const std::string& card, const Reader& read) const
+      -> std::string;
   auto Root(const std::string& card, const Reader& read) const -> std::string;
+  auto VisibleGraph(const json::Members& project, const std::string& prefix,
+                    bool editing) const -> json::Members;
+  auto ExpandGraph(const std::string& path, const std::string& prefix,
+                   json::Members after, const Reader& read) const
+      -> std::string;
+  auto CheckSourceChange(const Tsugumi::HostSave::SaveValueUnion& value,
+                         const Reader& read) const -> void;
   uint64_t depth_, count_;
   bool scoped_, widened_ = false;
   std::set<std::string> reads_, writes_, runs_;

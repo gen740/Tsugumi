@@ -26,6 +26,7 @@
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/text.hh"
+#include "tsugumi/workerd/cache_file_request.hh"
 
 namespace tsugumi {
 namespace {
@@ -490,20 +491,7 @@ auto RemoteJobClient::cache_file(std::string_view service,
                                  CacheRelay::Source upload,
                                  CacheRelay::Sink download,
                                  std::stop_token stop) const -> bool {
-  R::CacheFileRequestT body;
-  switch (method) {
-    case CacheRelay::Method::head:
-      body.method = R::CacheMethod::Head;
-      break;
-    case CacheRelay::Method::get:
-      body.method = R::CacheMethod::Get;
-      break;
-    case CacheRelay::Method::put:
-      body.method = R::CacheMethod::Put;
-      break;
-  }
-  body.path = path;
-  body.size = size;
+  auto body = workerd::cache_file_request(method, path, size);
   const auto reply = request(command(std::move(body), service), stop,
                              std::move(upload), std::move(download));
   const auto* file = reply.body.AsCacheFile();

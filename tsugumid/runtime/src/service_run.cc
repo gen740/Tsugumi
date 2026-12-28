@@ -107,15 +107,15 @@ auto require_run_id(const flatbuffers::String& s, const char* what) -> void {
 auto input_type(const Resolution& graph, size_t to, const std::string& port,
                 const std::string& schema) -> types::TypeRef {
   types::TypeRef type;
-  for (const auto& edge : graph.edges) {
-    if (edge.to != to || edge.to_port != port) continue;
-    const auto& producer = graph.nodes[edge.from];
+  if (const auto* edge = graph.input_edge(to, port)) {
+    const auto& producer = graph.nodes[edge->from];
     if (producer.kind == CardType::Merge ||
         producer.kind == CardType::Checkpoint) {
-      const auto candidates = graph.merge_candidates(edge.from, edge.from_port);
+      const auto candidates =
+          graph.merge_candidates(edge->from, edge->from_port);
       if (auto found = candidates.find(schema); found != candidates.end())
         type = found->second;
-    } else if (const auto* output = producer.output(edge.from_port);
+    } else if (const auto* output = producer.output(edge->from_port);
                output && output->type && schema_id(*output->type) == schema) {
       type = output->type;
     }
@@ -132,7 +132,7 @@ auto start_without_inputs(const Resolution& graph, const CardPath& path)
   if (index == graph.index.end()) return false;
   const auto& node = graph.nodes[index->second];
   return node.kind == CardType::Code && !node.is_virtual &&
-         graph.incoming[index->second].empty();
+         node.input_edges.empty();
 }
 
 auto recorded_start(History& history, const Resolution& graph,
@@ -146,7 +146,8 @@ auto recorded_start(History& history, const Resolution& graph,
     return History::saved_inputs(db, path, run, number);
   });
   const auto to = graph.index.at(path_key(path));
-  auto connected = graph.incoming.at(to);
+  std::set<std::string_view> connected;
+  for (const auto& edge : graph.incoming(to)) connected.insert(edge.to_port);
   for (auto& value : record.inputs) {
     if (!connected.erase(value.name))
       throw Failed(FailureKind::input_invalid,
@@ -170,7 +171,7 @@ auto packed_inputs(
   std::map<std::string, std::pair<size_t, std::string>> connected;
   for (const auto& port : card->inputs) {
     auto end = graph.endpoint(path, port.name, false);
-    if (end && graph.incoming.at(end->first).contains(end->second))
+    if (end && graph.input_edge(end->first, end->second))
       connected.emplace(port.name, std::move(*end));
   }
   std::vector<RunParams::InjectedInput> values;
@@ -226,20 +227,12 @@ void Service::run(RequestIn& req) {
   // Replays come before any base_rev or busy check.
   if (replay_or_join(req, op_id, "run", digest)) return;
   try {
-    if (!r->base_rev())
-      throw Failed(FailureKind::invalid_request, "base_rev is required");
+    auto doc = require_base(r->base_rev());
     RunParams p;
     p.op_id = op_id;
     p.digest = digest;
     p.card = wire::card_arg(r->card());
     p.propagate = r->propagate().value_or(true);
-    auto doc = store_->current();
-    if (*r->base_rev() != doc->rev) {
-      FailureData f = FailureData::make(FailureKind::revision_conflict,
-                                        "the document changed since base_rev");
-      f.current_rev = doc->rev;
-      throw Failed(f);
-    }
     // The project's settings as of the run's revision. The document
     // requires them and checks maxConcurrency (1..64); how many CPUs Nix may
     // use depends on this environment.
@@ -572,10 +565,9 @@ auto experiment_preview(FBB& b, const Resolution& graph, const RunPlanData& plan
     if (reason != Reason::candidate && graph.nodes[i].kind != CardType::Trigger)
       pending.push_back(i);
   }
-  std::vector<std::vector<size_t>> outgoing(graph.nodes.size());
-  for (const auto& edge : graph.edges) outgoing[edge.from].push_back(edge.to);
   for (size_t i = 0; i < pending.size(); ++i) {
-    for (const auto to : outgoing[pending[i]]) {
+    for (const auto& edge : graph.outgoing(pending[i])) {
+      const auto to = edge.to;
       if (reasons[to] != Reason::candidate) continue;
       reasons[to] = Reason::pending_upstream;
       pending.push_back(to);
@@ -846,20 +838,7 @@ void Service::run_latest_invocations(RequestIn& req) {
     with_definition(definition.get(), s, false);
     history_->overlay(s);
   }
-  FBB b;
-  std::vector<flatbuffers::Offset<R::InvocationSummary>> out;
-  for (const auto& s : rows) out.push_back(wire::invocation(b, s));
-  auto v = b.CreateVector(out);
-  std::vector<flatbuffers::Offset<R::RunBatch>> batch_rows;
-  for (const auto& batch : batches)
-    batch_rows.push_back(wire::run_batch(b, batch));
-  auto bv = b.CreateVector(batch_rows);
-  R::InvocationPageBuilder pb(b);
-  pb.add_records(v);
-  pb.add_batches(bv);
-  auto off = pb.Finish();
-  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::InvocationPage,
-                         off.Union()));
+  reply(req, wire::invocation_page(req.request_id, rows, batches));
 }
 
 void Service::run_definition_paths(RequestIn& req) {
@@ -930,26 +909,12 @@ void Service::run_invocations(RequestIn& req) {
     with_definition(definition.get(), s, false);
     history_->overlay(s);
   }
-  FBB b;
-  std::vector<flatbuffers::Offset<R::InvocationSummary>> out;
-  bool more = rows.size() > limit;
-  if (more) rows.resize(limit);
-  for (const auto& s : rows) out.push_back(wire::invocation(b, s));
-  auto v = b.CreateVector(out);
-  auto cur = more ? b.CreateString(history_->make_cursor(
-                        0, std::to_string(rows.back().invocation)))
-                  : flatbuffers::Offset<flatbuffers::String>();
-  std::vector<flatbuffers::Offset<R::RunBatch>> batch_rows;
-  for (const auto& batch : batches)
-    batch_rows.push_back(wire::run_batch(b, batch));
-  auto bv = b.CreateVector(batch_rows);
-  R::InvocationPageBuilder pb(b);
-  pb.add_records(v);
-  pb.add_batches(bv);
-  if (more) pb.add_next_cursor(cur);
-  auto off = pb.Finish();
-  reply(req, wire::reply(b, req.request_id, R::ReplyPayload::InvocationPage,
-                         off.Union()));
+  std::string cursor;
+  if (rows.size() > limit) {
+    rows.resize(limit);
+    cursor = history_->make_cursor(0, std::to_string(rows.back().invocation));
+  }
+  reply(req, wire::invocation_page(req.request_id, rows, batches, cursor));
 }
 
 void Service::run_record(RequestIn& req) {

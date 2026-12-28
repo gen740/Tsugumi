@@ -319,18 +319,23 @@ auto tail_path(const std::string& run, LogStream stream,
   return log_path(run, stream) + ".partial-" + std::string(uuid);
 }
 
-auto active_tail(sql::Db& db, const std::string& run, LogStream stream)
-    -> Tail {
-  auto row = db.prepare(
-      "SELECT tail,plain FROM log_tails WHERE run=" TSUGUMI_RUN_KEY(1)
-      " AND stream=?2");
-  if (!row.bind(1, run).bind(2, static_cast<int>(stream)).step()) return {};
+auto read_tail(sql::Db& db, const std::string& run, LogStream stream,
+               const sql::Stmt& row) -> Tail {
   if (!row.u64(1) || row.u64(1) >= kFrameText) broken();
   const auto path =
       tail_path(run, stream, history_files::uuid_text(row.blob(0)));
   const auto size = history_files::size(db, path);
   if (!size) broken();
   return {path, row.u64(1), *size};
+}
+
+auto active_tail(sql::Db& db, const std::string& run, LogStream stream)
+    -> Tail {
+  auto row = db.prepare_cached(
+      "SELECT tail,plain FROM log_tails WHERE run=" TSUGUMI_RUN_KEY(
+          1) " AND stream=?2");
+  if (!row.bind(1, run).bind(2, static_cast<int>(stream)).step()) return {};
+  return read_tail(db, run, stream, row);
 }
 
 // Tail records are append-only. Publishing a sealed frame retires the old
@@ -416,11 +421,17 @@ CREATE TABLE IF NOT EXISTS log_frames(
 }
 
 auto seal(sql::Db& db, const std::string& run) -> void {
-  for (auto stream :
-       {LogStream::output, LogStream::build, LogStream::journal}) {
-    auto tail = active_tail(db, run, stream);
-    if (!tail.path.empty()) close_tail(db, run, stream, tail);
+  // Most invocations have no open streams. Finish the scan before close_tail
+  // starts deleting rows from the same table.
+  auto row = db.prepare_cached(
+      "SELECT tail,plain,stream FROM log_tails WHERE run=" TSUGUMI_RUN_KEY(1));
+  row.bind(1, run);
+  std::vector<std::pair<LogStream, Tail>> tails;
+  while (row.step()) {
+    const auto stream = static_cast<LogStream>(row.i64(2));
+    tails.emplace_back(stream, read_tail(db, run, stream, row));
   }
+  for (auto& [stream, tail] : tails) close_tail(db, run, stream, tail);
 }
 
 auto append(sql::Db& db, const std::string& run, const CardPath& card,

@@ -38,59 +38,7 @@ auto pretty_json(const std::string& raw) -> std::string {
     } else if (c == '"')
       quoted = true;
   }
-  std::string out;
-  int depth = 0;
-  bool in_str = false;
-  bool esc = false;
-  auto newline = [&] {
-    out += '\n' + std::string(static_cast<size_t>(depth) * 2, ' ');
-  };
-  for (size_t i = 0; i < compact.size(); ++i) {
-    char c = compact[i];
-    if (in_str) {
-      out += c;
-      if (esc)
-        esc = false;
-      else if (c == '\\')
-        esc = true;
-      else if (c == '"')
-        in_str = false;
-      continue;
-    }
-    switch (c) {
-      case '"':
-        in_str = true;
-        out += c;
-        break;
-      case '{':
-      case '[':
-        out += c;
-        if (i + 1 < compact.size() &&
-            (compact[i + 1] == '}' || compact[i + 1] == ']')) {
-          out += compact[++i];
-          break;
-        }
-        ++depth;
-        newline();
-        break;
-      case '}':
-      case ']':
-        --depth;
-        newline();
-        out += c;
-        break;
-      case ',':
-        out += c;
-        newline();
-        break;
-      case ':':
-        out += ": ";
-        break;
-      default:
-        out += c;
-    }
-  }
-  return out + "\n";
+  return schema::pretty_text(compact);
 }
 
 // Byte offset of 1-based line/column in text.
@@ -129,13 +77,10 @@ auto Format(const H::FileFormatRequestT& request) -> H::FileFormatResultT {
     result.diagnostics.push_back(std::move(d));
   };
   if (extension == ".json") {
-    try {
-      schema::Json j;
-      j.value() = schema::capture(text);
-      text = pretty_json(schema::encode(j));
-    } catch (const std::exception& e) {
-      syntax(e.what(), std::nullopt);
-    }
+    if (auto error = schema::validate(text))
+      syntax("invalid JSON value: " + error->message, error->offset);
+    else
+      text = pretty_json(text);
   } else {
     std::string exe = TSUGUMI_FORMAT_NIX;
 #ifdef __APPLE__

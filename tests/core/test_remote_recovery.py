@@ -228,7 +228,7 @@ class Gateway(socketserver.ThreadingUnixStreamServer):
             spec = R.JobSpecT.InitFromPackedBuf(bytes(body.spec))
             self.specs[job] = spec
             assert {R.string(d) for d in spec.inputBlobs} <= self.blobs
-            assert R.string(spec.system) == self.system
+            assert R.string(spec.system) == (self.second_system if R.string(q.service) == "other" else self.system)
             fingerprint = hashlib.sha256(bytes(body.spec)).hexdigest()
             receipt = self.receipts.setdefault(job, {"state": "running", "fingerprint": fingerprint})
             assert receipt["fingerprint"] == fingerprint
@@ -480,6 +480,32 @@ def test_a_run_refuses_an_out_of_date_worker_before_any_preparation(project, rem
     assert failure.value.kind == "validation_failed"
     assert remote_gateway.catalog_outdated in str(failure.value) + repr(vars(failure.value.failure))
     assert not remote_gateway.blobs and remote_gateway.submit_count == 0
+
+
+@pytest.mark.parametrize("catalog,first,second", [
+    ("x86_64-linux", "x86_64-linux", "aarch64-linux"),
+    ("aarch64-linux", "aarch64-linux", "x86_64-linux"),
+    ("aarch64-linux", "x86_64-linux", "aarch64-linux"),
+])
+def test_placement_uses_the_same_supported_system_as_dependencies(
+        project, remote_gateway, core_factory, tmp_path, catalog, first, second):
+    remote_gateway.catalog_system = catalog
+    remote_gateway.system = first
+    remote_gateway.second_system = second
+    client = core_factory(mocked_builds=True).connect()
+    worker_project(client, project, tmp_path, [], outputs=FILE_OUTPUT, sandbox={},
+                   systems=["aarch64-linux"])
+    plan = client.call("CardDependenciesRequest", card=path("work"))
+    assert text(plan.system) == "aarch64-linux"
+    assert remote_gateway.submit_count == 0
+    run_id = start_run(client, "work", propagate=False)
+    job = text(wait_for_state(client, run_id, RemoteExecutionState.running).executionJobId)
+    spec = remote_gateway.specs[job]
+    assert R.string(spec.system) == text(plan.system)
+    assert R.string(spec.derivation) == text(plan.derivation)
+    remote_gateway.finish(job)
+    assert wait_run(client, run_id).state == RunState.succeeded
+    assert remote_gateway.submit_count == 1
 
 
 def test_target_comes_from_fresh_probe(project, remote_gateway, core_factory, tmp_path):

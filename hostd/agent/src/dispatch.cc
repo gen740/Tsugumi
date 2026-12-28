@@ -8,7 +8,6 @@
 #include "agent/context.hh"
 #include "agent/helpers.hh"
 #include "agent/lenient_json.hh"
-#include "agent/tool_images.hh"
 #include "agent/tool_views.hh"
 #include "agent/turns.hh"
 #include "agent/wire.hh"
@@ -24,15 +23,6 @@ using host::FailureCode;
 namespace {
 auto Text(const flatbuffers::String* value) -> std::string {
   return value ? value->str() : "";
-}
-auto LayoutToolFailure(FailureCode kind, const std::string& message)
-    -> std::string {
-  return json::Encode(json::Members{
-      {"reply", json::Quote("Failure")},
-      {"value", json::Encode(json::Members{
-                    {"kind", json::Quote(host::FailureName(kind))},
-                    {"diagnostic", json::Quote(message)},
-                    {"args", "[]"}})}});
 }
 // At most this much text of one read reaches the model; offset continues.
 constexpr size_t kReadBytes = 16 * 1024;
@@ -127,13 +117,6 @@ auto ReadView(std::string_view name, const json::Members& args,
   return result;
 }
 
-auto ToolOutput(std::string_view raw, bool error,
-                std::vector<std::string> resources) -> ToolResult {
-  auto split = SplitToolImages(raw);
-  split.text = host::AgentReferences(split.text);
-  return {std::move(split.text), error, std::move(split.images),
-          std::move(resources)};
-}
 }  // namespace
 
 ToolDispatch::ToolDispatch(host::StateGate& gate, ConversationStore& store,
@@ -476,19 +459,19 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
     } catch (const Failure& error) {
       // Every failure, internal ones included, is the call's result: the
       // model sees its kind and cause and the turn goes on.
-      auto text = LayoutToolFailure(error.code, error.what());
+      auto text = ToolFailure(error.code, error.what());
       // An operation whose outcome is unknown may still complete; its
       // receipt stays open for operation_get to resolve.
       if (error.code != FailureCode::outcome_unknown)
         CompleteReceipt(id, call.id, text);
       return ToolResult{std::move(text), true, {}, {}};
     } catch (const json::DecodeFailure& error) {
-      auto text = LayoutToolFailure(FailureCode::invalid_request, error.what());
+      auto text = ToolFailure(FailureCode::invalid_request, error.what());
       CompleteReceipt(id, call.id, text);
       return ToolResult{std::move(text), true, {}, {}};
     } catch (const std::exception& error) {
       // Unclassified, as the core names such a failure.
-      auto text = LayoutToolFailure(FailureCode::internal_error, error.what());
+      auto text = ToolFailure(FailureCode::internal_error, error.what());
       CompleteReceipt(id, call.id, text);
       return ToolResult{std::move(text), true, {}, {}};
     }
@@ -512,8 +495,7 @@ auto ToolDispatch::Hooks(const std::string& id, bool helper,
       call = catalog.ResolveCall(requested_call, role);
     } catch (const Failure& error) {
       // The saved call names no tool for this role; that is its result.
-      return ToolResult{
-          LayoutToolFailure(error.code, error.what()), true, {}, {}};
+      return ToolResult{ToolFailure(error.code, error.what()), true, {}, {}};
     }
     if (call.name == "delegate") {
       std::vector<const StoredHelper*> helpers;

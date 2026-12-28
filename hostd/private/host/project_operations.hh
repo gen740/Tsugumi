@@ -10,12 +10,11 @@
 #include "host/templates.hh"
 
 namespace tsugumi::host {
+auto ProjectValue(std::string_view envelope) -> ::tsugumi::json::Members;
 struct OperationReply {
   std::string json;
   std::string wire;
 };
-using OperationCall = std::function<OperationReply(
-    const std::string&, const ::tsugumi::json::Members&)>;
 using SaveCall = std::function<OperationReply(const SavePlan&)>;
 struct SavePreparation {
   bool stamp_agent = false;
@@ -27,7 +26,7 @@ struct SubmittedSave {
   std::vector<comments::Change> comments;
 };
 auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
-                       const SourcePatches& patches, const OperationCall& call,
+                       const SourcePatches& patches, const SaveRead& call,
                        const SaveCall& save, const SavePreparation& preparation)
     -> SubmittedSave;
 
@@ -43,14 +42,9 @@ struct OperationContext {
                             const std::function<std::string()>&)>
       reserve_template_id = {};
 };
-class ProjectOperations {
-  using BaseReader = SaveBase(const OperationReply&);
-  static auto ReadSaveBase(const OperationReply& reply) -> SaveBase;
-
- public:
-  auto Execute(const Tsugumi::Host::ProjectOperateRequestT& operation,
-               const OperationContext& context, const OperationCall& call,
-               const SaveCall& save, BaseReader* read_base = ReadSaveBase)
-      -> OperationReply;
-};
+auto ExecuteProjectOperation(
+    const Tsugumi::Host::ProjectOperateRequestT& operation,
+    const OperationContext& context, const SaveRead& call,
+    const std::function<SaveBase()>& inspect, const SaveCall& save)
+    -> OperationReply;
 }  // namespace tsugumi::host

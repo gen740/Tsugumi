@@ -41,9 +41,7 @@ class LocalExecutionService;
 class RemoteExecutionService;
 class CacheUsage;
 struct PackedBuilds;
-namespace schema {
-struct CardView;
-}  // namespace schema
+struct BuiltView;
 
 struct ServiceOptions {
   std::filesystem::path root;
@@ -145,7 +143,7 @@ class Service : public RequestSink {
                        std::set<std::string> record_views) -> void;
   auto end_run_views(const std::string& run_id) -> void;
   auto view_control(const ViewOrigin& origin,
-                    const std::vector<schema::CardView>& views,
+                    const std::vector<BuiltView>& views,
                     const std::weak_ptr<WorkerProc::ViewReceiver>& endpoint,
                     const WorkerViewRequest& request) -> WorkerViewReply;
   auto display(WorkerDisplayData display, WorkerProc::DisplayCredit credit)
@@ -166,8 +164,7 @@ class Service : public RequestSink {
   auto collect_interrupted_artifacts(const std::vector<std::string>& runs)
       -> void;
   auto remove_run_artifacts(const std::string& run_id) -> uint64_t;
-  // Ends every local worker of the run (resident or started ahead) and its
-  // worker affinities. Called once the run has ended, however it ended.
+  // Ends every local worker of the run (resident or started ahead).
   auto end_run_workers(const std::string& run_id) -> void;
   void worker_probe_measure(RequestIn& req);
   auto measure_card_probe(const RemoteTarget& target, const Node& node,
@@ -335,6 +332,7 @@ class Service : public RequestSink {
       const std::optional<std::string>& view_id, const ViewRecord* view);
   void check_snapshot(const Document& doc);
   void publish_delta(const Delta& delta, size_t notification_bytes);
+  auto require_base(std::optional<uint64_t> base_rev) const -> DocumentPtr;
   void check_at_rev(std::optional<uint64_t> at_rev, const Document& doc) const;
   RunStatusData current_run_status();
 
@@ -373,7 +371,6 @@ class Service : public RequestSink {
   std::vector<RemoteTarget> worker_catalog_;
   bool worker_catalog_refreshing_ = false;
   std::map<std::string, uint32_t> worker_slots_;
-  std::map<std::string, std::string> resident_targets_;
   // Card and workers -> the probe results measured for them in this run: a
   // Card in a loop selects its worker on every invocation.
   struct ProbeResults {

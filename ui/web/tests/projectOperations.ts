@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { Builder, ByteBuffer } from 'flatbuffers'
 import * as H from '../shared/gen/tsugumi/host'
 import { R } from '../src/wire/rpc'
-import { parse, get, str, serialize } from '../shared/json'
+import { parse, get, obj, str, serialize } from '../shared/json'
 import { DocumentRevisions } from '../src/model/documentRevisions'
 import { HostConnection } from '../src/wire/host'
 
@@ -31,6 +31,29 @@ function result(d: R.DocumentDeltaT) {
       new H.ProjectValueT(true, '"new"'), new H.ProjectValueT(true, '"old"')))])
   const builder = new Builder(); builder.finish(inverse.pack(builder))
   return Object.assign(new R.SaveResultT(), { delta: d, rev: d.rev, operationData: Array.from(builder.asUint8Array()) })
+}
+
+// Folder and device declarations can share a name. Editing a nested device
+// must preserve the folder and the order of the other devices.
+{
+  const s = new ProjectSession('/test', 'declarations', 'test') as any
+  const nested = { project: parse('{"hostPaths":[{"name":"camera"}]}') }
+  s.external = (scope: string) => { assert.equal(scope, 'lab/'); return nested }
+  s.applyMutation = async (change: (model: unknown) => void) => change(s)
+  s.editJSON = (file: string, before: unknown, after: typeof nested.project) => {
+    assert.equal(file, 'lab/tsugumi.json')
+    assert.deepEqual(before, nested.project)
+    nested.project = after
+  }
+  for (const [name, kind] of [['camera', 'serial'], ['mount', 'serial'], ['camera', 'usb']]) {
+    await s.updateHostDeclaration('devices', 'lab/', name, obj([['name', name], ['kind', kind]]))
+  }
+  assert.deepEqual(JSON.parse(serialize(get(nested.project, 'devices')!)), [
+    { name: 'camera', kind: 'usb' }, { name: 'mount', kind: 'serial' },
+  ])
+  await s.updateHostDeclaration('devices', 'lab/', 'mount')
+  await s.updateHostDeclaration('devices', 'lab/', 'camera')
+  assert.deepEqual(JSON.parse(serialize(nested.project)), { hostPaths: [{ name: 'camera' }] })
 }
 
 // A run depends on every edit already submitted when the user pressed Run.

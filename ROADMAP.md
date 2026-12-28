@@ -40,7 +40,8 @@ See [Nix evaluation](docs/design/Nix.md) and [exports across Cards](docs/Referen
 ## Compatibility decisions
 
 - [ ] Decide whether the workflow mode default belongs in the project. Keep both fresh and experimental runs directly accessible across menu, shortcut, chat, CLI and MCP.
-- [ ] Use the same eligible systems for dependency inspection and Worker selection. Retain the chosen system when settings alone cannot identify it. Align Draft conversion defaults or show the target choice.
+- [x] Use the same eligible systems for dependency inspection and Worker selection.
+- [ ] Retain the chosen system when settings alone cannot identify it. Align Draft conversion defaults or show the target choice.
 - [ ] Specify which project, lock, layout, history, Card and View ABI versions 1.x will read. Retain an upgrade fixture and verify evidence links. Test the pinned kit and unsupported versions.
 - [ ] State the public CLI, MCP and Project RPC surface. Test older and newer host/Worker pairs and expose unsupported capabilities before dispatch.
 
@@ -48,10 +49,12 @@ See [Nix evaluation](docs/design/Nix.md) and [exports across Cards](docs/Referen
 
 - [x] Limit CLI tool discovery and dispatch to the tools published for the external Agent. Keep user administration commands separate.
 - [ ] Check for external users of the old prepared-Card manifest before retiring it. Preserve Pack's native export and the batch-limit tests.
-- [ ] Remove redundant resident-target ranking while only the local Worker supports residency. Retain per-run process reuse and cleanup.
-- [ ] Review the provider forwarding layer, duplicate model selection during summaries and the secondary account profile. Keep credential choices and consent explicit.
+- [x] Remove redundant resident-target ranking while only the local Worker supports residency. Retain per-run process reuse and cleanup.
+- [x] Remove the provider forwarding layer and let the Host own provider configuration.
+- [ ] Review duplicate model selection during summaries and the secondary account profile. Keep credential choices and consent explicit.
 - [ ] Prevent old Web reconnect replies from overwriting live results. Indicate results from earlier definitions and preserve status across layout edits.
-- [ ] Check concurrent binary cache edits and closing during a pending save. Align Qt shortcuts with its selected mode and document its supported scope.
+- [x] Apply the selected run mode to the Qt run shortcut and document its behavior.
+- [ ] Check concurrent binary cache edits and closing during a pending save.
 
 ## Release validation
 

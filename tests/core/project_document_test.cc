@@ -562,10 +562,9 @@ TEST(RunSystem, NativeWhenListedOtherwiseTheFirstEntry) {
 }
 
 TEST(WorkerSelection, WaitsForTheHighestScoreAndBreaksTiesInOrder) {
-  WorkerCandidate workers[] = {
-      {"local", true, true, -2.0}, {"failed", true, true, std::nullopt},
-      {"zero", true, true, 0.0},   {"first", false, true, 5.5},
-      {"second", true, true, 5.5}, {"ineligible", true, false, 10.0}};
+  WorkerCandidate workers[] = {{true, true, -2.0}, {true, true, std::nullopt},
+                               {true, true, 0.0},  {false, true, 5.5},
+                               {true, true, 5.5},  {true, false, 10.0}};
   auto waiting = select_worker(workers, true);
   EXPECT_TRUE(waiting.matches);
   EXPECT_FALSE(waiting.index);
@@ -576,15 +575,16 @@ TEST(WorkerSelection, WaitsForTheHighestScoreAndBreaksTiesInOrder) {
   EXPECT_FALSE(select_worker(std::span(workers).first(3), true).matches);
 }
 
-TEST(WorkerSelection, KeepsFreeWorkerOrderAndResidentAffinityWithoutAProbe) {
-  WorkerCandidate workers[] = {{"local", true, true, {}},
-                               {"first", true, true, {}},
-                               {"second", true, true, {}}};
+TEST(WorkerSelection, KeepsFreeWorkerOrderWithoutAProbe) {
+  WorkerCandidate workers[] = {
+      {true, true, {}}, {true, true, {}}, {true, true, {}}};
   EXPECT_EQ(select_worker(workers, false).index, 0);
   workers[0].free = false;
   EXPECT_EQ(select_worker(workers, false).index, 1);
-  EXPECT_EQ(select_worker(workers, false, "second").index, 2);
-  EXPECT_FALSE(select_worker(workers, false, "local").index);
+  workers[1].free = workers[2].free = false;
+  const auto waiting = select_worker(workers, false);
+  EXPECT_TRUE(waiting.matches);
+  EXPECT_FALSE(waiting.index);
 }
 
 }  // namespace

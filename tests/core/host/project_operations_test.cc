@@ -75,16 +75,16 @@ TEST(ProjectOperations, BuildsTheSaveBaselineFromTheWireSnapshotAlone) {
     EXPECT_EQ(base.sources.at(path).size_bytes, 3u);
   };
   bool saved = false;
-  ProjectOperations().Execute(
+  ExecuteProjectOperation(
       operation, context,
-      [&](const auto& method, const auto&) -> OperationReply {
-        if (method == "operation_get")
-          return {R"({"reply":"OperationResult","value":{"state":"unknown"}})",
-                  {}};
-        EXPECT_EQ(method, "project_inspect");
-        return {
-            {},
-            {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()}};
+      [&](const auto& method, const auto&) -> json::Members {
+        EXPECT_EQ(method, "operation_get");
+        return {{"state", json::Quote("unknown")}};
+      },
+      [&] {
+        const auto* reply =
+            R::GetMessage(b.GetBufferPointer())->payload_as_Reply();
+        return CaptureSaveBase(*reply->value_as_ProjectSnapshot());
       },
       [&](const SavePlan& plan) -> OperationReply {
         EXPECT_EQ(plan.base_rev, kRevision);

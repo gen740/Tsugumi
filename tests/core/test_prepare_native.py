@@ -1,15 +1,21 @@
 """Validate the native export manifest and its preflight failures."""
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import flatbuffers
 import pytest
+from Tsugumi.Data.CardState import CardState
+from Tsugumi.Data.RunState import RunState
 from Tsugumi.Pack.ExportPlan import ExportPlanT
 from Tsugumi.Pack.Mode import Mode
 from Tsugumi.Pack.PackedBuilds import PackedBuildsT
+from Tsugumi.RPC.NotificationPayload import NotificationPayload
+from Tsugumi.RPC.RunEventValue import RunEventValue
 from Tsugumi.State.PreparedCards import PreparedCardsT
 
 from harness.daemon import DAEMON, NIX, WORKER, WORKERD
@@ -17,6 +23,8 @@ from harness.document import NATIVE_SYSTEM, card_document, card_readme, project_
 from harness.fixtures import mock_plan
 from harness.file_events import TIMEOUT, process_file
 from harness.scenario import STRING_OUTPUT
+from projects import card, conn, run_and_wait, write
+from tsugumi_client import Client, text
 
 
 TARGET = "aarch64-darwin"
@@ -183,6 +191,45 @@ def packed_builds(host_paths, mode=Mode.Resident):
     builder = flatbuffers.Builder(256)
     builder.Finish(builds.Pack(builder))
     return bytes(builder.Output())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="packed builds run on macOS")
+@pytest.mark.parametrize("mode", [Mode.Resident, Mode.InProcess])
+def test_packed_branches_forward_both_arrivals_to_merge(project, tmp_path, mode):
+    definitions = {
+        "start": {"type": "trigger"},
+        "branch": {"type": "merge", "inputs": [{"name": "in"}]},
+        "join": {"type": "merge", "inputs": [{"name": "a"}, {"name": "b"}], "maxRuns": 2},
+    }
+    write(project, definitions, [card("start", "start"), card("left", "branch"),
+                                 card("right", "branch"), card("join", "join")],
+          [conn("start", "out", "left", "in"), conn("start", "out", "right", "in"),
+           conn("left", "out", "join", "a"), conn("right", "out", "join", "b")])
+    manifest = tmp_path / "native-builds.bin"
+    manifest.write_bytes(packed_builds([], mode))
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TSUGUMI_SOCKET_DIR")) as directory:
+        process, ready, log = packed_daemon(project, Path(directory), manifest)
+        try:
+            assert process_file(process, ready, timeout=TIMEOUT) is not None, log.read_text(errors="replace")
+            with Client(unix=str(Path(directory) / "rpc")) as client:
+                client.hello()
+                run, status = run_and_wait(client, "start")
+                assert status.state == RunState.succeeded
+                # Exported apps receive live events and have no history RPC.
+                def joined(note):
+                    if note.valueType != NotificationPayload.RunEvent:
+                        return False
+                    event = note.value
+                    if text(event.runId) != run or event.valueType != RunEventValue.RunCardChanged:
+                        return False
+                    row = event.value.invocation
+                    return row.card.segments == [b"join"] and row.state == CardState.succeeded
+
+                rows = [client.wait_notification(joined, timeout=TIMEOUT).value.value.invocation for _ in range(2)]
+                assert [row.invocation for row in rows] == [1, 2]
+        finally:
+            process.terminate()
+            process.wait(timeout=30)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="packed builds run on macOS")

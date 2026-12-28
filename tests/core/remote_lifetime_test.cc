@@ -22,7 +22,6 @@
 #include "test_document.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/workerd/card_plan.hh"
 #include "tsugumi/workerd/path_ids.hh"
 
 namespace tsugumi {
@@ -58,10 +57,10 @@ TEST(ViewLifetime, EndedInvocationCannotReopenAnotherRunsView) {
     ~Cleanup() { std::filesystem::remove(file); }
   } cleanup{blob};
   fs::write_atomic(blob, "<p>view</p>");
-  schema::CardView page;
-  *page.blob = blob.string();
-  *page.name = "page";
-  *page.type = "html";
+  BuiltView page;
+  page.blob = blob.string();
+  page.name = "page";
+  page.type = "html";
   const auto receiver = std::make_shared<WorkerProc::ViewReceiver>();
   const WorkerViewRequest request{1, ViewControlKind::open, "page"};
   Service service({});

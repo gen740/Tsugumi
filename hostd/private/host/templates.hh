@@ -39,6 +39,11 @@ auto ReadHostTemplate(const std::filesystem::path& store,
 auto HostTemplateNames(const std::filesystem::path& store,
                        const TemplatePathCheck& check = {})
     -> std::vector<std::string>;
+struct SaveBase;
+class AgentExclude;
+auto ListTemplates(const std::filesystem::path& store, const SaveBase& base,
+                   const AgentExclude* excluded = nullptr)
+    -> Tsugumi::Host::TemplateListT;
 auto AddHostTemplate(const std::filesystem::path& store,
                      const std::string& name, const DocumentTemplate& contents)
     -> void;

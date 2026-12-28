@@ -18,7 +18,6 @@
 #include "nix_eval.hh"
 #include "tsugumi/document/graph.hh"
 #include "tsugumi/protocol/runtime_state_generated.h"
-#include "tsugumi/workerd/card_plan.hh"
 
 namespace tsugumi {
 
@@ -31,9 +30,14 @@ class NixEvaluator;
 inline constexpr std::string_view kCardLibrary = "lib/card.so";
 inline constexpr std::string_view kInprocessLibrary = "lib/card.inprocess.so";
 
+// Build results outlive the HOSQ document that described them.
+struct BuiltView {
+  std::string blob, name, type;
+};
+
 struct CardBuild {
   std::string package;  // store path of the Card or standalone command
-  std::vector<schema::CardView> views;
+  std::vector<BuiltView> views;
   // The program the kernel runs the Card's binaries with (binfmt_misc), for a
   // Card built for another system; "" when it runs natively.
   std::string emulator;
@@ -125,7 +129,7 @@ class NixRunner {
   auto dependencies(const BuildRequest& req) -> CardDependencies;
   auto build(const BuildRequest& req) -> CardBuildPlan;
   // Build only the declared view files on the UI's native store.
-  auto declared_views(const BuildRequest& req) -> std::vector<schema::CardView>;
+  auto declared_views(const BuildRequest& req) -> std::vector<BuiltView>;
   static auto execution_systems() -> std::vector<std::string>;
   auto evaluate_expression(const ExpressionRequest& req) -> ExpressionResult;
   auto lock_source(const std::string& url) -> NixSource;

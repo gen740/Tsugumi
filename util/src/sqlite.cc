@@ -9,16 +9,24 @@ namespace {
 [[noreturn]] void fail(sqlite3* db, const std::string& what) {
   throw Error(what + ": " + (db ? sqlite3_errmsg(db) : "sqlite error"));
 }
+auto compile(sqlite3* db, std::string_view sql, unsigned flags)
+    -> sqlite3_stmt* {
+  sqlite3_stmt* statement = nullptr;
+  if (sqlite3_prepare_v3(db, sql.data(), static_cast<int>(sql.size()), flags,
+                         &statement, nullptr) != SQLITE_OK)
+    fail(db, "prepare " + std::string(sql.substr(0, 60)));
+  return statement;
+}
 }  // namespace
 
-Stmt::Stmt(sqlite3* db, std::string_view sql) : db_(db) {
-  if (sqlite3_prepare_v2(db, sql.data(), static_cast<int>(sql.size()), &s_,
-                         nullptr) != SQLITE_OK)
-    fail(db, "prepare " + std::string(sql.substr(0, 60)));
-}
+Stmt::Stmt(sqlite3* db, std::string_view sql)
+    : db_(db), s_(compile(db, sql, 0)) {}
 
 Stmt::~Stmt() {
-  if (s_) sqlite3_finalize(s_);
+  if (cached_)
+    reset();
+  else if (s_)
+    sqlite3_finalize(s_);
 }
 
 Stmt& Stmt::bind(int i, int64_t v) {
@@ -100,7 +108,22 @@ Db::Db(const std::string& path, bool readonly) {
 }
 
 Db::~Db() {
+  statements_.clear();
   if (db_) sqlite3_close_v2(db_);
+}
+
+Stmt Db::prepare_cached(std::string_view sql) {
+  constexpr size_t kMaxStatements = 32;
+  auto it = statements_.find(sql);
+  if (it == statements_.end()) {
+    if (statements_.size() >= kMaxStatements) return prepare(sql);
+    std::shared_ptr<sqlite3_stmt> statement(
+        compile(db_, sql, SQLITE_PREPARE_PERSISTENT), sqlite3_finalize);
+    it = statements_.emplace(sql, std::move(statement)).first;
+  }
+  // A nested call must leave the outer cursor and its bindings untouched.
+  if (it->second.use_count() != 1) return prepare(sql);
+  return Stmt(db_, it->second);
 }
 
 void Db::exec(std::string_view sql) {

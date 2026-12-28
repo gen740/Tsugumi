@@ -23,6 +23,36 @@ auto declaring_nothing(History& history) -> History& {
   return history;
 }
 
+TEST(RunHistory, ReusedStatementsIsolateCursorsConnectionsAndBindings) {
+  sql::Db first(":memory:"), second(":memory:");
+  const auto rows = "SELECT ?, ? UNION ALL SELECT 'last', NULL";
+  {
+    auto outer = first.prepare_cached(rows);
+    ASSERT_TRUE(outer.bind(1, "outer").bind(2, 42).step());
+    auto inner = first.prepare_cached(rows);
+    ASSERT_TRUE(inner.bind(1, "inner").step());
+    EXPECT_EQ(inner.text(0), "inner");
+    EXPECT_TRUE(inner.is_null(1));
+    EXPECT_EQ(outer.text(0), "outer");
+    EXPECT_EQ(outer.i64(1), 42);
+    // Leave both cursors on a row. The next user starts at the beginning.
+  }
+  auto next = first.prepare_cached(rows);
+  ASSERT_TRUE(next.bind(1, "next").step());
+  EXPECT_EQ(next.text(0), "next");
+  EXPECT_TRUE(next.is_null(1));
+
+  first.exec("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+  second.exec("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+  const auto put = "INSERT INTO items VALUES(?)";
+  first.prepare_cached(put).bind(1, 1).run();
+  EXPECT_THROW(first.prepare_cached(put).bind(1, 1).run(), sql::Error);
+  first.prepare_cached(put).bind(1, 2).run();
+  second.prepare_cached(put).bind(1, 1).run();
+  EXPECT_EQ(sqlite3_total_changes(first.get()), 2);
+  EXPECT_EQ(sqlite3_total_changes(second.get()), 1);
+}
+
 TEST(RunHistory, CompactsRepliesWithoutLosingOperationIdentity) {
   namespace R = Tsugumi::RPC;
   const auto directory = std::filesystem::temp_directory_path() /
@@ -694,6 +724,94 @@ auto expect_batch(const RunBatchData& actual, const RunBatchData& expected) {
   }
 }
 
+TEST(RunHistory, ProgressKeepsWriterOrderAcrossRollbackAndRetry) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  std::vector<int> order;
+  history.submit([](sql::Db& db) { accept_run(db, "1", {}); },
+                 [&](bool ok) {
+                   EXPECT_TRUE(ok);
+                   order.push_back(1);
+                 });
+  history.submit({}, [&](bool ok) {
+    EXPECT_TRUE(ok);
+    EXPECT_TRUE(history.read(
+        [](sql::Db& db) { return History::run(db, "1").has_value(); }));
+    order.push_back(2);
+  });
+  history.submit([](sql::Db& db) { accept_run(db, "1", {}); },
+                 [&](bool ok) {
+                   EXPECT_FALSE(ok);
+                   order.push_back(3);
+                 });
+  history.submit({}, [&](bool ok) {
+    EXPECT_TRUE(ok);
+    order.push_back(4);
+  });
+  history.flush();
+  EXPECT_EQ(order, (std::vector<int>{1, 2, 3, 4}));
+}
+
+TEST(RunHistory, PendingFileRemovalStillAdvancesTheProjectCopy) {
+  HistoryFolder folder;
+  const auto copy = folder.path / "copy.sqlite";
+  int writes = 0;
+  {
+    History history(
+        HistoryPlace{folder.path / "runs.sqlite", folder.path, copy});
+    history.write_sync([&](sql::Db& db) {
+      ++writes;
+      RunSummaryData run;
+      run.status.run_id = "1";
+      History::insert_run(db, run);
+      db.exec(
+          "CREATE TEMP TRIGGER block_removal BEFORE DELETE ON "
+          "pending_file_unlinks "
+          "BEGIN SELECT RAISE(ABORT, 'test pending deletion'); END;"
+          "INSERT INTO pending_file_unlinks "
+          "VALUES('receipts/123e4567-e89b-12d3-a456-426614174000')");
+    });
+    // A deletion still reports failure while physical removal is pending.
+    EXPECT_THROW(history.write_sync([](sql::Db&) {}, History::Sync::reclaim),
+                 Failed);
+  }
+  EXPECT_EQ(writes, 1);
+  sql::Db restored(copy.string(), true);
+  EXPECT_TRUE(History::run(restored, "1").has_value());
+}
+
+TEST(RunHistory, SealsOnlyTheFinishingRunsOpenStreams) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  with_definitions(history);
+  history.write_sync([&](sql::Db& db) {
+    for (const auto& run : {"1", "2"}) {
+      accept_run(db, run, {{{"step"}, {}, {}}});
+      for (auto stream :
+           {LogStream::output, LogStream::build, LogStream::journal})
+        History::append_log(db, run, {"step"}, 1, stream, "line\n");
+    }
+    history.complete_invocation(
+        db, finished("1", {"step"}, 1, 1, CardState::succeeded, {}));
+  });
+  history.read([](sql::Db& db) {
+    auto streams = db.prepare(
+        "SELECT run_id, count(*) FROM log_tails JOIN runs ON run=seq GROUP BY "
+        "run_id");
+    ASSERT_TRUE(streams.step());
+    EXPECT_EQ(streams.text(0), "2");
+    EXPECT_EQ(streams.i64(1), 3);
+    EXPECT_FALSE(streams.step());
+    auto frames = db.prepare(
+        "SELECT run_id, count(*) FROM log_frames JOIN runs ON run=seq GROUP BY "
+        "run_id");
+    ASSERT_TRUE(frames.step());
+    EXPECT_EQ(frames.text(0), "1");
+    EXPECT_EQ(frames.i64(1), 3);
+    EXPECT_FALSE(frames.step());
+  });
+}
+
 TEST(RunHistory, OnlyExecutionListsAndUnusualActivationsKeepABatchRow) {
   HistoryFolder folder;
   History history(folder.path / "runs.sqlite");
@@ -941,6 +1059,41 @@ TEST(RunHistory, CardIndexesBelongToTheirRun) {
     // A Card the run lists but never ran has no records.
     EXPECT_FALSE(History::run_has_card(db, "2", {"idle"}));
     EXPECT_FALSE(History::invocation(db, "1", {"idle"}, 1));
+  });
+}
+
+TEST(RunHistory, LatestUsesEachCardsHighestInvocationInTheRequestedRun) {
+  HistoryFolder folder;
+  History history(folder.path / "runs.sqlite");
+  with_definitions(history);
+  history.write_sync([&](sql::Db& db) {
+    for (const auto* run : {"1", "2"}) {
+      accept_run(db, run, {{{"z"}, {}, {}}, {{"a"}, {}, {}}});
+      InvocationSummaryData active;
+      active.run_id = run;
+      active.card = {"z"};
+      active.state = CardState::running;
+      active.invocation = std::string_view(run) == "1" ? 3 : 9;
+      History::put_status(db, active);
+      // A lower numbered batch member finishes after the latest one starts.
+      for (const auto* card : {"z", "a"})
+        history.complete_invocation(
+            db, finished(run, {card}, 1, 1, CardState::succeeded, {}));
+    }
+    History::mark_log_truncated(db, "1", {"z"}, 3, 100, true);
+    History::mark_log_truncated(db, "1", {"z"}, 3, 200);
+    History::mark_log_truncated(db, "1", {"log_only"}, 1, 300);
+  });
+  history.read([&](sql::Db& db) {
+    const auto latest = History::latest_invocations(db, "1");
+    ASSERT_EQ(latest.size(), 2u);
+    EXPECT_EQ(latest[0].card, CardPath{"a"});
+    EXPECT_EQ(latest[0].invocation, 1u);
+    EXPECT_EQ(latest[0].state, CardState::succeeded);
+    EXPECT_EQ(latest[1].card, CardPath{"z"});
+    EXPECT_EQ(latest[1].invocation, 3u);
+    EXPECT_EQ(latest[1].state, CardState::running);
+    EXPECT_EQ(latest[1].log_truncated_at_bytes, 200u);
   });
 }
 

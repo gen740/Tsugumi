@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::cache {
@@ -127,15 +128,11 @@ class Staged {
 
 auto ReadChunks(const stdfs::path& path,
                 const std::function<void(std::string_view)>& consume) -> void {
-  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0) Fail("open " + path.string());
-  struct Close {
-    int fd;
-    ~Close() { ::close(fd); }
-  } close{fd};
+  const Fd fd(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  if (fd.value < 0) Fail("open " + path.string());
   std::array<char, 1 << 16> buffer;
   while (true) {
-    const auto n = ::read(fd, buffer.data(), buffer.size());
+    const auto n = ::read(fd.value, buffer.data(), buffer.size());
     if (n < 0 && errno == EINTR) continue;
     if (n < 0) Fail("read " + path.string());
     if (n == 0) return;

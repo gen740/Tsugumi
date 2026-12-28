@@ -5,7 +5,7 @@
 
 #include "agent/context.hh"
 #include "agent/helper_scope.hh"
-#include "agent/providers.hh"
+#include "agent/provider.hh"
 #include "agent/store.hh"
 #include "agent/text.hh"
 #include "agent/dispatch.hh"
@@ -22,7 +22,7 @@ namespace A = Tsugumi::Agent;
 using host::Failure;
 using host::FailureCode;
 Helpers::Helpers(host::StateGate& gate, ConversationStore& conversations,
-                 Providers& providers, ToolDispatch& tools, Turns& turns,
+                 ProviderHost& providers, ToolDispatch& tools, Turns& turns,
                  Dependencies dependencies)
     : mutex(gate.mutex),
       conversations(&conversations),

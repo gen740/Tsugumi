@@ -28,7 +28,7 @@ namespace tsugumi::host {
 class Settings;
 }
 namespace tsugumi::agent {
-struct Providers;
+struct ProviderHost;
 // What turns need from the host besides models: where a conversation's Skills
 // are and whether they are trusted, the person's attached folders, and the
 // conversation's run-wake setting.
@@ -69,9 +69,8 @@ struct Turns {
     // After a turn's final state is durable and it no longer runs.
     std::function<void(const std::string&)> turn_ended = {};
   };
-  Turns(host::StateGate& gate, TurnHost host,
-        ConversationStore& conversations, Providers& providers,
-        std::stop_source& shutdown, bool& stopping,
+  Turns(host::StateGate& gate, TurnHost host, ConversationStore& conversations,
+        ProviderHost& providers, std::stop_source& shutdown, bool& stopping,
         Dependencies dependencies);
   static auto System(bool guide = false) -> std::string;
   auto ThoughtsFor(const std::string& id) -> std::shared_ptr<ThoughtSchedule>;
@@ -115,7 +114,7 @@ struct Turns {
   std::recursive_mutex& mutex;
   TurnHost host_access;
   ConversationStore* conversations;
-  Providers* providers;
+  ProviderHost* providers;
   std::stop_source& shutdown;
   bool& stopping;
   Dependencies dependencies;

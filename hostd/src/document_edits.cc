@@ -270,9 +270,12 @@ auto ConnectDocuments(const std::string& state, const std::string& from_card,
   return json::Encode(scope);
 }
 
+auto CanonicalDocument(const std::string& text) -> std::string {
+  return schema::canonical_text(schema::capture(text));
+}
+
 auto DocumentsEqual(const std::string& a, const std::string& b) -> bool {
-  return schema::canonical_text(schema::capture(a)) ==
-         schema::canonical_text(schema::capture(b));
+  return CanonicalDocument(a) == CanonicalDocument(b);
 }
 
 }  // namespace tsugumi::host

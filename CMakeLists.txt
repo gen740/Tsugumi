@@ -29,9 +29,13 @@ find_program(TSUGUMI_FLATC flatc REQUIRED)
 
 # hosq (header only, pinned by flake.lock) provides typed JSON schemas.
 if(TSUGUMI_BUILD_CORE)
-  set(HOSQ_INCLUDE_DIR "$ENV{HOSQ_INCLUDE_DIR}" CACHE PATH "hosq include directory")
-  if(NOT EXISTS "${HOSQ_INCLUDE_DIR}/hosq/hosq.hh")
-    message(FATAL_ERROR "hosq not found; set HOSQ_INCLUDE_DIR (nix develop does this)")
+  # Follow the current development shell across flake updates. An explicit
+  # include directory still works for standalone builds.
+  if(NOT EXISTS "${HOSQ_INCLUDE_DIR}/hosq/format/json/reader.hh")
+    set(HOSQ_INCLUDE_DIR "$ENV{HOSQ_INCLUDE_DIR}")
+  endif()
+  if(NOT EXISTS "${HOSQ_INCLUDE_DIR}/hosq/format/json/reader.hh")
+    message(FATAL_ERROR "hosq JSON reader not found; set HOSQ_INCLUDE_DIR (nix develop does this)")
   endif()
   add_library(hosq INTERFACE)
   target_include_directories(hosq SYSTEM INTERFACE ${HOSQ_INCLUDE_DIR})

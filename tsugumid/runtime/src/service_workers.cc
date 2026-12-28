@@ -128,11 +128,6 @@ auto effective_local_options(const Settings& settings) -> std::string {
   return notes | std::views::join_with(std::string_view(", ")) | std::ranges::to<std::string>();
 }
 
-auto supports_remote_options(const Settings& settings) -> bool {
-  return settings.sandbox.filesystem && settings.sandbox.pid &&
-         !settings.reuse_worker && !settings.grants.gui &&
-         settings.grants.host_paths.empty() && settings.grants.devices.empty();
-}
 auto score_from_output(std::string_view output) -> std::optional<double> {
   if (output.ends_with('\n')) output.remove_suffix(1);
   if (const auto newline = output.rfind('\n'); newline != output.npos)
@@ -172,9 +167,20 @@ auto supports_target(const Settings& settings, const RemoteTarget& target)
     -> bool {
   if (target.id == kLocalExecutionService)
     return !unsupported_local_option(settings, target);
-  return supports_remote_options(settings) &&
+  return settings.sandbox.filesystem && settings.sandbox.pid &&
+         !settings.reuse_worker && !settings.grants.gui &&
+         settings.grants.host_paths.empty() &&
+         settings.grants.devices.empty() &&
          (!settings.sandbox.limits.limited() || target.resource_limits) &&
          settings.sandbox.limits.fits(target.capacity);
+}
+// Remote catalog entries can be stale. Decide system and capacity from
+// the same probe that supplies the instance used to start the job.
+auto can_run(const Settings& settings, const RemoteProbe& worker,
+             const std::string& system) -> bool {
+  return std::ranges::contains(worker.systems, system) &&
+         (!settings.sandbox.limits.limited() || worker.resource_limits) &&
+         settings.sandbox.limits.fits(worker.capacity);
 }
 }  // namespace
 
@@ -208,19 +214,18 @@ auto Service::card_dependencies(RequestIn& req) -> void {
     targets = remote_targets(build.cancel);
   for (auto& target : targets) {
     if (!target.available || !supports_target(settings, target)) continue;
-    const auto local = target.id == kLocalExecutionService;
-    if (!local) {
-      // The catalog can predate the worker's current capabilities.
-      auto live = remote_jobs_.probe(target.id, target.server_id, build.cancel);
-      target.native_system = std::move(live.native_system);
-      target.systems = std::move(live.systems);
-      if ((settings.sandbox.limits.limited() && !live.resource_limits) ||
-          !settings.sandbox.limits.fits(live.capacity))
-        continue;
+    ExecutionTarget candidate;
+    if (target.id == kLocalExecutionService) {
+      candidate = {WorkerKind::native,
+                   run_system(settings, target.native_system)};
+      if (!std::ranges::contains(target.systems, candidate.system)) continue;
+    } else {
+      const auto live =
+          remote_jobs_.probe(target.id, target.server_id, build.cancel);
+      candidate = {WorkerKind::remote,
+                   run_system(settings, live.native_system)};
+      if (!can_run(settings, live, candidate.system)) continue;
     }
-    ExecutionTarget candidate{local ? WorkerKind::native : WorkerKind::remote,
-                              run_system(settings, target.native_system)};
-    if (!std::ranges::contains(target.systems, candidate.system)) continue;
     if (!build.target.system.empty() &&
         (build.target.system != candidate.system ||
          build.target.needs_worker(native_system()) !=
@@ -300,6 +305,7 @@ auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
   }
   request.needs_probe_build = [&](std::string_view output) {
     result.probe = output;
+    std::string instance;
     if (!local) {
       auto live = remote_jobs_.probe(target.id, target.server_id, build.cancel);
       observed_life = live.probe_life;
@@ -307,6 +313,10 @@ auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
         retry_system = std::move(live.native_system);
         return false;
       }
+      if (!can_run(probe.settings, live, request.target.system))
+        throw Failed(FailureKind::unsupported,
+                     "The worker cannot run the Card probe");
+      instance = std::move(live.instance);
     }
     const auto& settings = probe.settings;
     const auto& sandbox = settings.sandbox;
@@ -348,9 +358,9 @@ auto Service::measure_card_probe(const RemoteTarget& target, const Node& node,
         // A local Card can run even when hostd cannot serve its cache.
       }
     }
-    prepared =
-        local ? execution_service_->prepare(probe, scratch, request)
-              : remote_execution_->prepare(target, probe, scratch, request);
+    prepared = local ? execution_service_->prepare(probe, scratch, request)
+                     : remote_execution_->prepare(
+                           target.id, std::move(instance), scratch, request);
     return true;
   };
   try {
@@ -606,10 +616,8 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
     std::lock_guard lock(worker_selection_mutex_);
     worker_selection_cv_.notify_all();
   });
-  const auto card = path_key(node.path);
   std::unique_lock lock(worker_selection_mutex_);
-  if (!node.settings.reuse_worker) resident_targets_.erase(card);
-  RemoteTarget selected;
+  std::string selected, instance;
   using Clock = std::chrono::steady_clock;
   constexpr auto kCatalogInterval = std::chrono::milliseconds(100);
   auto catalog_at = Clock::now() + kCatalogInterval;
@@ -617,25 +625,29 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
     if (build.cancel.stop_requested())
       throw Failed(FailureKind::cancelled, "worker selection cancelled");
     std::vector<WorkerCandidate> candidates;
-    for (const auto& target : targets) {
-      const auto capacity = target.id == kLocalExecutionService
-                                ? opts_.env_cpus
-                                : target.max_jobs;
-      const auto result = std::ranges::find(measurements, target.id,
-                                            &D::WorkerProbeResultT::worker);
+    candidates.reserve(targets.size());
+    for (size_t i = 0; i < targets.size(); ++i) {
+      const auto& target = targets[i];
+      const bool local = target.id == kLocalExecutionService;
+      const auto capacity = local ? opts_.env_cpus : target.max_jobs;
+      auto& result = measurements[i];
+      bool supported =
+          target.available && supports_target(node.settings, target);
+      if (supported && local &&
+          !std::ranges::contains(
+              target.systems,
+              run_system(node.settings, target.native_system))) {
+        supported = false;
+        result.unavailable_reason =
+            "The local worker cannot run the Card's system";
+      }
       candidates.push_back(
-          {target.id, !capacity || worker_slots_[target.id] < capacity,
-           target.available && supports_target(node.settings, target),
-           result != measurements.end() && result->score
-               ? std::optional<double>(*result->score)
-               : std::nullopt});
+          {!capacity || worker_slots_[target.id] < capacity, supported,
+           result.score ? std::optional<double>(*result.score) : std::nullopt});
     }
-    const auto resident = resident_targets_.find(card);
-    const auto resident_id =
-        resident == resident_targets_.end() ? std::string{} : resident->second;
     bool worker_restarted = false;
     for (;;) {
-      const auto choice = select_worker(candidates, measured, resident_id);
+      const auto choice = select_worker(candidates, measured);
       if (!choice.matches) {
         // Said once for the Card, the log and the Agent: no worker was chosen,
         // so the Card never started, and why for each worker. `worker:<id>`
@@ -702,23 +714,32 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
       const auto& target = targets[*choice.index];
       if (target.id != kLocalExecutionService) {
         lock.unlock();
-        const auto live =
+        auto live =
             remote_jobs_.probe(target.id, target.server_id, build.cancel);
         lock.lock();
         if (measured && remote_lives[target.id] != live.probe_life) {
           worker_restarted = true;
           break;
         }
+        auto system = run_system(node.settings, live.native_system);
+        if (!can_run(node.settings, live, system)) {
+          candidates[*choice.index].supported = false;
+          measurements[*choice.index].unavailable_reason =
+              "The worker cannot run " + system + " with the requested limits";
+          continue;
+        }
         if (live.active_jobs >= live.max_jobs ||
             worker_slots_[target.id] >= live.max_jobs) {
           candidates[*choice.index].free = false;
           continue;
         }
+        build.target = {WorkerKind::remote, std::move(system)};
+        instance = std::move(live.instance);
       }
-      selected = target;
+      selected = target.id;
       break;
     }
-    if (!selected.id.empty()) break;
+    if (!selected.empty()) break;
     const auto now = Clock::now();
     if (!worker_restarted && now < catalog_at) {
       worker_selection_cv_.wait_until(lock, catalog_at);
@@ -768,22 +789,18 @@ auto Service::prepare_execution(const Node& node, const stdfs::path& directory,
     }
     lock.lock();
   }
-  ++worker_slots_[selected.id];
+  ++worker_slots_[selected];
   lock.unlock();
-  auto release = [this, id = selected.id] {
+  auto release = [this, id = selected] {
     std::lock_guard guard(worker_selection_mutex_);
     --worker_slots_[id];
     worker_selection_cv_.notify_all();
   };
   try {
-    auto execution =
-        selected.id == kLocalExecutionService
-            ? execution_service_->prepare(node, directory, build)
-            : remote_execution_->prepare(selected, node, directory, build);
-    if (node.settings.reuse_worker) {
-      std::lock_guard guard(worker_selection_mutex_);
-      resident_targets_[card] = selected.id;
-    }
+    auto execution = selected == kLocalExecutionService
+                         ? execution_service_->prepare(node, directory, build)
+                         : remote_execution_->prepare(
+                               selected, std::move(instance), directory, build);
     return std::make_unique<SelectedExecution>(std::move(execution), release);
   } catch (...) {
     release();
@@ -890,11 +907,6 @@ auto Service::execution_diagnostic(const Node& node,
 }
 
 auto Service::end_run_workers(const std::string& run_id) -> void {
-  {
-    // The core runs one run at a time: every affinity is this run's.
-    std::lock_guard lock(worker_selection_mutex_);
-    resident_targets_.clear();
-  }
   execution_service_->end_run(run_id);
 }
 

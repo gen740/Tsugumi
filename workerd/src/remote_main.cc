@@ -27,7 +27,7 @@
 
 #include "admin_password.hh"
 #include "daemon.hh"
-#include "fd.hh"
+#include "tsugumi/util/fd.hh"
 #include "jobs_command.hh"
 #include "journal.hh"
 #include "remote_log.hh"

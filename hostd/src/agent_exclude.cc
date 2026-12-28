@@ -164,15 +164,15 @@ auto AgentExclude::CheckContent(const std::string& raw) const -> void {
 }
 auto AgentExclude::ProjectText(const std::string& raw,
                                const std::string& prefix) const -> std::string {
-  const auto project = j::Object(raw);
-  auto filtered = j::Encode(FilterProjectGraph(
-      project, [&](const auto& id) { return Card(id, prefix); }));
+  bool hidden = false;
+  auto filtered = FilterProjectGraph(j::Object(raw), [&](const auto& id) {
+    const bool visible = Card(id, prefix);
+    if (!visible) hidden = true;
+    return visible;
+  });
   // With nothing hidden the document stays as written, so a command or an
   // edit sees the same bytes as the saved file.
-  if (filtered ==
-      j::Encode(FilterProjectGraph(project, [](const auto&) { return true; })))
-    return raw;
-  return filtered;
+  return hidden ? j::Encode(filtered) : raw;
 }
 auto AgentExclude::FileText(const std::string& path,
                             const std::string& raw) const -> std::string {
@@ -320,27 +320,27 @@ auto AgentExclude::CheckSave(const SavePlan& plan, const SaveBase& base,
     if (project_document) {
       const auto old_graph = j::Object(j::Get(old, "canvas", "{}"));
       const auto new_graph = j::Object(j::Get(after, "canvas", "{}"));
-      const auto cards = j::Array(j::Get(new_graph, "cards", "[]"));
+      std::set<std::string> cards;
+      for (const auto& raw : j::Array(j::Get(new_graph, "cards", "[]")))
+        cards.insert(j::Text(j::Object(raw), "id"));
       for (const auto& raw : j::Array(j::Get(old_graph, "cards", "[]"))) {
         const auto id = j::Text(j::Object(raw), "id");
-        if (hidden_definition(prefix + "definitions/" + id) &&
-            std::none_of(cards.begin(), cards.end(), [&](const auto& card) {
-              return j::Text(j::Object(card), "id") == id;
-            }))
+        if (!cards.contains(id) &&
+            hidden_definition(prefix + "definitions/" + id))
           throw Failure(FailureCode::not_found, "Card not found");
       }
     }
     // A whole-document replacement cannot delete or modify hidden graph items.
     const auto difference = [](const auto& self, const std::string& full,
                                const std::string& visible) -> std::string {
-      if (DocumentsEqual(full, visible)) return "null";
+      if (full == visible || DocumentsEqual(full, visible)) return "null";
       if (full.starts_with('[') && visible.starts_with('[')) {
         auto values = j::Array(full);
-        const auto shown = j::Array(visible);
+        std::set<std::string> shown;
+        for (const auto& value : j::Array(visible))
+          shown.insert(CanonicalDocument(value));
         std::erase_if(values, [&](const auto& value) {
-          return std::any_of(
-              shown.begin(), shown.end(),
-              [&](const auto& other) { return DocumentsEqual(value, other); });
+          return shown.contains(CanonicalDocument(value));
         });
         return j::Encode(values);
       }

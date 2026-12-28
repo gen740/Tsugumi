@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <set>
 
+#include "host/failure.hh"
 #include "host/layout_file.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/text.hh"
@@ -77,6 +78,32 @@ auto DecodeSourceBytes(const std::string& raw) -> std::string {
     out += static_cast<char>(json::UInt(n));
   return out;
 }
+// A source used to project an edit must come from one snapshot, including
+// when the daemon returns a short page in the middle of the file.
+auto ReadProjectSource(const SaveRead& read, const SaveBase& base,
+                       const std::string& path) -> std::string {
+  json::Members args{{"path", json::Quote(path)},
+                     {"at_rev", json::Quote(std::to_string(base.revision))},
+                     {"limit_bytes", "1048576"}};
+  if (const auto info = base.sources.find(path);
+      info != base.sources.end() && !info->second.hash.empty())
+    args["if_hash"] = json::Quote(info->second.hash);
+  std::string bytes;
+  for (;;) {
+    args["offset"] = std::to_string(bytes.size());
+    const auto page = read("project_file_read", args);
+    if (!page.contains("bytes"))
+      throw Failure(FailureCode::internal_error, "Expected a file page");
+    const auto chunk = DecodeSourceBytes(page.at("bytes"));
+    bytes += chunk;
+    if (json::Bool(json::Get(page, "eof"), true)) return bytes;
+    const auto next = json::Get(page, "next_offset");
+    if (chunk.empty() ||
+        (!next.empty() && json::UInt(json::String(next, next)) != bytes.size()))
+      throw Failure(FailureCode::unavailable, "Invalid file page offset");
+  }
+}
+
 auto SourcePatches::Project(std::string_view source,
                             const Tsugumi::RPC::PatchSourceT& patch) const
     -> const std::string& {

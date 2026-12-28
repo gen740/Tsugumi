@@ -9,7 +9,7 @@
 #include <thread>
 
 #include "agent/helpers.hh"
-#include "agent/providers.hh"
+#include "agent/provider.hh"
 #include "agent/text.hh"
 #include "agent/wire.hh"
 #include "host/enum_names.hh"
@@ -100,7 +100,7 @@ auto Turns::System(bool guide) -> std::string {
 }
 
 Turns::Turns(host::StateGate& gate, TurnHost host, ConversationStore& store,
-             Providers& selections, std::stop_source& stop, bool& stopping,
+             ProviderHost& selections, std::stop_source& stop, bool& stopping,
              Dependencies dependencies)
     : mutex(gate.mutex),
       host_access(std::move(host)),
@@ -782,9 +782,9 @@ auto Turns::Handle(const RequestIn& request, bool human,
         if (p->provider())
           p->provider()->UnPackTo(&selection);
         else
-          selection = providers->Selection(id);
+          selection = providers->selection(id);
         selection.purpose = Tsugumi::Service::ModelPurpose::summary;
-        auto config = providers->Resolve(selection);
+        auto config = providers->resolve(selection);
         auto messages = ThoughtInput(ParseMessages(c.messages));
         if (config.auth == ProviderAuth::None) {
           thought->End();

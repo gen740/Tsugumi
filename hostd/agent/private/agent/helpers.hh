@@ -22,7 +22,7 @@ class Settings;
 }
 namespace tsugumi::agent {
 struct ConversationStore;
-struct Providers;
+struct ProviderHost;
 struct ToolDispatch;
 struct Turns;
 struct Helpers {
@@ -34,7 +34,7 @@ struct Helpers {
     std::function<bool()> allow_unscoped = [] { return false; };
   };
   Helpers(host::StateGate& gate, ConversationStore& conversations,
-          Providers& providers, ToolDispatch& tools, Turns& turns,
+          ProviderHost& providers, ToolDispatch& tools, Turns& turns,
           Dependencies dependencies);
   static auto LastAnswer(const std::vector<Message>& messages) -> Message;
   static auto HelperResult(const std::string& output,
@@ -52,7 +52,7 @@ struct Helpers {
 
   std::recursive_mutex& mutex;
   ConversationStore* conversations;
-  Providers* providers;
+  ProviderHost* providers;
   ToolDispatch* tools;
   Turns* turns;
   Dependencies dependencies;

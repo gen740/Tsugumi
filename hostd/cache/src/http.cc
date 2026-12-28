@@ -14,6 +14,8 @@
 #include <map>
 #include <optional>
 
+#include "tsugumi/util/fd.hh"
+
 namespace tsugumi::cache {
 namespace {
 
@@ -188,17 +190,14 @@ auto Respond(Connection& connection, int status, std::string_view body,
 
 auto Send(Connection& connection, const Cache::File& file, bool head_only)
     -> void {
-  const int fd = ::open(file.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-  if (fd < 0) {
+  const Fd fd(::open(file.path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+  if (fd.value < 0) {
     Respond(connection, 404, "Not found", false, head_only);
     return;
   }
-  struct Close {
-    int fd;
-    ~Close() { ::close(fd); }
-  } close{fd};
   struct stat st{};
-  if (::fstat(fd, &st) != 0) throw std::runtime_error("Cannot read a file");
+  if (::fstat(fd.value, &st) != 0)
+    throw std::runtime_error("Cannot read a file");
   auto size = static_cast<uint64_t>(st.st_size);
   connection.Write("HTTP/1.1 200 OK\r\nContent-Type: " + file.content_type +
                    "\r\nContent-Length: " + std::to_string(size) + "\r\n\r\n");
@@ -208,7 +207,7 @@ auto Send(Connection& connection, const Cache::File& file, bool head_only)
   std::array<char, kRead> buffer;
   while (size > 0) {
     const auto n =
-        ::read(fd, buffer.data(),
+        ::read(fd.value, buffer.data(),
                static_cast<size_t>(std::min<uint64_t>(size, buffer.size())));
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) throw std::runtime_error("Cannot read a cache file");

@@ -127,91 +127,66 @@ auto MeasuredScene(const R::LayoutSceneT& scene) -> layout::Scene {
 
 auto layout_without_cards(const std::string& text,
                           const std::set<std::string>& gone) -> std::string {
-  using Object = schema::v::Mapping<schema::v::String, schema::Json>;
-  using hosq::json::GenericDom;
-  auto as = []<class S>(const GenericDom<>& value, S& out) {
-    if (auto err = schema::decode(value, out))
-      invalid_layout("layout: " + err->message);
+  auto root = schema::capture(text);
+  auto object = [](hosq::DomView value) {
+    if (!value.is<hosq::DomKind::Object>())
+      invalid_layout("layout: expected object");
+  };
+  auto array = [](hosq::DomRef value) -> hosq::DomArrayRef {
+    if (!value.exists()) return {};
+    if (auto items = value.as<hosq::DomKind::Array>()) return *items;
+    invalid_layout("layout: expected array");
+  };
+  auto string = [](hosq::DomView value) {
+    if (auto id = value.as<std::string>()) return *id;
+    invalid_layout("layout: expected string");
+  };
+  auto removed = [&](const std::string& key) {
+    return gone.contains(key.substr(0, key.find('/')));
   };
   bool changed = false;
-  // Where a key or id of a Card goes; nothing when its Card is gone.
-  auto follow = [&](const std::string& key) -> std::optional<std::string> {
-    auto card = key.substr(0, key.find('/'));
-    if (gone.count(card)) {
-      changed = true;
-      return std::nullopt;
-    }
-    return key;
-  };
-  auto cards_by_key = [&](const GenericDom<>& value) {
-    Object in, out;
-    as(value, in);
-    for (const auto& [key, entry] : in.value())
-      if (follow(key)) out.value().emplace_back(key, entry);
-    return schema::capture(schema::encode(out));
-  };
-  auto group_ids = [&](const GenericDom<>& value) {
-    schema::v::Array<schema::v::String> in, out;
-    as(value, in);
-    for (const auto& id : in.value())
-      if (auto to = follow(id)) out.value().push_back(*to);
-    return schema::capture(schema::encode(out));
-  };
-  auto group_outputs = [&](const GenericDom<>& value) {
-    schema::v::Array<Object> in, out;
-    as(value, in);
-    for (auto port : in.value()) {
-      bool kept = true;
-      for (auto& [name, field] : port) {
-        if (name != "card") continue;
-        schema::v::String id;
-        as(field, id);
-        if (auto to = follow(id.value()))
-          field = schema::string_value(*to);
-        else
-          kept = false;
-      }
-      if (kept) out.value().push_back(std::move(port));
-    }
-    return schema::capture(schema::encode(out));
-  };
-
-  Object root;
-  as(schema::capture(text), root);
-  for (auto& [field, value] : root.value()) {
-    if (field == "cards" || field == "boundaries") {
-      value = cards_by_key(value);
-    } else if (field == "notes") {
-      schema::v::Array<Object> notes;
-      as(value, notes);
-      for (auto& note : notes.value()) {
-        schema::v::String scope;
-        for (const auto& [name, member] : note)
-          if (name == "scope") as(member, scope);
-        std::erase_if(note.entries(), [&](const auto& member) {
-          if (member.first != "card") return false;
-          schema::v::String id;
-          as(member.second, id);
-          return !follow(scope.value().empty()
-                             ? id.value()
-                             : scope.value() + "/" + id.value());
-        });
-      }
-      value = schema::capture(schema::encode(notes));
-    } else if (field == "groups") {
-      schema::v::Array<Object> groups;
-      as(value, groups);
-      for (auto& group : groups.value())
-        for (auto& [name, member] : group) {
-          if (name == "cards")
-            member = group_ids(member);
-          else if (name == "outputs")
-            member = group_outputs(member);
-        }
-      value = schema::capture(schema::encode(groups));
+  object(root);
+  for (const auto* name : {"cards", "boundaries"}) {
+    auto cards = root[name];
+    if (!cards.exists()) continue;
+    object(cards);
+    std::vector<std::string> keys;
+    cards.view().for_each_pair([&](hosq::DomView key, hosq::DomView) {
+      auto id = string(key);
+      if (removed(id)) keys.push_back(std::move(id));
+    });
+    for (const auto& key : keys) changed |= cards.erase(key);
+  }
+  for (auto note : array(root["notes"])) {
+    object(note);
+    const auto scope = note.contains("scope") ? string(note["scope"]) : "";
+    if (note.contains("card")) {
+      const auto id = string(note["card"]);
+      if (removed(scope.empty() ? id : scope + "/" + id))
+        changed |= note.erase("card");
     }
   }
-  return changed ? schema::pretty_text(schema::encode(root)) : text;
+  for (auto group : array(root["groups"])) {
+    object(group);
+    for (const auto* name : {"cards", "outputs"}) {
+      auto list = group[name];
+      std::vector<size_t> indices;
+      size_t i = 0;
+      for (auto item : array(list)) {
+        if (std::string_view(name) == "cards") {
+          if (removed(string(item))) indices.push_back(i);
+        } else {
+          object(item);
+          if (item.contains("card") && removed(string(item["card"])))
+            indices.push_back(i);
+        }
+        ++i;
+      }
+      for (auto it = indices.rbegin(); it != indices.rend(); ++it)
+        changed |= list.erase(*it);
+    }
+  }
+  return changed ? schema::pretty_text(schema::text(root)) : text;
 }
 
 auto ValidateLayout(const std::string& text,

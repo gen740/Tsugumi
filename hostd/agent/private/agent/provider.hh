@@ -210,4 +210,17 @@ auto SerializeMessages(const std::vector<Message>& messages) -> std::string;
 auto ParseMessages(std::string_view json) -> std::vector<Message>;
 auto ValidToolArguments(std::string_view json) -> bool;
 
+// Selections contain no credentials. The host resolves them against current
+// settings when a turn, helper or summary needs a provider.
+struct ProviderHost {
+  std::function<Tsugumi::Service::ProviderSelectionT(const std::string&)>
+      selection;
+  std::function<ProviderConfig(const Tsugumi::Service::ProviderSelectionT&)>
+      resolve;
+
+  auto ForConversation(const std::string& id) const -> ProviderConfig {
+    return resolve(selection(id));
+  }
+};
+
 }  // namespace tsugumi::agent

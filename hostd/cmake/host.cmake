@@ -32,6 +32,7 @@ add_library(tsugumi_host_core STATIC
   ${PROJECT_SOURCE_DIR}/hostd/src/file_miss.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/project_edit.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/project_operations.cc
+  ${PROJECT_SOURCE_DIR}/hostd/src/project_session.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/document_edits.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/templates.cc
   ${PROJECT_SOURCE_DIR}/hostd/src/permission_kinds.cc

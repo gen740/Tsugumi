@@ -85,6 +85,40 @@ class AgentSavePolicy : public ::testing::Test {
     files["definitions/plan/_card.json"] = ::tsugumi::test::FixtureCodeCard();
   }
 };
+TEST_F(AgentSavePolicy, SourcePagesAdvanceByDecodedBytesAtOneRevision) {
+  auto base = Base();
+  base.sources["source"].hash = "expected";
+  int calls = 0;
+  const auto contents = ReadProjectSource(
+      [&](const auto& method, const auto& args) -> json::Members {
+        EXPECT_EQ(method, "project_file_read");
+        EXPECT_EQ(json::Text(args, "at_rev"), "7");
+        EXPECT_EQ(json::Text(args, "if_hash"), "expected");
+        if (calls++ == 0) {
+          EXPECT_EQ(args.at("offset"), "0");
+          return {{"bytes", R"({"base64":"YQA="})"},
+                  {"next_offset", "2"},
+                  {"eof", "false"}};
+        }
+        EXPECT_EQ(args.at("offset"), "2");
+        return {{"bytes", "[98]"}, {"eof", "true"}};
+      },
+      base, "source");
+  EXPECT_EQ(contents, std::string("a\0b", 3));
+  EXPECT_EQ(calls, 2);
+}
+
+TEST_F(AgentSavePolicy, SourcePagesRejectMissingOrInconsistentProgress) {
+  for (const auto& bytes : {"[]", "[97]"}) {
+    int calls = 0;
+    const SaveRead read = [&](const auto&, const auto&) -> json::Members {
+      if (calls++) return {{"bytes", "[]"}, {"eof", "true"}};
+      return {{"bytes", bytes}, {"next_offset", "0"}, {"eof", "false"}};
+    };
+    EXPECT_THROW(ReadProjectSource(read, Base(), "source"), Failure);
+  }
+}
+
 TEST_F(AgentSavePolicy, ImplementingADraftFillsOnlyAnEmptyDescription) {
   EXPECT_NO_THROW(Prepare({Implement()}));
   EXPECT_NO_THROW(

@@ -202,6 +202,27 @@ extension ProjectSession {
     return try await operate(.projectedits, body: body).rev ?? rev
   }
 
+  func hostDeclarations(_ field: String, scope: String) -> [JSONValue] {
+    let document = scope.isEmpty ? project : external(scope)?.project
+    return document?[field]?.array ?? []
+  }
+
+  func updateHostDeclaration(_ field: String, scope: String, name: String, value: JSONValue?) async throws {
+    _ = try await applyMutation { model in
+      var rows = model.hostDeclarations(field, scope: scope)
+      if let value {
+        if let index = rows.firstIndex(where: { $0["name"]?.string == name }) {
+          rows[index] = value
+        } else {
+          rows.append(value)
+        }
+      } else {
+        rows.removeAll { $0["name"]?.string == name }
+      }
+      model.setProjectField(field, rows.isEmpty ? nil : .array(rows), scope: scope)
+    }
+  }
+
   func setProjectField(_ name: String, _ value: JSONValue?, scope: String = "") {
     guard let before = scope.isEmpty ? project : external(scope)?.project else { return }
     var after = before

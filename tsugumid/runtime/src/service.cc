@@ -1341,6 +1341,20 @@ void Service::publish_delta(const Delta& delta, size_t notification_bytes) {
   server_->broadcast(std::move(n));
 }
 
+auto Service::require_base(std::optional<uint64_t> base_rev) const
+    -> DocumentPtr {
+  if (!base_rev)
+    throw Failed(FailureKind::invalid_request, "base_rev is required");
+  auto base = store_->current();
+  if (*base_rev != base->rev) {
+    auto failure = FailureData::make(FailureKind::revision_conflict,
+                                     "the document changed since base_rev");
+    failure.current_rev = base->rev;
+    throw Failed(failure);
+  }
+  return base;
+}
+
 void Service::check_at_rev(std::optional<uint64_t> at_rev,
                            const Document& doc) const {
   if (!at_rev) return;  // omitted: the latest revision
@@ -1474,11 +1488,6 @@ auto decode_changes(
   throw Failed(FailureKind::invalid_document, error.what());
 }
 
-auto require_base_rev(std::optional<uint64_t> base_rev) -> void {
-  if (!base_rev)
-    throw Failed(FailureKind::invalid_request, "base_rev is required");
-}
-
 auto RequireApprovedPermissions(
     const Resolution* before, const Resolution& after,
     const flatbuffers::Vector<flatbuffers::Offset<flatbuffers::String>>*
@@ -1525,15 +1534,8 @@ void Service::save(RequestIn& req) {
                      "the save was cancelled before committing");
     };
     check_cancelled();
-    require_base_rev(r->base_rev());
+    auto base = require_base(r->base_rev());
     auto changes = decode_changes(r->changes());
-    auto base = store_->current();
-    if (*r->base_rev() != base->rev) {
-      FailureData f = FailureData::make(FailureKind::revision_conflict,
-                                        "the document changed since base_rev");
-      f.current_rev = base->rev;
-      throw Failed(f);
-    }
     if (r->transfers())
       for (const auto* transfer : *r->transfers()) {
         ChangeIn change{};
@@ -1689,14 +1691,7 @@ void Service::reload(RequestIn& req) {
   std::string digest = request_digest(project_request(req));
   if (replay_or_join(req, op_id, "reload", digest)) return;
   try {
-    require_base_rev(r->base_rev());
-    auto base = store_->current();
-    if (*r->base_rev() != base->rev) {
-      FailureData f = FailureData::make(FailureKind::revision_conflict,
-                                        "the document changed since base_rev");
-      f.current_rev = base->rev;
-      throw Failed(f);
-    }
+    auto base = require_base(r->base_rev());
     if (auto active = scheduler_->active_status())
       throw Failed(FailureKind::busy, "a run is in progress",
                    {{"run_id", *active->run_id}});
@@ -1793,14 +1788,7 @@ void Service::version_checkout(RequestIn& req) {
   std::string digest = request_digest(project_request(req));
   if (replay_or_join(req, op_id, "checkout", digest)) return;
   try {
-    require_base_rev(r->base_rev());
-    auto base = store_->current();
-    if (*r->base_rev() != base->rev) {
-      FailureData f = FailureData::make(FailureKind::revision_conflict,
-                                        "the document changed since base_rev");
-      f.current_rev = base->rev;
-      throw Failed(f);
-    }
+    auto base = require_base(r->base_rev());
     if (store_->halted())
       throw Failed(FailureKind::persistence_failed,
                    "reopen the project to recover persistence");
@@ -1983,10 +1971,6 @@ void Service::cache_clear(RequestIn& req) {
           "cache cannot be cleared while external job results are pending");
     execution_service_
         ->clear();  // resident workers hold the builds being removed
-    {
-      std::lock_guard lock(worker_selection_mutex_);
-      resident_targets_.clear();
-    }
     const auto result = nix_->clear_cache();
     const auto roots = opts_.gcroots_dir.empty()
                            ? store_->state_dir() / "cache" / "gcroots"
@@ -2817,7 +2801,7 @@ auto Service::view_uuid(const flatbuffers::String& value) -> ViewUuid {
 }
 
 auto Service::view_control(
-    const ViewOrigin& origin, const std::vector<schema::CardView>& views,
+    const ViewOrigin& origin, const std::vector<BuiltView>& views,
     const std::weak_ptr<WorkerProc::ViewReceiver>& endpoint,
     const WorkerViewRequest& request) -> WorkerViewReply {
   WorkerViewReply reply{.request_id = request.request_id};
@@ -2861,18 +2845,18 @@ auto Service::view_control(
       const bool place = flags & TSUGUMI_VIEW_PLACE;
       const float x = place ? request.x : 0, y = place ? request.y : 0;
       const auto matches = [&](const auto& view) {
-        return *view.name == request.view;
+        return view.name == request.view;
       };
       const auto found = std::ranges::find_if(views, matches);
       if (found == views.end() ||
           std::ranges::find_if(
               std::ranges::subrange(std::next(found), views.end()), matches) !=
               views.end() ||
-          (*found->type != "html" && *found->type != "dawn"))
+          (found->type != "html" && found->type != "dawn"))
         return reply;
       auto blob = ViewBlob::open(
-          *found->blob, packed_builds_ ? packed_builds_->resources
-                                       : stdfs::path(NixStore::store_dir()));
+          found->blob, packed_builds_ ? packed_builds_->resources
+                                      : stdfs::path(NixStore::store_dir()));
       lock.lock();
       if (view_run_ != origin.run_id || reuse() || !blob) return reply;
       do {
@@ -2882,10 +2866,10 @@ auto Service::view_control(
           origin.run_id,
           open_views_.end(),
           std::move(blob),
-          view_opened_note(view_text(reply.session), origin.card, request.view,
-                           *found->type == "dawn" ? D::ViewType::dawn
-                                                  : D::ViewType::html,
-                           request.mode, width, height, flags, x, y),
+          view_opened_note(
+              view_text(reply.session), origin.card, request.view,
+              found->type == "dawn" ? D::ViewType::dawn : D::ViewType::html,
+              request.mode, width, height, flags, x, y),
           {},
           {}};
       opening.mode = request.mode;

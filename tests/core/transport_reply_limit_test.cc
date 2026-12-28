@@ -1,5 +1,4 @@
-// A reply over the connection's frame limit becomes a Failure for that
-// request, and the connection keeps serving the next one.
+// Ordering, coalescing and reply limits on the transport's output queue.
 #include <gtest/gtest.h>
 #include <unistd.h>
 
@@ -10,7 +9,9 @@
 #include "host/wire_endpoint.hh"
 #include "tsugumi/client/client.hh"
 #include "tsugumi/protocol/agent_generated.h"
+#include "tsugumi/rpc/frame.hh"
 #include "tsugumi/rpc/lanes.hh"
+#include "tsugumi/rpc/unix_socket.hh"
 
 namespace tsugumi::test {
 namespace {
@@ -19,6 +20,62 @@ namespace A = Tsugumi::Agent;
 namespace S = Tsugumi::Service;
 
 constexpr uint32_t kLimit = 4096;
+
+TEST(TransportNotes, ReplacesInPlaceAndForgetsSentOrClearedKeys) {
+  struct Sink : RequestSink {
+    std::promise<ConnId> connected;
+    auto hello(const RequestIn& request)
+        -> std::pair<std::string, bool> override {
+      connected.set_value(request.conn);
+      return {"ready", true};
+    }
+    void dispatch(RequestIn) override {}
+    void disconnected(ConnId) override {}
+  } sink;
+  ServerOptions options;
+  options.unix_path = (std::filesystem::temp_directory_path() /
+                       ("notes-" + std::to_string(::getpid())))
+                          .string();
+  options.codec.inspect = [](auto, auto) { return FrameInfo{1, true}; };
+  options.codec.completed = [](auto) { return 0; };
+  TransportServer server(options, &sink);
+  server.start();
+  const auto address = unix_socket::Address(options.unix_path);
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  ASSERT_GE(fd, 0);
+  const timeval timeout{5, 0};
+  ASSERT_EQ(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout),
+            0);
+  ASSERT_EQ(::connect(fd, reinterpret_cast<const sockaddr*>(&address),
+                      sizeof address),
+            0);
+  rpc::frame::Write(fd, "hello", kLimit);
+  ASSERT_EQ(rpc::frame::Read(fd, kLimit), "ready");
+  const auto id = sink.connected.get_future().get();
+  auto send = [&](std::string key, std::string value) {
+    PendingMessage note;
+    note.coalesce_key = std::move(key);
+    note.build = [value](const PendingMessage::Emit& emit) { emit(value); };
+    server.send_note(id, std::move(note));
+  };
+  // One ordered action guarantees all replacements precede the first write.
+  server.ordered(id, [&] {
+    send("x", "stale");
+    server.send(id, "reply");
+    server.clear_notes(id);
+    send("x", "early");
+    send("y", "other");
+    send("x", "latest");
+    send("", "first final");
+    send("", "second final");
+  });
+  for (auto value : {"reply", "latest", "other", "first final", "second final"})
+    EXPECT_EQ(rpc::frame::Read(fd, kLimit), value);
+  server.ordered(id, [&] { send("x", "again"); });
+  EXPECT_EQ(rpc::frame::Read(fd, kLimit), "again");
+  ::close(fd);
+  server.stop();
+}
 
 // Replies to a ToolCallRequest with a text as long as its arguments ask.
 class EchoSink final : public RequestSink {

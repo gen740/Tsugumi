@@ -67,7 +67,7 @@ host-private virtiofs parent on the Mac.
 
 ## Worker selection
 
-The core considers available workers whose sandbox, grants and resource limits support the Card. The local worker comes first, followed by authorized external workers in registration order. Without a probe, the core takes the first free eligible worker and preserves an eligible resident worker’s affinity. See [target systems](#target-systems) for native and emulated execution.
+The core considers available workers whose sandbox, grants and resource limits support the Card. The local worker comes first, followed by authorized external workers in registration order. Without a probe, the core takes the first free eligible worker. A Card with `reuseWorker` is eligible only on the local worker, which manages the process for that run. See [target systems](#target-systems) for native and emulated execution.
 
 A Code Card can return a `probe` derivation from `default.nix`. For example, with `pkgs` imported from the Card's locked package set:
 
@@ -98,7 +98,7 @@ Within the same core life, restoring the same registration and journal resumes p
 
 ## Target systems
 
-- A Card lists the Nix systems it works on in **Systems** in its settings (`"systems": ["aarch64-linux", "x86_64-linux"]` in `_card.json`). A worker whose native system is in the list builds and runs the Card natively; any other worker builds and runs the first entry under an emulator, for example `["x86_64-linux"]` for software with no aarch64 build. The worker is chosen without regard to the list. nixpkgs is imported for that system, and the kernel runs its binaries with an emulator registered with binfmt_misc.
+- A Card lists the Nix systems it works on in **Systems** in its settings (`"systems": ["aarch64-linux", "x86_64-linux"]` in `_card.json`). Dependency inspection and execution both choose a worker’s native system if listed, otherwise the first entry. The worker must support that system. The core checks a remote worker’s live capabilities before preparing a job and passes the same instance and target system to the runner. For an emulated target, nixpkgs is imported for that system and the kernel runs its binaries with an emulator registered with binfmt_misc.
   - **Mac (the shared VM):** Rosetta when it is installed on the Mac. qemu (`qemu-user` from cache.nixos.org) only when asked for with `TSUGUMI_VM_X86=qemu`, for a Mac without Rosetta or to try the qemu path. The app never installs Rosetta itself.
   - **Linux:** whatever the system registered, such as `boot.binfmt.emulatedSystems` on NixOS (with Nix's `extra-platforms`).
 - Every Code Card is a `lib/card.so` loaded by a worker, so the Card's build plan also holds a worker for the selected system, built by the core from its own nixpkgs pin, and the kernel runs it under the emulator. The worker and Card use the same target runtime libraries. It is built once per nixpkgs and system, under emulation the first time, and reused from the store after that by every such Card, whichever emulator built it.

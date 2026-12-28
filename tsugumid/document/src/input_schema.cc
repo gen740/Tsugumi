@@ -39,10 +39,8 @@ auto generated_input_schema(const Resolution& graph, const Node& node)
   bool uses_collected = false;
   int field_id = 0;
   for (const auto& port : node.inputs) {
-    const auto wire = std::ranges::find_if(graph.edges, [&](const Edge& edge) {
-      return edge.to == dest && edge.to_port == port.name;
-    });
-    if (wire == graph.edges.end()) continue;
+    const auto* wire = graph.input_edge(dest, port.name);
+    if (!wire) continue;
     const auto letter = [](char c) {
       return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
     };
@@ -58,10 +56,8 @@ auto generated_input_schema(const Resolution& graph, const Node& node)
     const auto& producer = graph.nodes[wire->from];
     const bool collect = producer.kind == CardType::Collect;
     if (collect) {
-      for (const auto& member : graph.edges) {
-        if (member.to != wire->from) continue;
+      for (const auto& member : graph.incoming(wire->from))
         add_candidates(graph, member.from, member.from_port, candidates);
-      }
     } else {
       add_candidates(graph, wire->from, wire->from_port, candidates);
     }

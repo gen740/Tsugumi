@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "tsugumi/protocol/worker_generated.h"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
@@ -362,10 +363,7 @@ auto import_remote_result(
     const int fd =
         ::open(staged.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) throw std::runtime_error("cannot open downloaded artifacts");
-    struct Close {
-      int fd;
-      ~Close() { ::close(fd); }
-    } close{fd};
+    const Fd close{fd};
     fs::OutputBudget budget{job->output_limit_bytes, job->output_limit_entries};
     auto moved = declared.begin();
     try {

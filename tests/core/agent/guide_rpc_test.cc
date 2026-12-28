@@ -2,8 +2,6 @@
 #include <flatbuffers/idl.h>
 
 #include <algorithm>
-#include <hosq/hosq.hh>
-#include <hosq/json/dom.hh>
 #include <map>
 #include <regex>
 #include <set>
@@ -11,28 +9,20 @@
 #include "fixture.hh"
 #include "host/enum_names.hh"
 #include "tsugumi/protocol/guide_script_generated.h"
+#include "tsugumi/util/json.hh"
 
 namespace tsugumi::test {
 namespace {
-using Dom = hosq::json::GenericDom<>;
-using Json = hosq::Elem<hosq::decode::json_dom<> | hosq::store::assign,
-                        hosq::encode::json_dom>;
-namespace v = hosq::types::value;
 namespace G = Tsugumi::GuideScript;
-auto Parse(std::string_view raw) -> Dom {
-  Dom d;
-  if (auto e = d.assign(raw)) throw std::runtime_error(std::string(e.detail));
-  return d;
+auto Parse(std::string_view raw) -> hosq::Dom { return schema::capture(raw); }
+auto Array(hosq::DomView d, std::string_view path) -> hosq::DomArrayView {
+  auto value = schema::lookup(d, path);
+  if (!value.exists()) return {};
+  return value.as<hosq::DomArrayView>().value();
 }
-auto Array(const Dom& d, std::string_view path) -> std::vector<Dom> {
-  v::Array<Json> value;
-  if (!d[path].exists()) return {};
-  if (auto e = d[path].decode_into(value))
-    throw std::runtime_error(std::string(e.detail));
-  return value.value();
-}
-auto String(const Dom& d, std::string_view path = "") -> std::string {
-  return d[path].exists() ? JsonString(d.source(), path) : "";
+auto String(hosq::DomView d, std::string_view path = "") -> std::string {
+  auto value = schema::lookup(d, path);
+  return value.exists() ? value.as<std::string>().value() : "";
 }
 auto State(const Reply& r) -> H::GuideStateT {
   if (!r.Code().empty())

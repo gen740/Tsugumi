@@ -6,7 +6,7 @@
 #include <set>
 
 #include "../agent_fixture_server.hh"
-#include "agent/providers.hh"
+#include "agent/provider.hh"
 #include "agent/store.hh"
 #include "host/conversation_host.hh"
 #include "host/decisions.hh"
@@ -89,6 +89,21 @@ TEST(HostComponents, RetiringTheSettingsDatabaseLeavesOnlyNewKeysUsable) {
   store.db.exec("INSERT INTO secrets VALUES('desktop:anthropic','new-key')");
   EXPECT_EQ(resolve().credential, "new-key");
 }
+TEST(HostComponents, SaveLocksFollowActiveProjectsOnly) {
+  TemporaryDirectory directory;
+  host::HostStore store(directory.path);
+  host::StateGate gate;
+  host::ProjectRegistry registry(gate, store.db, {});
+  std::weak_ptr<std::mutex> prior;
+  {
+    const auto first = registry.SaveMutex("first");
+    prior = first;
+    EXPECT_EQ(first, registry.SaveMutex("first"));
+    EXPECT_NE(first, registry.SaveMutex("second"));
+  }
+  EXPECT_TRUE(prior.expired());
+}
+
 TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   namespace A = Tsugumi::Agent;
   TemporaryDirectory directory;
@@ -470,22 +485,23 @@ TEST(HostComponents, ProvidersKeepConversationSelectionsAndHelperProfiles) {
   host::StateGate gate;
   host::Credentials credentials{gate, store.db, {}};
   host::Settings settings(directory.path, credentials, nullptr);
-  agent::Providers providers(gate, host::ProviderHostFor(store.db, settings));
+  auto providers = host::ProviderHostFor(store.db, settings);
   std::lock_guard lock(gate.mutex);
-  EXPECT_TRUE(providers.Selection("absent").profile.empty());
+  EXPECT_TRUE(providers.selection("absent").profile.empty());
   const Tsugumi::Service::ProviderSelectionT selection{.profile = "alternate",
       .provider_id = Tsugumi::Service::ProviderId::fixture,
       .model = "selected"};
-  providers.Configure("conversation", selection);
-  EXPECT_EQ(providers.Selection("conversation"), selection);
+  host::ConfigureProvider(store.db, "conversation", selection);
+  EXPECT_EQ(providers.selection("conversation"), selection);
   const auto config = providers.ForConversation("conversation");
   EXPECT_EQ(config.auth, agent::ProviderAuth::None);
   EXPECT_EQ(config.model, "selected");
-  providers.Configure(
-      "other", {.provider_id = Tsugumi::Service::ProviderId::fixture});
-  EXPECT_TRUE(providers.Selection("other").profile.empty());
+  host::ConfigureProvider(
+      store.db, "other",
+      {.provider_id = Tsugumi::Service::ProviderId::fixture});
+  EXPECT_TRUE(providers.selection("other").profile.empty());
   EXPECT_EQ(providers.ForConversation("other").model, "fixture");
-  EXPECT_EQ(providers.Selection("conversation"), selection);
+  EXPECT_EQ(providers.selection("conversation"), selection);
 }
 TEST(HostComponents,
      RegistryKeepsEnvironmentRegistrationAtomicAndRetainsLocations) {

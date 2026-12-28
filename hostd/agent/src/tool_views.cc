@@ -11,9 +11,28 @@
 #include <set>
 
 #include "agent/lenient_json.hh"
+#include "agent/tool_images.hh"
+#include "host/agent_policy.hh"
 #include "host/save.hh"
 
 namespace tsugumi::agent {
+auto ToolFailure(FailureCode kind, const std::string& message) -> std::string {
+  return json::Encode(json::Members{
+      {"reply", json::Quote("Failure")},
+      {"value", json::Encode(json::Members{
+                    {"kind", json::Quote(host::FailureName(kind))},
+                    {"diagnostic", json::Quote(message)},
+                    {"args", "[]"}})}});
+}
+
+auto ToolOutput(std::string_view raw, bool error,
+                std::vector<std::string> resources) -> ToolResult {
+  auto split = SplitToolImages(raw);
+  split.text = host::AgentReferences(split.text);
+  return {std::move(split.text), error, std::move(split.images),
+          std::move(resources)};
+}
+
 namespace {
 // What these views read is the core's reply: it is read as JSON directly.
 

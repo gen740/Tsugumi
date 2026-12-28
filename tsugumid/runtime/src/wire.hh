@@ -10,7 +10,23 @@
 #include "tsugumi/protocol/tsugumi_generated.h"
 #include "tsugumi/workerd/value_wire.hh"
 
+namespace tsugumi {
+struct Note;
+}
+
 namespace tsugumi::wire {
+
+Note status_note(const RunStatusData& status, bool accepted);
+Note card_note(InvocationSummaryData summary);
+Note batch_note(const RunBatchData& batch);
+Note checkpoint_note(const CheckpointData& checkpoint);
+Note finished_note(const RunSummaryData& summary);
+Note log_note(const LogEnd& end);
+Note timeline_note(const std::string& run_id, const CardPath& card,
+                   uint64_t invocation, Phase phase, uint32_t lane,
+                   int64_t start, std::optional<int64_t> end);
+auto run_receipt(const std::string& op_id, const RunStatusData& status)
+    -> std::string;
 
 namespace R = Tsugumi::RPC;
 // Validates a CardPath from the wire: non-empty, valid ids. Throws Failed.
@@ -35,7 +51,12 @@ Off<R::RunStatus> run_status(
     FBB& b, const RunStatusData& s,
     const std::vector<InvocationSummaryData>& active = {});
 Off<R::RunSummary> run_summary(FBB& b, const RunSummaryData& s);
-Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s);
+Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s,
+                                     Off<flatbuffers::String> run = {});
+auto invocation_page(uint64_t request_id,
+                     const std::vector<InvocationSummaryData>& rows,
+                     const std::vector<RunBatchData>& batches,
+                     const std::string& cursor = {}) -> std::string;
 auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch>;
 auto checkpoint(FBB& b, const CheckpointData& c) -> Off<R::CheckpointReached>;
 // Finishes a reply Message.

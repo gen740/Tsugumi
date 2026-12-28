@@ -4,86 +4,12 @@
 #include <cmath>
 #include <stdexcept>
 
-#include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/json_schema.hh"
+#include "tsugumi/util/json_spans.hh"
 
 namespace tsugumi::schema {
 
 namespace detail {
-
-// CompactWriter retains the prefix up to the failed value, but hosq's encoder
-// does not attach a field path to its error. Read only that prefix on failure;
-// successful encodes do not pay for a second traversal or retain paths.
-auto encoding_failure(std::string_view type, std::string_view partial,
-                      const hosq::Error& error) -> std::string {
-  struct Frame {
-    std::string path;
-    bool object;
-    bool key = true;
-    std::string member;
-    size_t index = 0;
-  };
-  std::vector<Frame> stack;
-  auto path = [&]() -> std::string {
-    if (stack.empty()) return "$";
-    const auto& f = stack.back();
-    if (!f.object) return f.path + "[" + std::to_string(f.index) + "]";
-    return f.path + (f.key ? "[key " + std::to_string(f.index) + "]"
-                           : "[" + f.member + "]");
-  };
-  auto consumed = [&] {
-    if (stack.empty()) return;
-    auto& f = stack.back();
-    ++f.index;
-    f.key = f.object;
-  };
-  size_t i = 0;
-  while (i < partial.size()) {
-    const char c = partial[i];
-    if (c == '{' || c == '[') {
-      stack.push_back({path(), c == '{', true, {}, 0});
-      ++i;
-    } else if (c == '}' || c == ']') {
-      if (stack.empty()) break;
-      stack.pop_back();
-      consumed();
-      ++i;
-    } else if (c == '"') {
-      const size_t begin = i++;
-      while (i < partial.size() && partial[i] != '"')
-        i += partial[i] == '\\' ? 2 : 1;
-      if (i >= partial.size()) break;
-      ++i;
-      if (!stack.empty() && stack.back().object && stack.back().key) {
-        stack.back().member = partial.substr(begin, i - begin);
-        stack.back().key = false;
-      } else {
-        consumed();
-      }
-    } else if (c == ',' || c == ':' || c == ' ' || c == '\n' || c == '\r' ||
-               c == '\t') {
-      ++i;
-    } else {
-      while (i < partial.size() && partial[i] != ',' && partial[i] != '}' &&
-             partial[i] != ']')
-        ++i;
-      consumed();
-    }
-  }
-  std::string message = "JSON encoding failed: " + std::string(type) + " at " +
-                        path() + ": " + describe(error);
-  std::string line;
-  for (const unsigned char c : message) {
-    if (c < 0x20 || c == 0x7f) {
-      constexpr char hex[] = "0123456789abcdef";
-      line += "\\u00";
-      line += hex[c >> 4];
-      line += hex[c & 15];
-    } else {
-      line += static_cast<char>(c);
-    }
-  }
-  return line;
-}
 
 std::string describe(const hosq::Error& e) {
   if (e.code == hosq::ErrorCode::unknown_member && !e.path.empty() &&
@@ -116,87 +42,88 @@ std::string describe(const hosq::Error& e) {
   return msg;
 }
 
-std::optional<DecodeError> validate(std::string_view text,
-                                    hosq::json::GenericDom<>& dom) {
-  auto e = dom.assign(std::string(text));
-  if (e) return DecodeError{describe(e), e.offset};
+}  // namespace detail
+
+auto validate(std::string_view text) -> std::optional<DecodeError> {
+  hosq::Document<> doc;
+  return decode(text, doc);
+}
+
+auto parse(std::string_view text, hosq::Dom& out)
+    -> std::optional<DecodeError> {
+  hosq::Document<> doc;
+  if (auto error = decode(text, doc)) return error;
+  out = std::move(*doc);
   return std::nullopt;
 }
 
-}  // namespace detail
-
-std::string text(const hosq::json::GenericDom<>& value) {
-  return std::string(value[""].source());
-}
-
-namespace {
-// A number's value, whatever its spelling: 20, 20.0 and 2e1 are the same.
-// Integers keep their digits; other numbers are the shortest text of their
-// double, written as an integer when they are one.
-auto canonical_number(std::string_view raw) -> std::string {
-  if (raw.empty() || !(raw.front() == '-' || (raw.front() >= '0' &&
-                                              raw.front() <= '9')))
-    return std::string(raw);  // true, false, null
-  if (raw.find_first_of(".eE") == std::string_view::npos)
-    return raw == "-0" ? "0" : std::string(raw);
-  double value = 0;
-  const auto [end, ec] =
-      std::from_chars(raw.data(), raw.data() + raw.size(), value);
-  if (ec != std::errc() || end != raw.data() + raw.size())
-    return std::string(raw);
-  if (value == 0) return "0";
-  if (std::trunc(value) == value && std::abs(value) < 9007199254740992.0)
-    return std::to_string(static_cast<int64_t>(value));
-  char buffer[64];
-  const auto [out, error] = std::to_chars(buffer, buffer + sizeof buffer, value);
-  return error == std::errc() ? std::string(buffer, out) : std::string(raw);
-}
-}  // namespace
-
-auto canonical_text(const hosq::json::GenericDom<>& value) -> std::string {
-  const auto raw = value[""].source();
-  switch (raw.front()) {
-    case '{': {
-      v::Mapping<v::String, Json> object;
-      if (auto error = decode(value, object))
-        throw std::runtime_error(error->message);
-      json::Members sorted;
-      for (const auto& [key, child] : object.value())
-        sorted.emplace(key, canonical_text(child));
-      return json::Encode(sorted);
-    }
-    case '[': {
-      v::Array<Json> array;
-      if (auto error = decode(value, array))
-        throw std::runtime_error(error->message);
-      std::vector<std::string> items;
-      items.reserve(array.value().size());
-      for (const auto& child : array.value())
-        items.push_back(canonical_text(child));
-      return json::Encode(items);
-    }
-    case '"': {
-      v::String string;
-      if (auto error = decode(value, string))
-        throw std::runtime_error(error->message);
-      return encode(string);
-    }
-    default:
-      return canonical_number(raw);
-  }
-}
-
-hosq::json::GenericDom<> capture(std::string_view json_text) {
-  hosq::json::GenericDom<> dom;
-  if (auto e = dom.assign(std::string(json_text)))
-    throw std::runtime_error("invalid JSON value: " + detail::describe(e));
+auto capture(std::string_view text) -> hosq::Dom {
+  hosq::Dom dom;
+  if (auto error = parse(text, dom))
+    throw std::runtime_error("invalid JSON value: " + error->message);
   return dom;
 }
 
-hosq::json::GenericDom<> string_value(const std::string& s) {
-  v::String str;
-  str.value() = s;
-  return capture(encode(str));
+auto lookup(hosq::DomView node, std::string_view pointer) -> hosq::DomView {
+  while (!pointer.empty() && node.exists()) {
+    if (pointer.front() != '/') return {};
+    pointer.remove_prefix(1);
+    const auto part = pointer.substr(0, pointer.find('/'));
+    pointer.remove_prefix(part.size());
+    if (node.is<hosq::DomKind::Array>()) {
+      if (part.empty() || (part.size() > 1 && part.front() == '0')) return {};
+      size_t index;
+      const auto end = part.data() + part.size();
+      auto [next, ec] = std::from_chars(part.data(), end, index);
+      if (ec != std::errc() || next != end) return {};
+      node = node[index];
+    } else if (!part.contains('~')) {
+      node = node[part];
+    } else {
+      std::string key;
+      for (size_t i = 0; i < part.size(); ++i) {
+        if (part[i] != '~')
+          key += part[i];
+        else if (++i == part.size())
+          return {};
+        else if (part[i] == '0')
+          key += '~';
+        else if (part[i] == '1')
+          key += '/';
+        else
+          return {};
+      }
+      node = node[key];
+    }
+  }
+  return node;
+}
+
+auto text(hosq::DomView value) -> std::string { return encode(value); }
+
+auto canonical_text(hosq::DomView value) -> std::string {
+  if (value.is<hosq::DomKind::Object>()) {
+    json::Members sorted;
+    value.for_each_pair([&](hosq::DomView key, hosq::DomView child) {
+      sorted.emplace(*key.as<std::string>(), canonical_text(child));
+    });
+    return json::Encode(sorted);
+  }
+  if (auto array = value.as<hosq::DomKind::Array>()) {
+    std::vector<std::string> items;
+    items.reserve(array->size());
+    for (auto child : *array) items.push_back(canonical_text(child));
+    return json::Encode(items);
+  }
+  // Normalize 20.0 and 2e1 to 20. Never round integer nodes through double.
+  if (auto n = value.as<hosq::DomKind::Double>(); n && std::isfinite(*n)) {
+    if (std::trunc(*n) == *n && std::abs(*n) < 9007199254740992.0)
+      return std::to_string(static_cast<int64_t>(*n));
+    char buffer[64];
+    auto [end, error] = std::to_chars(buffer, buffer + sizeof buffer, *n);
+    if (error == std::errc()) return std::string(buffer, end);
+  }
+  return text(value);
 }
 
 std::string pretty_text(std::string_view compact) {
@@ -248,3 +175,59 @@ std::string pretty_text(std::string_view compact) {
 }
 
 }  // namespace tsugumi::schema
+
+namespace tsugumi::json {
+
+auto Quote(std::string_view value) -> std::string {
+  schema::v::String v;
+  v.value() = value;
+  return schema::encode(v);
+}
+
+auto String(std::string_view raw, std::string fallback) -> std::string {
+  hosq::Document<schema::v::String> doc;
+  if (schema::decode(raw, doc)) return fallback;
+  return std::string(doc->value());
+}
+
+auto Bool(std::string_view raw, bool fallback) -> bool {
+  hosq::Document<schema::v::Bool> doc;
+  return schema::decode(raw, doc) ? fallback : doc->value();
+}
+
+auto UInt(std::string_view raw, uint64_t fallback) -> uint64_t {
+  hosq::Document<schema::v::Uint64> doc;
+  return schema::decode(raw, doc) ? fallback : doc->value();
+}
+
+namespace {
+auto Children(std::string_view raw, std::string path, char kind)
+    -> std::vector<Span> {
+  const auto expected = kind == '{' ? "object" : "array";
+  if (auto error = schema::validate(raw))
+    throw DecodeFailure(std::move(path), expected, error->message);
+  auto node = Spans(raw).Value(1);
+  if (node.kind != kind)
+    throw DecodeFailure(std::move(path), expected, "wrong JSON type");
+  return std::move(node.children);
+}
+}  // namespace
+
+auto Object(std::string_view raw, std::string path) -> Members {
+  Members out;
+  for (auto& item : Children(raw, std::move(path), '{'))
+    out.emplace(std::move(item.key),
+                raw.substr(item.start, item.end - item.start));
+  return out;
+}
+
+auto Array(std::string_view raw, std::string path) -> std::vector<std::string> {
+  auto items = Children(raw, std::move(path), '[');
+  std::vector<std::string> out;
+  out.reserve(items.size());
+  for (auto& item : items)
+    out.emplace_back(raw.substr(item.start, item.end - item.start));
+  return out;
+}
+
+}  // namespace tsugumi::json

@@ -1,11 +1,11 @@
-// An owned file descriptor of the remote worker, closed when it goes away.
+// Owns a POSIX descriptor. Moving transfers responsibility for closing it.
 #pragma once
 
 #include <unistd.h>
 
 #include <utility>
 
-namespace tsugumi::workerd {
+namespace tsugumi {
 
 struct Fd {
   int value = -1;
@@ -19,4 +19,4 @@ struct Fd {
   }
 };
 
-}  // namespace tsugumi::workerd
+}  // namespace tsugumi

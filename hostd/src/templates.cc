@@ -1,6 +1,9 @@
 #include "host/templates.hh"
 
 #include "host/layout_file.hh"
+#include "host/agent_exclude.hh"
+#include "host/project_edit.hh"
+#include <mutex>
 
 #include <unistd.h>
 
@@ -342,8 +345,46 @@ auto HostTemplateNames(const f::path& store, const TemplatePathCheck& check)
   return names;
 }
 
+auto ListTemplates(const f::path& store, const SaveBase& base,
+                   const AgentExclude* excluded) -> H::TemplateListT {
+  auto visible = [&](const auto& path) {
+    return !excluded || !excluded->Contains(path);
+  };
+  H::TemplateListT result;
+  auto entry = [&](H::TemplateStore store, const auto& name) {
+    auto item = std::make_unique<H::TemplateEntryT>();
+    item->store = store;
+    item->name = name;
+    result.entries.push_back(std::move(item));
+  };
+  std::set<std::string> names;
+  std::set<std::string> hidden;
+  for (const auto& path : host::ProjectPaths(base)) {
+    if (!path.starts_with("templates/")) continue;
+    const auto relative = std::string_view(path).substr(10);
+    const auto slash = relative.find('/');
+    if (slash == std::string_view::npos) continue;
+    const std::string name(relative.substr(0, slash));
+    if (!host::TemplateName(name)) continue;
+    if (!visible(path)) hidden.insert(name);
+    const auto card = relative.substr(slash + 1);
+    if (card.ends_with("/_card.json") && card.find('/') == card.rfind('/'))
+      names.insert(name);
+  }
+  for (const auto& name : names)
+    if (!hidden.contains(name) && visible("templates/" + name))
+      entry(H::TemplateStore::Project, name);
+  host::TemplatePathCheck check;
+  if (excluded) check = [&](const auto& path) { excluded->Check(path); };
+  for (const auto& name : host::HostTemplateNames(store, check))
+    entry(H::TemplateStore::Host, name);
+  return result;
+}
+
 auto AddHostTemplate(const f::path& store, const std::string& name,
                      const DocumentTemplate& contents) -> void {
+  static std::mutex publish;
+  std::lock_guard lock(publish);
   f::create_directories(store);
   if (!f::is_directory(f::symlink_status(store)))
     throw Failure(FailureCode::invalid_path,

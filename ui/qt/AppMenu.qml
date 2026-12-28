@@ -125,7 +125,7 @@ MenuBar {
     }
     Menu {
         title: "Workflow"
-        Command { label: "ワークフローを実行"; keys: "Ctrl+R"; available: bar.host.canRun; onInvoke: bar.session.requestRun(false) }
+        Command { label: "ワークフローを実行"; keys: "Ctrl+R"; available: bar.host.canRun; onInvoke: bar.session.requestRun(bar.host.experiment) }
         Command { label: "記録済みの入出力を再利用して実行"; available: bar.host.canRun; onInvoke: bar.session.requestRun(true) }
         Command { label: "実行を停止"; keys: "Ctrl+."; available: bar.session.active && !bar.session.busy; onInvoke: bar.session.cancelRun() }
         Command { label: "版の履歴…"; keys: "Ctrl+Alt+Y"; available: bar.project && bar.session.canConnect; onInvoke: bar.host.actions.versions() }

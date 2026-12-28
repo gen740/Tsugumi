@@ -20,28 +20,22 @@
 #include "nix_eval.hh"
 #include "tsugumi/util/crypto.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json.hh"
 
 namespace tsugumi {
 namespace {
 
 struct BuildPlan {
-  schema::Opt<"product", schema::Json> product;
-  schema::Opt<"executionList", schema::v::Bool> execution_list;
-  schema::Opt<"gate", schema::v::String> gate;
-  schema::Opt<"error", schema::v::String> error;
-  schema::Opt<"log", schema::v::String> log;
-  schema::Opt<"cached", schema::v::Bool> cached;
+  hosq::Optional<"product", schema::CardPlan> product;
+  hosq::Optional<"executionList", schema::v::Bool> execution_list;
+  hosq::Optional<"gate", schema::v::String> gate;
+  hosq::Optional<"error", schema::v::String> error;
+  hosq::Optional<"log", schema::v::String> log;
+  hosq::Optional<"cached", schema::v::Bool> cached;
   // The CPU time a real build would report for the derivations it built.
-  schema::Opt<"buildCpuMs", schema::v::Uint64> build_cpu_ms;
-  schema::Opt<"closure", schema::v::Array<schema::v::String>> closure;
+  hosq::Optional<"buildCpuMs", schema::v::Uint64> build_cpu_ms;
+  hosq::Optional<"closure", schema::v::Array<schema::v::String>> closure;
   // Run list labels, one per implementation ("" for none); default: none.
-  schema::Opt<"labels", schema::v::Array<schema::v::String>> labels;
-};
-
-struct ViewsOnlyPlan {
-  schema::Opt<"runs", schema::v::Array<schema::v::String>> runs;
-  schema::Opt<"views", schema::v::Array<schema::Obj<schema::CardView>>> views;
+  hosq::Optional<"labels", schema::v::Array<schema::v::String>> labels;
 };
 
 auto check_interrupted(const NixCall& call) -> void {
@@ -51,7 +45,7 @@ auto check_interrupted(const NixCall& call) -> void {
     throw NixInterrupted(true, "mock build exceeded its deadline");
 }
 
-auto valid_gate(const std::string& name) -> bool {
+auto valid_gate(std::string_view name) -> bool {
   return !name.empty() &&
          std::all_of(name.begin(), name.end(), [](unsigned char c) {
            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -59,39 +53,30 @@ auto valid_gate(const std::string& name) -> bool {
          });
 }
 
-auto plan_text(const BuildPlan& plan, const NixCall& call, NixResult& result)
+auto plan_text(BuildPlan& plan, const NixCall& call, NixResult& result)
     -> std::string {
-  const auto* value = schema::get(plan.product);
-  if (!value)
-    throw std::runtime_error("mock-build.json needs product or error");
-  schema::CardPlan product;
-  if (auto error = schema::decode_card_plan(schema::text(*value), product))
-    throw std::runtime_error("mock Card plan is invalid: " + error->message);
+  auto& product = **plan.product;
   if (call.views_only) {
-    // The view-only plan has no runs and no worker.
-    ViewsOnlyPlan views_only;
-    views_only.runs = product.runs;
-    views_only.runs->value().clear();
-    views_only.views = std::move(product.views);
+    *product.runs = {};
+    (*product.worker).reset();
     result.execution_list = true;
     result.implementation_count = 0;
-    return schema::encode(views_only);
+    return schema::encode(product);
   }
-  result.execution_list =
-      schema::get(plan.execution_list) && *schema::get(plan.execution_list);
-  result.implementation_count =
-      static_cast<uint32_t>(product.runs->value().size());
+  result.execution_list = (*plan.execution_list).value_or(false);
+  result.implementation_count = static_cast<uint32_t>(product.runs->size());
   if (!result.execution_list && result.implementation_count > 1)
     throw std::runtime_error("mock scalar Card plan has more than one run");
   enforce_implementation_limit(result.implementation_count,
                                call.max_implementations);
-  if (const auto* labels = schema::get(plan.labels))
-    result.implementation_labels = *labels;
+  if (plan.labels)
+    result.implementation_labels.assign(plan.labels->begin(),
+                                        plan.labels->end());
   else
     result.implementation_labels.assign(result.implementation_count, "");
   check_implementation_labels(result.implementation_labels,
                               result.implementation_count);
-  return schema::text(*value);
+  return schema::encode(product);
 }
 
 }  // namespace
@@ -167,30 +152,31 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
     fs::write_atomic(impl_->control / "full-evaluations",
                      std::to_string(++impl_->full_evaluations), 0600);
 
-  BuildPlan plan;
+  hosq::Document<BuildPlan> doc;
   const auto source = fs::read_beneath(call.definition_dir, "mock-build.json");
-  if (auto error = schema::decode(source, plan))
+  if (auto error = schema::decode(source, doc))
     throw std::runtime_error("invalid mock-build.json: " + error->message);
+  auto& plan = *doc;
   // Reject incomplete plans before announcing a gate. An error plan may omit
   // its product, while malformed products never fall back to real Nix.
   NixResult result;
   result.evaluation_epoch = 1;
   result.used_definitions = {0};
-  if (schema::get(plan.product))
-    result.plan_json = plan_text(plan, call, result);
-  if (!schema::get(plan.error) && result.plan_json.empty())
+  if (plan.product) result.plan_json = plan_text(plan, call, result);
+  if (!plan.error && result.plan_json.empty())
     throw std::runtime_error("mock-build.json needs product or error");
   if (call.on_phase) call.on_phase(false);
-  if (const auto* line = schema::get(plan.log); line && call.log) {
-    const std::string text = *line + "\n";
+  if (plan.log && call.log) {
+    const std::string text = std::string(**plan.log) + "\n";
     call.log({std::span(&text, 1)});
   }
-  if (const auto* gate = schema::get(plan.gate); gate && !call.views_only) {
-    if (!valid_gate(*gate))
+  if (plan.gate && !call.views_only) {
+    const std::string gate(**plan.gate);
+    if (!valid_gate(gate))
       throw std::runtime_error(
           "mock build gate must contain only letters, digits, '-' or '_'");
-    const auto started = impl_->control / (*gate + ".started");
-    const auto release = impl_->control / (*gate + ".release");
+    const auto started = impl_->control / (gate + ".started");
+    const auto release = impl_->control / (gate + ".release");
     fs::write_atomic(started, "started\n", 0600);
     while (!std::filesystem::exists(release)) {
       check_interrupted(call);
@@ -198,23 +184,21 @@ auto NixEvaluator::evaluate(const NixCall& call) -> NixResult {
     }
   }
   check_interrupted(call);
-  if (const auto* error = schema::get(plan.error))
-    throw std::runtime_error(*error);
+  if (plan.error) throw std::runtime_error(std::string(**plan.error));
 
   const auto digest = crypto::sha256_hex(result.plan_json + call.system);
   const auto product = impl_->products / (digest + "-plan.json");
-  const bool cached = schema::get(plan.cached)
-                          ? *schema::get(plan.cached)
-                          : std::filesystem::exists(product);
+  const bool cached =
+      plan.cached ? **plan.cached : std::filesystem::exists(product);
   result.derivation = {product.string() + ".drv", product.string(),
                        call.system};
   result.built = !cached;
-  if (const auto* cpu = schema::get(plan.build_cpu_ms))
-    impl_->build_cpu_ms[digest] = *cpu;
+  if (plan.build_cpu_ms)
+    impl_->build_cpu_ms[digest] = **plan.build_cpu_ms;
   else
     impl_->build_cpu_ms.erase(digest);
-  if (const auto* closure = schema::get(plan.closure))
-    result.closure = *closure;
+  if (plan.closure)
+    result.closure.assign(plan.closure->begin(), plan.closure->end());
   return result;
 }
 

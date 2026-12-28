@@ -20,6 +20,7 @@ if(NOT TSUGUMI_NATIVE_DARWIN_TESTS)
     host/layout_service_test.cc
     host/schema_encode_test.cc
     agent/helper_scope_test.cc
+    agent/link_test.cc
     agent/tool_arguments_test.cc
     agent/project_files_test.cc
     host/agent_exclude_test.cc

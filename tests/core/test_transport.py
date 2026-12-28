@@ -15,16 +15,19 @@ from harness.transport import (
     hello_frame, port_of, reply_kind, unix_connection, unix_frame, unix_read,
     ws_connect, ws_frame, ws_packet, ws_read,
 )
-from tsugumi_client import path, decode_message, encode_request, make
+from projects import card, conn, start_run, write
+from tsugumi_client import path, decode_message, encode_request, make, text
 from Tsugumi.Data.FailureKind import FailureKind
 from Tsugumi.Data.RunState import RunState
 from Tsugumi.Data.CardState import CardState
 from Tsugumi.Data.ValueSide import ValueSide
 from Tsugumi.RPC import Message as MessageBuilder, Request
 from Tsugumi.RPC.Message import Message
+from Tsugumi.RPC.NotificationPayload import NotificationPayload
 from Tsugumi.RPC.Payload import Payload
 from Tsugumi.RPC.Reply import Reply
 from Tsugumi.RPC.ReplyPayload import ReplyPayload
+from Tsugumi.RPC.RunEventValue import RunEventValue
 
 
 @pytest.mark.parametrize("origin,protocol,status_code", [
@@ -95,6 +98,44 @@ def test_server_rejects_invalid_websocket_frame_headers(daemon, invalid):
         assert status.split()[1] == "101"
         connection.sendall(invalid)
         assert ws_read(connection) is None
+
+
+def test_run_burst_preserves_both_subscriptions_and_every_final_state(tmp_path, core_factory):
+    """A subscription has its own contiguous sequence, including after reopening."""
+    root = tmp_path / "burst"
+    names = ["start"] + [f"step{i}" for i in range(32)]
+    write(root, {"trigger": {"type": "trigger"},
+                 "merge": {"type": "merge", "inputs": [{"name": "x"}], "recordIO": "off"}},
+          [card(name, "merge" if i else "trigger") for i, name in enumerate(names)],
+          [conn(a, "out", b, "x") for a, b in zip(names, names[1:])])
+    daemon = core_factory(project_root=root, mocked_builds=True)
+    unix, web = daemon.connect(), daemon.connect(websocket=True)
+    unix.open()
+    opened = [unix.open(), web.open()]
+    assert opened[0].subscriptionId != opened[1].subscriptionId
+    run_id = start_run(unix, "start")
+    for client, sub in zip((unix, web), opened):
+        seq = sub.seq
+        completed = []
+        while True:
+            note = client.wait_notification(lambda _: True, timeout=TIMEOUT)
+            seq += 1
+            assert (note.subscriptionId, note.seq) == (sub.subscriptionId, seq)
+            if note.valueType != NotificationPayload.RunEvent:
+                continue
+            event = note.value
+            assert text(event.runId) == run_id
+            if event.valueType == RunEventValue.RunFinished:
+                break
+            if event.valueType == RunEventValue.RunCardChanged:
+                row = event.value.invocation
+                assert text(row.runId) == run_id
+                if row.state == CardState.succeeded:
+                    completed.append(text(row.card.segments[0]))
+        assert completed == names
+    rows = web.call("RunLatestInvocationsRequest", runId=run_id).records
+    assert len(rows) == len(names)
+    assert {text(row.runId) for row in rows} == {run_id}
 
 
 def test_unix_frames_split_and_joined(daemon):

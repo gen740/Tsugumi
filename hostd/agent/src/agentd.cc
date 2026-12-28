@@ -12,7 +12,7 @@
 #include "agent/helpers.hh"
 #include "agent/link.hh"
 #include "agent/link_codec.hh"
-#include "agent/providers.hh"
+#include "agent/provider.hh"
 #include "agent/run_wakes.hh"
 #include "agent/scrub.hh"
 #include "agent/store.hh"
@@ -103,10 +103,6 @@ struct Daemon {
       return link::DecodeSelection(
           Call(Method::provider_selection,
                Object({{"conversation", Quote(conversation)}})));
-    };
-    out.configure = [](const std::string&, const S::ProviderSelectionT&) {
-      throw Failure(FailureCode::internal_error,
-                    "The host keeps provider selections");
     };
     out.resolve = [this](const S::ProviderSelectionT& selection) {
       const auto encoded = link::Encode(selection);
@@ -238,15 +234,14 @@ struct Daemon {
   }
 
   auto Start() -> void {
-    providers = std::make_unique<Providers>(gate, ProviderHostOverLink());
+    providers = ProviderHostOverLink();
     conversations = std::make_unique<ConversationStore>(
         gate, ConversationHostOverLink(), options.home_sessions,
         [this](std::string raw) { return Scrub(std::move(raw)); },
         [this](const std::string& id) { return turns->running.contains(id); },
         options.application);
     turns = std::make_unique<Turns>(
-        gate, TurnHostOverLink(), *conversations, *providers, shutdown,
-        stopping,
+        gate, TurnHostOverLink(), *conversations, providers, shutdown, stopping,
         Turns::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .event = [this](const auto& id,
@@ -259,9 +254,8 @@ struct Daemon {
                   return helpers->RunHelper(id, call, index, task, stop,
                                             direct);
                 },
-            .cancel_file_tools = [this](const auto& id) {
-              dispatch->StopCalls(id);
-            },
+            .cancel_file_tools =
+                [this](const auto& id) { dispatch->StopCalls(id); },
             .exclusions =
                 [this](const auto& project, auto stop) {
                   const auto policy = json::Object(Call(
@@ -302,14 +296,16 @@ struct Daemon {
                                    stop));
         });
     helpers = std::make_unique<Helpers>(
-        gate, *conversations, *providers, *dispatch, *turns,
+        gate, *conversations, providers, *dispatch, *turns,
         Helpers::Dependencies{
             .scrub = [this](std::string raw) { return Scrub(std::move(raw)); },
             .redaction_strings = [this] { return Secrets(); },
             .event = [this](const auto& id,
                             A::EventT event) { Event(id, std::move(event)); },
             .allow_unscoped =
-                [this] { return json::Bool(Call(Method::tool_allow_unscoped)); },
+                [this] {
+                  return json::Bool(Call(Method::tool_allow_unscoped));
+                },
         });
   }
 
@@ -508,7 +504,7 @@ struct Daemon {
   std::mutex closing_mutex;
   std::condition_variable closing;
   bool closed = false;
-  std::unique_ptr<Providers> providers;
+  ProviderHost providers;
   std::unique_ptr<ConversationStore> conversations;
   std::unique_ptr<Turns> turns;
   std::unique_ptr<ToolDispatch> dispatch;

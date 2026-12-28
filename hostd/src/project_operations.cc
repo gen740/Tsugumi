@@ -20,26 +20,17 @@
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
-namespace {
-namespace H = Tsugumi::Host;
-namespace json = ::tsugumi::json;
-auto Value(const OperationReply& reply) -> json::Members {
-  const auto envelope = json::Object(reply.json);
+auto ProjectValue(std::string_view raw) -> json::Members {
+  const auto envelope = json::Object(raw);
   const auto value = json::Object(json::Get(envelope, "value", "{}"));
   if (json::Text(envelope, "reply") == "Failure")
     throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
                   json::Text(value, "diagnostic"));
   return value;
 }
-auto DecodeFilePageBytes(const std::string& value) -> std::string {
-  if (value.starts_with('"')) return json::String(value);
-  std::string decoded;
-  if (!crypto::base64_decode(json::Text(json::Object(value), "base64"),
-                             decoded))
-    throw Failure(FailureCode::invalid_request, "invalid file bytes");
-  return decoded;
-}
-
+namespace {
+namespace H = Tsugumi::Host;
+namespace json = ::tsugumi::json;
 auto Prefix(const std::string& path) -> std::string {
   if (path.empty()) return {};
   if (!fs::valid_relative_path(path) ||
@@ -71,14 +62,14 @@ auto ReadNestedFiles(TemplateFiles files) -> TemplateFiles {
 }
 // Read only the selected definition and, for a subgraph, its contained project.
 auto ReadVersionCard(const std::string& commit, const std::string& id,
-                     const OperationCall& call,
+                     const SaveRead& call,
                      const std::function<void(const std::string&)>& authorize)
     -> TemplateFiles {
   TemplateFiles files{{"tsugumi.json", "{}"}};
   const auto read = [&](const std::string& path, uint64_t offset = 0) {
-    return Value(call("version_source", {{"commit", json::Quote(commit)},
-                                         {"path", json::Quote(path)},
-                                         {"offset", std::to_string(offset)}}));
+    return call("version_source", {{"commit", json::Quote(commit)},
+                                   {"path", json::Quote(path)},
+                                   {"offset", std::to_string(offset)}});
   };
   size_t total = 0;
   const auto directory = [&](const std::string& path) {
@@ -102,7 +93,7 @@ auto ReadVersionCard(const std::string& commit, const std::string& id,
         continue;
       for (;;) {
         const auto page = read(file, bytes.size());
-        const auto chunk = DecodeFilePageBytes(page.at("bytes"));
+        const auto chunk = DecodeSourceBytes(page.at("bytes"));
         total += chunk.size();
         if (total > (64u << 20))
           throw Failure(FailureCode::project_too_large,
@@ -159,8 +150,7 @@ auto LockFailureText(const LockFailures& failures) -> std::string {
 // when others fail, and every failure is reported with its name.
 auto UpdatedLock(const std::string& path, const std::string& project,
                  const std::optional<std::string>& old, const std::string& name,
-                 const OperationCall& call, LockFailures& failures)
-    -> std::string {
+                 const SaveRead& call, LockFailures& failures) -> std::string {
   const auto declarations = NixPath(project);
   if (!name.empty() && !declarations.contains(name))
     throw Failure(FailureCode::not_found, "Undeclared nixPath name " + name);
@@ -177,7 +167,7 @@ auto UpdatedLock(const std::string& path, const std::string& project,
     // An explicit update re-resolves the URL even when it is unchanged.
     const auto url = json::Object(entry).at("url");
     try {
-      auto source = Value(call("nix_path_lock_source", {{"url", url}}));
+      auto source = call("nix_path_lock_source", {{"url", url}});
       source.emplace("name", json::Quote(key));
       source.emplace("url", url);
       locked[key] = json::Encode(source);
@@ -198,7 +188,7 @@ auto UpdatedLock(const std::string& path, const std::string& project,
 auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
              const EditFileRead& read,
              const std::function<void(const std::string&)>& authorize,
-             const OperationContext& context, const OperationCall& call,
+             const OperationContext& context, const SaveRead& call,
              LockFailures& lock_failures) -> SavePlan {
   if (const auto* edits = body.AsProjectEdits())
     return PrepareProjectEdits(*edits, base, read, authorize);
@@ -320,11 +310,11 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     }
     const auto card =
         json::Encode(json::Members{{"segments", json::Encode(segments)}});
-    const auto rewritten = Value(call(
-        "rewrite_param_literal", {{"card", card},
-                                  {"name", json::Quote(parameter->name)},
-                                  {"literal", json::Quote(parameter->literal)},
-                                  {"at_rev", at_rev}}));
+    const auto rewritten = call("rewrite_param_literal",
+                                {{"card", card},
+                                 {"name", json::Quote(parameter->name)},
+                                 {"literal", json::Quote(parameter->literal)},
+                                 {"at_rev", at_rev}});
     const auto file = json::Text(rewritten, "path");
     if (authorize) authorize(file);
     const auto hash = json::Text(rewritten, "base_hash");
@@ -726,8 +716,8 @@ auto Prepare(const H::ProjectOperationBodyUnion& body, const SaveBase& base,
     for (const auto& old : contents.cards) {
       auto allocate = [&] {
         const auto result =
-            Value(call("card_id", {{"stem", json::Quote(CardStem(old))},
-                                   {"project_path", json::Quote(prefix)}}));
+            call("card_id", {{"stem", json::Quote(CardStem(old))},
+                             {"project_path", json::Quote(prefix)}});
         const auto id = json::Text(result, "id");
         if (!valid_name(id))
           throw Failure(FailureCode::unavailable, "No Card id was allocated");
@@ -1073,17 +1063,13 @@ void Preserve(SavePlan& plan, const SaveBase& base) {
 }  // namespace
 
 auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
-                       const SourcePatches& patches, const OperationCall& call,
+                       const SourcePatches& patches, const SaveRead& call,
                        const SaveCall& save, const SavePreparation& preparation)
     -> SubmittedSave {
   std::vector<comments::Change> comments;
   if (preparation.stamp_agent) {
     auto stamped = agent::PrepareAgentSave(
-        std::move(plan), base,
-        [&](const auto& method, const auto& args) {
-          return Value(call(method, args));
-        },
-        preparation.reserve_comment, patches);
+        std::move(plan), base, call, preparation.reserve_comment, patches);
     plan = std::move(stamped.plan);
     comments = std::move(stamped.comments);
   }
@@ -1102,48 +1088,17 @@ auto SubmitProjectSave(SavePlan plan, const SaveBase& base,
   return {save(plan), std::move(comments)};
 }
 
-auto ProjectOperations::ReadSaveBase(const OperationReply& result) -> SaveBase {
-  namespace R = Tsugumi::RPC;
-  flatbuffers::Verifier verifier(
-      reinterpret_cast<const uint8_t*>(result.wire.data()), result.wire.size());
-  if (R::VerifyMessageBuffer(verifier)) {
-    if (const auto* reply =
-            R::GetMessage(result.wire.data())->payload_as_Reply()) {
-      if (const auto* snapshot = reply->value_as_ProjectSnapshot())
-        return CaptureSaveBase(*snapshot);
-      if (const auto* failure = reply->value_as_Failure())
-        throw Failure(FailureCodeOf(failure->kind()),
-                      flatbuffers::GetString(failure->diagnostic()));
-    }
-  }
-  throw Failure(FailureCode::unavailable,
-                "Project inspection returned no snapshot");
-}
-
-auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
-                                const OperationContext& context,
-                                const OperationCall& call, const SaveCall& save,
-                                BaseReader* read_base) -> OperationReply {
-  if (const auto* reload = operation.body.AsProjectReload()) {
-    if (context.origin != "ui")
-      throw Failure(FailureCode::invalid_request,
-                    "External reload is a human action");
-    std::vector<std::string> approved;
-    for (const auto& permission : reload->approved_permissions)
-      approved.push_back(json::Quote(permission));
-    return call("project_reload",
-                {{"base_rev", std::to_string(reload->expected_rev)},
-                 {"op_id", json::Quote(operation.op_id)},
-                 {"origin", json::Quote(context.origin)},
-                 {"check_permissions", "true"},
-                 {"approved_permissions", json::Encode(approved)}});
-  }
+auto ExecuteProjectOperation(const H::ProjectOperateRequestT& operation,
+                             const OperationContext& context,
+                             const SaveRead& call,
+                             const std::function<SaveBase()>& inspect,
+                             const SaveCall& save) -> OperationReply {
   const auto intent = Intent(operation, context.origin);
   // Reuse the core's existing save receipt, before interpreting old values that
   // a successful first application has already changed.
   const auto status =
-      Value(call("operation_get", {{"op_id", json::Quote(operation.op_id)},
-                                   {"save_intent", json::Quote(intent)}}));
+      call("operation_get", {{"op_id", json::Quote(operation.op_id)},
+                             {"save_intent", json::Quote(intent)}});
   if (json::Text(status, "state") == "completed") {
     auto replay = NewSavePlan(0);
     replay.op_id = operation.op_id;
@@ -1152,29 +1107,12 @@ auto ProjectOperations::Execute(const H::ProjectOperateRequestT& operation,
     return save(replay);
   }
   try {
-    const auto base = read_base(call("project_inspect", {}));
+    const auto base = inspect();
     auto read = [&](const std::string& path) -> std::optional<std::string> {
       const auto info = base.sources.find(path);
       if (info == base.sources.end()) return std::nullopt;
-      const auto& hash = info->second.hash;
-      if (hash.empty()) return std::nullopt;
-      std::string bytes;
-      uint64_t offset = 0;
-      for (;;) {
-        const auto page =
-            Value(call("project_file_read",
-                       {{"path", json::Quote(path)},
-                        {"at_rev", json::Quote(std::to_string(base.revision))},
-                        {"if_hash", json::Quote(hash)},
-                        {"offset", std::to_string(offset)},
-                        {"limit_bytes", "1048576"}}));
-        const auto chunk = DecodeFilePageBytes(json::Get(page, "bytes"));
-        bytes += chunk;
-        if (json::Bool(json::Get(page, "eof"))) break;
-        const auto next = json::Get(page, "next_offset");
-        offset = json::UInt(json::String(next, next));
-      }
-      return bytes;
+      if (info->second.hash.empty()) return std::nullopt;
+      return ReadProjectSource(call, base, path);
     };
     LockFailures lock_failures;
     auto edits = Prepare(

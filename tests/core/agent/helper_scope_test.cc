@@ -163,24 +163,24 @@ TEST(HelperScope,
   };
   auto scope = Scope(json::Object(
       R"({"read_cards":["writer"],"write_cards":["writer"],"run_cards":[]})"));
-  auto plan = json::Members{
-      {"changes",
-       json::Encode(std::vector<std::string>{json::Encode(json::Members{
-           {"value_type", json::Quote("SetProject")},
-           {"value",
-            json::Encode(json::Members{{"json", json::Quote(before)}})}})})}};
-  const auto bytes = json::Encode(plan);
-  EXPECT_NO_THROW(scope.CheckCurrentSave(host::ReadSavePlan(plan), reader));
-  EXPECT_EQ(json::Encode(plan), bytes);
-  auto changed = before;
-  changed.replace(changed.find("workflow"), 8, "changed");
-  plan["changes"] =
-      json::Encode(std::vector<std::string>{json::Encode(json::Members{
-          {"value_type", json::Quote("SetProject")},
-          {"value",
-           json::Encode(json::Members{{"json", json::Quote(changed)}})}})});
-  EXPECT_THROW(scope.CheckCurrentSave(host::ReadSavePlan(plan), reader),
-               std::runtime_error);
+  host::SavePlan plan;
+  Tsugumi::HostSave::SaveProjectT project;
+  project.json = before;
+  host::AddChange(plan, std::move(project));
+  Tsugumi::RPC::PutSourceT file;
+  file.path = "definitions/writer/data.bin";
+  file.bytes = {0, 127, 255};
+  host::AddChange(plan, std::move(file));
+  EXPECT_NO_THROW(scope.CheckCurrentSave(plan, reader));
+  auto& text = plan.changes[0]->value.AsSetProject()->json;
+  auto& source = *plan.changes[1]->value.AsPutSource();
+  EXPECT_EQ(text, before);
+  EXPECT_EQ(source.bytes, (std::vector<uint8_t>{0, 127, 255}));
+  source.path = "definitions/other/data.bin";
+  EXPECT_THROW(scope.CheckCurrentSave(plan, reader), std::runtime_error);
+  source.path = "definitions/writer/data.bin";
+  text.replace(text.find("workflow"), 8, "changed");
+  EXPECT_THROW(scope.CheckCurrentSave(plan, reader), std::runtime_error);
 }
 
 TEST(HelperScope, WireEndEditsDoNotDependOnCardOrConnectionOrder) {
@@ -289,6 +289,11 @@ TEST(HelperScope, ChangedWiresRequireAssignedEndsAndOneWritableEnd) {
   auto formatted = before;
   formatted.insert(formatted.find("\"from\":"), " ");
   EXPECT_NO_THROW(check(formatted));
+  auto duplicate = before;
+  duplicate.insert(
+      duplicate.rfind(']'),
+      R"(,{"to":{"port":"in","card":"share"},"from":{"port":"out","card":"reader"}})");
+  EXPECT_THROW(check(duplicate), std::runtime_error);
   for (const auto& replacement :
        {std::string("reader"), std::string("secret")}) {
     auto after = before;
@@ -485,6 +490,43 @@ TEST(HelperScope, WriteDoesNotGrantRunAndReadRunDoesNotGrantWrite) {
           true),
       std::runtime_error);
 }
+TEST(HelperScope, ReadingIndexesEachDocumentOnceAndFollowsRewiring) {
+  auto scope = Scope(json::Object(
+      R"({"read_cards":["sink"],"write_cards":[],"run_cards":[]})"));
+  std::string project = R"({"canvas":{"connections":[
+    {"from":{"card":"box","port":"out"},"to":{"card":"sink"}},
+    {"from":{"card":"left"},"to":{"card":"box","port":"x"}},
+    {"from":{"card":"right"},"to":{"card":"box","port":"y"}}]}})";
+  const std::string nested = R"({"canvas":{"connections":[
+    {"from":{"card":"a"},"to":{"card":"b"}},
+    {"from":{"card":"b"},"to":{"card":"a"}}]},
+    "boundary":{"inputs":[{"name":"x","card":"a"},{"name":"y","card":"other"}],
+                "outputs":[{"name":"out","card":"b"},{"name":"extra","card":"other"}]}})";
+  std::map<std::string, int> reads;
+  const auto read = [&](const std::string& path) -> std::string {
+    ++reads[path];
+    if (path == "tsugumi.json") return project;
+    if (path == "definitions/box/_card.json") return R"({"type":"subgraph"})";
+    if (path == "externals/box/tsugumi.json") return nested;
+    return "";
+  };
+  const auto first = scope.Reading(read);
+  EXPECT_EQ(reads["tsugumi.json"], 1);
+  EXPECT_EQ(reads["externals/box/tsugumi.json"], 1);
+  for (auto card : {"left", "box/a", "box/b"})
+    EXPECT_NO_THROW(first.Require(card, false));
+  for (auto card : {"right", "box/other", "box"})
+    EXPECT_THROW(first.Require(card, false), std::runtime_error);
+
+  project.replace(project.find("left"), 4, "next");
+  const auto second = scope.Reading(read);
+  EXPECT_EQ(reads["tsugumi.json"], 2);
+  EXPECT_NO_THROW(second.Require("next", false));
+  EXPECT_THROW(second.Require("left", false), std::runtime_error);
+  EXPECT_THROW(second.Require("next", true), std::runtime_error);
+  EXPECT_THROW(second.RequireRun("next"), std::runtime_error);
+}
+
 TEST(HelperScope, UpstreamCardsAreReadableButNeverWritableOrRunnable) {
   // start -> events -> regions -> spectra -> fit; box/deep feeds spectra
   // through box's boundary output; src feeds outer/inner through outer's

@@ -20,6 +20,30 @@
 namespace tsugumi::test {
 namespace {
 
+TEST_F(AgentProjectFixture, PatchSourceReadsPastTheFirstFilePage) {
+  const auto dir = directory.path / "project";
+  const std::string path = "definitions/plan/src/notes.txt";
+  Write(dir / "definitions/plan/_card.json",
+        R"({"type":"draft","symbol":"pencil.and.outline"})");
+  std::string source(1048576 + 17, 'x');
+  Write(dir / path, source);
+  StartProject();
+  const auto conv = Conversation("patch-pages");
+  const auto rev =
+      JsonString(JsonString(Inspect(conv).View(), "/text"), "/value/rev");
+  const auto args =
+      R"({"base_rev":)" + Quote(rev) +
+      R"(,"changes":[{"value_type":"PatchSource","value":{"path":)" +
+      Quote(path) + R"(,"base_hash":)" + Quote(crypto::sha256_hex(source)) +
+      R"(,"patches":[{"offset":"262144","remove":"1","text":"y"},)"
+      R"({"offset":"1048576","remove":"1","text":"z"}]}}]})";
+  const auto result = Tool(conv, "project_save", args);
+  ASSERT_FALSE(result.Failure()) << result.Code();
+  source[262144] = 'y';
+  source[1048576] = 'z';
+  EXPECT_TRUE(Read(dir / path) == source);
+}
+
 class CancelledCopy : public AgentProjectFixture,
                       public ::testing::WithParamInterface<bool> {};
 

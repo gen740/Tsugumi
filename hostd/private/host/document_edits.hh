@@ -34,6 +34,8 @@ auto ConnectDocuments(const std::string& state, const std::string& from_card,
                       const std::string& from_port, const std::string& to_card,
                       const std::string& to_port) -> std::string;
 
+// Use the same value equality for individual edits and indexed comparisons.
+auto CanonicalDocument(const std::string& text) -> std::string;
 auto DocumentsEqual(const std::string& a, const std::string& b) -> bool;
 
 }  // namespace tsugumi::host

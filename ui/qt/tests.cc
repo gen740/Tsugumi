@@ -305,7 +305,9 @@ int Reply(const QStringList& args) {
     puts(
         R"({"reply":"ProjectSnapshot","value":{"rev":"21","run":{"state":"idle"}}})");
   else if (name == "run" &&
-           body == QJsonObject{{"base_rev", "21"}, {"mode", "workflow"}})
+           body == QJsonObject{{"base_rev", "21"},
+                               {"mode", qEnvironmentVariable("QT_TEST_RUN_MODE",
+                                                             "workflow")}})
     puts(
         R"({"reply":"RunAccepted","value":{"run":{"state":"running","run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","active":[{"card":{"segments":["start"]},"stage":"execute"}]}}})");
   else if (runs("cancel", {{"run_id", run}}))
@@ -580,14 +582,19 @@ int main(int argc, char** argv) {
     return 1;
   }
   if (!real) {
-    if (!click("trigger:start") ||
-        !QTest::qWaitFor([&] { return session.active(); }, 3000) ||
+    if (!click("mode")) return 1;
+    qputenv("QT_TEST_RUN_MODE", "experiment");
+    QTest::keyClick(win, Qt::Key_R, Qt::ControlModifier);
+    if (!QTest::qWaitFor([&] { return session.active(); }, 3000) ||
         session.activity()["start"] != "execute" || !click("trigger:start") ||
         !QTest::qWaitFor([&] { return session.state() == "cancelled"; },
                          3000)) {
-      qCritical() << "Run cancellation failed" << session.error();
+      qCritical() << "Experiment shortcut or cancellation failed"
+                  << session.error();
       return 1;
     }
+    qunsetenv("QT_TEST_RUN_MODE");
+    if (!click("mode")) return 1;
   }
   if (!click("panel:timeline") ||
       !QTest::qWaitFor(

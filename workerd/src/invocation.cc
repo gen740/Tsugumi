@@ -29,10 +29,12 @@
 #include "tsugumi/protocol/worker_generated.h"
 #include "tsugumi/rpc/frame.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/process.hh"
 #include "tsugumi/util/text.hh"
 #include "tsugumi/workerd/artifact_id.hh"
+#include "tsugumi/workerd/cache_file_request.hh"
 #include "tsugumi/workerd/cache_transfer.hh"
 #include "tsugumi/workerd/card_plan.hh"
 #include "tsugumi/workerd/frame.hh"
@@ -58,19 +60,16 @@ constexpr auto kSecretWait = std::chrono::minutes(5);
 using Secrets = std::shared_ptr<WorkerSecrets>;
 
 auto read_cache_settings() -> workerd::R::CacheSettingsT {
-  const int fd = workerd::kCacheSettingsFd;
-  struct Close {
-    int fd;
-    ~Close() { ::close(fd); }
-  } close{fd};
+  const Fd fd(workerd::kCacheSettingsFd);
   struct stat stat{};
-  if (::fstat(fd, &stat) != 0 || stat.st_size <= 0 ||
+  if (::fstat(fd.value, &stat) != 0 || stat.st_size <= 0 ||
       stat.st_size > workerd::kMaxFrame)
     throw std::runtime_error("missing job cache settings");
   std::string bytes(static_cast<size_t>(stat.st_size), '\0');
   size_t offset = 0;
   while (offset < bytes.size()) {
-    const auto count = ::read(fd, bytes.data() + offset, bytes.size() - offset);
+    const auto count =
+        ::read(fd.value, bytes.data() + offset, bytes.size() - offset);
     if (count < 0 && errno == EINTR) continue;
     if (count <= 0) throw std::runtime_error("incomplete job cache settings");
     offset += static_cast<size_t>(count);
@@ -90,20 +89,7 @@ auto exchange_cache_file(CacheRelay::Method method, const std::string& path,
   namespace R = workerd::R;
   namespace frame = rpc::frame;
   using workerd::kCacheRelayFd;
-  R::CacheFileRequestT body;
-  switch (method) {
-    case CacheRelay::Method::head:
-      body.method = R::CacheMethod::Head;
-      break;
-    case CacheRelay::Method::get:
-      body.method = R::CacheMethod::Get;
-      break;
-    case CacheRelay::Method::put:
-      body.method = R::CacheMethod::Put;
-      break;
-  }
-  body.path = path;
-  body.size = size;
+  auto body = workerd::cache_file_request(method, path, size);
   R::RequestT request;
   request.body.Set(std::move(body));
   R::MessageT message;
@@ -646,20 +632,20 @@ auto run_worker(const W::WorkerCall& call, const workerd::R::JobSpecT& job,
                 const stdfs::path& store, const stdfs::path& group,
                 const WorkerStoreResult& env, const WorkerProc::LogSink& log,
                 Secrets secrets) -> workerd::InvocationResult {
-  schema::CardPlan plan;
-  if (schema::decode_card_plan(env.plan, plan))
+  hosq::Document<schema::CardPlan> plan;
+  if (schema::decode(env.plan, plan))
     throw Failed(FailureKind::nix_failed, "invalid remote Card build plan");
   const auto index = invocation.implementation_index;
-  const auto& runs = *schema::get(plan.runs);
-  const auto* worker_binary = schema::get(plan.worker);
+  const auto& runs = *plan->runs;
+  const auto& worker_binary = *plan->worker;
   if (index == 0 || index > runs.size() || !worker_binary ||
       !worker_binary->starts_with("/nix/store/") ||
-      !runs.at(index - 1).starts_with("/nix/store/"))
+      !runs[index - 1].starts_with("/nix/store/"))
     throw Failed(FailureKind::nix_failed,
                  "remote Card build plan lacks a package or worker");
   WorkerSpawn spawn;
   spawn.worker_binary = *worker_binary;
-  spawn.package = runs.at(index - 1);
+  spawn.package = runs[index - 1];
   spawn.card_probe = job.card_probe;
   spawn.remote = true;
   spawn.secrets = std::move(secrets);
@@ -795,17 +781,12 @@ auto invoke(const stdfs::path& directory, const stdfs::path& blobs,
       } unroot{root};
       const auto caches = read_cache_settings();
       CacheRelay::Exchange relay;
-      struct CloseRelay {
-        int fd = -1;
-        ~CloseRelay() {
-          if (fd >= 0) ::close(fd);
-        }
-      } close_relay;
+      Fd close_relay;
       if (caches.push->kind == R::CacheTargetKind::Own) {
         if (caches.own_signing_key.empty() ||
             ::fcntl(kCacheRelayFd, F_SETFD, FD_CLOEXEC) != 0)
           throw std::runtime_error("missing built-in binary cache relay");
-        close_relay.fd = kCacheRelayFd;
+        close_relay.value = kCacheRelayFd;
         relay = exchange_cache_file;
       }
       environment = RemoteWorkerStore::realise(

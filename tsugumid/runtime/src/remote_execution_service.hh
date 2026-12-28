@@ -30,7 +30,7 @@ class RemoteExecutionService final {
   RemoteExecutionService(Service& service, RemoteJobClient& client);
 
   // Publish the derivation closure for the worker to realise.
-  auto prepare(const RemoteTarget& target, const Node& node,
+  auto prepare(const std::string& worker, std::string instance,
                const std::filesystem::path& directory, BuildRequest& build)
       -> std::unique_ptr<PreparedExecution>;
 

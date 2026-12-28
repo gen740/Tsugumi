@@ -3,6 +3,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <vector>
+
 #include "agent/provider.hh"
 #include "host/failure.hh"
 #include "tsugumi/protocol/agent_link_generated.h"
@@ -24,7 +26,7 @@ Link::~Link() {
   Close();
   if (reader_.joinable()) reader_.join();
   std::unique_lock lock(mutex_);
-  changed_.wait(lock, [&] { return active_ == 0; });
+  changed_.wait(lock, [&] { return serving_.empty(); });
   ::close(fd_);
 }
 
@@ -40,6 +42,7 @@ auto Link::Open() const -> bool {
 auto Link::Close() -> void {
   // Outside the lock: the hook's stop callbacks may send on this link.
   if (closing && Open()) closing();
+  std::vector<std::stop_source> stops;
   {
     std::lock_guard lock(mutex_);
     if (!open_) return;
@@ -49,10 +52,12 @@ auto Link::Close() -> void {
       pending->code = FailureCode::unavailable;
       pending->body = "The Agent process is not running";
     }
-    for (auto& [id, stop] : serving_) stop->request_stop();
+    stops.reserve(serving_.size());
+    for (const auto& [id, stop] : serving_) stops.push_back(stop);
   }
   changed_.notify_all();
   ::shutdown(fd_, SHUT_RDWR);
+  for (auto& stop : stops) stop.request_stop();
 }
 
 auto Link::Send(uint64_t id, uint8_t kind, Method method,
@@ -117,18 +122,13 @@ auto Link::Call(Method method, std::string body,
   return std::move(pending->body);
 }
 
-auto Link::Serve(uint64_t id, Method method, std::string body) -> void {
-  std::shared_ptr<std::stop_source> stop;
-  {
-    std::lock_guard lock(mutex_);
-    stop = serving_[id] = std::make_shared<std::stop_source>();
-    if (!open_) stop->request_stop();
-  }
+auto Link::Serve(uint64_t id, Method method, std::string body,
+                 std::stop_token stop) -> void {
   uint8_t kind = static_cast<uint8_t>(L::Kind::Reply);
   std::string result, request;
   FailureCode code{};
   try {
-    result = handler_(method, body, stop->get_token());
+    result = handler_(method, body, stop);
   } catch (const host::Failure& failure) {
     kind = static_cast<uint8_t>(L::Kind::Failure);
     code = failure.code;
@@ -152,6 +152,7 @@ auto Link::Serve(uint64_t id, Method method, std::string body) -> void {
   }
   std::lock_guard lock(mutex_);
   serving_.erase(id);
+  changed_.notify_all();
 }
 
 auto Link::Read() -> void {
@@ -170,31 +171,34 @@ auto Link::Read() -> void {
       break;
     }
     const auto* in = L::GetFrame(frame->data());
-    const auto body =
+    auto body =
         in->body() ? std::string(reinterpret_cast<const char*>(in->body()->data()),
                                  in->body()->size())
                    : std::string{};
     switch (in->kind()) {
       case L::Kind::Call: {
+        // The next frame can cancel this call before its thread ever runs.
+        // Register on the reader, in wire order, and retain until Serve exits.
+        std::stop_token stop;
         {
           std::lock_guard lock(mutex_);
-          ++active_;
+          if (!open_) break;
+          const auto [it, inserted] = serving_.try_emplace(in->id());
+          if (!inserted) break;
+          stop = it->second.get_token();
         }
-        std::thread([this, id = in->id(), method = in->method(),
-                     body = std::move(body)]() mutable {
-          Serve(id, method, std::move(body));
-          {
-            std::lock_guard lock(mutex_);
-            --active_;
-          }
-          changed_.notify_all();
-        }).detach();
+        std::thread(&Link::Serve, this, in->id(), in->method(), std::move(body),
+                    std::move(stop)).detach();
         break;
       }
       case L::Kind::Cancel: {
-        std::lock_guard lock(mutex_);
-        if (auto found = serving_.find(in->id()); found != serving_.end())
-          found->second->request_stop();
+        std::stop_source stop(std::nostopstate);
+        {
+          std::lock_guard lock(mutex_);
+          if (auto found = serving_.find(in->id()); found != serving_.end())
+            stop = found->second;
+        }
+        stop.request_stop();
         break;
       }
       case L::Kind::Reply:
@@ -207,7 +211,7 @@ auto Link::Read() -> void {
           pending.done = true;
           pending.failed = in->kind() == L::Kind::Failure;
           pending.code = in->code();
-          pending.body = pending.failed ? Text(in->message()) : body;
+          pending.body = pending.failed ? Text(in->message()) : std::move(body);
           pending.request = Text(in->request());
         }
         changed_.notify_all();

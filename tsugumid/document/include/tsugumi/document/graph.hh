@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -133,6 +134,11 @@ struct Node {
   // Code without an output catalog requires run = null and emits Empty.
   bool nix_only = false;
 
+  // Indexes into Resolution::edges, in port order and wire order within a
+  // port. Drafts can have several wires on their single unnamed input.
+  std::vector<size_t> input_edges;
+  std::vector<size_t> output_edges;
+
   auto uses_worker() const -> bool {
     return kind == CardType::Code && !nix_only;
   }
@@ -153,12 +159,23 @@ struct Resolution {
   std::vector<Node> nodes;
   std::map<std::string, size_t> index;  // path_key -> node
   std::vector<Edge> edges;              // between executable nodes only
-  std::vector<std::map<std::string, size_t>> incoming;
   std::vector<Diag> diags;
   // Boundary aliases produced by the same leaf resolution as executable wires.
   std::map<std::tuple<std::string, std::string, bool>,
            std::pair<size_t, std::string>>
       endpoints;
+
+  auto incoming(size_t node) const {
+    return nodes[node].input_edges |
+           std::views::transform(
+               [this](size_t i) -> const Edge& { return edges[i]; });
+  }
+  auto outgoing(size_t node) const {
+    return nodes[node].output_edges |
+           std::views::transform(
+               [this](size_t i) -> const Edge& { return edges[i]; });
+  }
+  auto input_edge(size_t node, const std::string& port) const -> const Edge*;
   auto endpoint(const CardPath& card, const std::string& port,
                 bool output) const
       -> std::optional<std::pair<size_t, std::string>>;

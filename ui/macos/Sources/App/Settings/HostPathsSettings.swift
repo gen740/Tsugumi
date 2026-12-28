@@ -3,18 +3,34 @@ import SwiftUI
 import TsugumiAgentClient
 import TsugumiRPC
 
+/// Binding requests affect the host. Declaration edits go through the project session.
+struct HostBindingEdit: DynamicProperty {
+  @State private(set) var busy = false
+  @State var problem: String?
+
+  @MainActor
+  func perform(_ action: @escaping @MainActor () async throws -> Void) {
+    guard !busy else { return }
+    busy = true
+    problem = nil
+    Task {
+      defer { busy = false }
+      do { try await action() }
+      catch { problem = error.localizedDescription }
+    }
+  }
+}
+
 struct HostPathsSettings: View {
   let session: ProjectSession
   @State private var scope = ""
   @State private var name = ""
   @State private var purpose = ""
   @State private var bindings: Tsugumi_Host_HostPathBindingsT?
-  @State private var busy = false
-  @State private var problem: String?
+  private var edit = HostBindingEdit()
 
   private var declarations: [JSONValue] {
-    let project = scope.isEmpty ? session.project : session.external(scope)?.project
-    return project?["hostPaths"]?.array ?? []
+    session.hostDeclarations("hostPaths", scope: scope)
   }
 
   var body: some View {
@@ -40,7 +56,7 @@ struct HostPathsSettings: View {
               Button("編集") { name = declared; purpose = description }
               Button("フォルダを選ぶ…") {
                 let selectedScope = scope
-                perform {
+                edit.perform {
                   guard let project = session.projectId,
                         let url = await Self.chooseFolder(declared, description: description, initial: folder) else { return }
                   bindings = try await Self.setBinding(project: project, scope: selectedScope, name: declared, folder: url)
@@ -50,16 +66,16 @@ struct HostPathsSettings: View {
               if folder != nil {
                 Button("割り当てを解除") {
                   let selectedScope = scope
-                  perform {
+                  edit.perform {
                     guard let project = session.projectId else { return }
                     bindings = try await Self.setBinding(project: project, scope: selectedScope, name: declared, folder: nil)
                     session.reconnect()
                   }
                 }
               }
-              Button("削除", role: .destructive) { perform { try await update(remove: declared) } }
+              Button("削除", role: .destructive) { edit.perform { try await update(remove: declared) } }
             }
-            .disabled(!session.isEditable || busy)
+            .disabled(!session.isEditable || edit.busy)
           } label: {
             VStack(alignment: .leading) {
               Text(declared)
@@ -75,10 +91,10 @@ struct HostPathsSettings: View {
       Section {
         TextField("名前", text: $name, prompt: Text(verbatim: "saves"))
         TextField("用途", text: $purpose)
-        Button("保存") { perform { try await update() } }
-          .disabled(!session.isEditable || !validName(name) || purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
+        Button("保存") { edit.perform { try await update() } }
+          .disabled(!session.isEditable || !validName(name) || purpose.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || edit.busy)
       }
-      if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+      if let problem = edit.problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
     }
     .formStyle(.grouped)
     .task(id: session.connected ? session.projectId : nil) {
@@ -86,36 +102,15 @@ struct HostPathsSettings: View {
       let request = Tsugumi_Host_HostPathListRequestT()
       request.projectId = project
       do { bindings = try await CoreHostClient.shared.hostCall(.hostpathlistrequest, request) }
-      catch { problem = error.localizedDescription }
-    }
-  }
-
-  private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-    busy = true
-    problem = nil
-    Task {
-      defer { busy = false }
-      do { try await action() }
-      catch { problem = error.localizedDescription }
+      catch { edit.problem = error.localizedDescription }
     }
   }
 
   private func update(remove: String? = nil) async throws {
-    let selectedScope = scope
     let target = remove ?? name
     let replacement = JSONValue.object([("name", .string(target)), ("description", .string(purpose))])
-    _ = try await session.applyMutation { model in
-      let project = selectedScope.isEmpty ? model.project : model.external(selectedScope)?.project
-      var rows = project?["hostPaths"]?.array ?? []
-      if let remove {
-        rows.removeAll { $0["name"]?.string == remove }
-      } else if let index = rows.firstIndex(where: { $0["name"]?.string == target }) {
-        rows[index] = replacement
-      } else {
-        rows.append(replacement)
-      }
-      model.setProjectField("hostPaths", rows.isEmpty ? nil : .array(rows), scope: selectedScope)
-    }
+    try await session.updateHostDeclaration("hostPaths", scope: scope, name: target,
+                                            value: remove == nil ? replacement : nil)
     name = ""
     purpose = ""
   }

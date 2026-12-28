@@ -35,14 +35,13 @@ auto display_note(std::string session, std::string bytes,
 auto Server::notification(flatbuffers::FlatBufferBuilder& b,
                           std::string_view subscription, uint64_t seq,
                           R::NotificationPayload type,
-                          flatbuffers::Offset<void> value) -> std::string {
+                          flatbuffers::Offset<void> value) -> std::string_view {
   const auto id = b.CreateString(subscription.data(), subscription.size());
   const auto note = R::CreateNotification(b, id, seq, type, value);
   R::FinishMessageBuffer(
       b, R::CreateMessage(b, flatbuffers::nullopt, R::Payload::Notification,
                           note.Union()));
-  return std::string(reinterpret_cast<const char*>(b.GetBufferPointer()),
-                     b.GetSize());
+  return {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()};
 }
 
 struct Server::State : RequestSink {
@@ -51,6 +50,8 @@ struct Server::State : RequestSink {
     uint64_t seq = 1;
   };
   RequestSink* sink;
+  // Only the transport loop builds notifications, one at a time.
+  flatbuffers::FlatBufferBuilder encoder;
   TransportServer transport;
   std::map<ConnId, std::shared_ptr<Subscription>> subscriptions;
   using ViewKey = std::pair<ConnId, std::string>;
@@ -137,12 +138,16 @@ struct Server::State : RequestSink {
     pending.trace =
         note.kind != Note::Kind::ViewControl && note.kind != Note::Kind::Display;
     pending.coalesce_key = std::move(note.coalesce_key);
-    pending.group = sub->id;
     pending.approx_bytes = note.approx_bytes;
-    pending.build = [sub, build = std::move(note.build)] {
-      flatbuffers::FlatBufferBuilder b;
-      auto [type, value] = (*build)(b);
-      return Server::notification(b, sub->id, ++sub->seq, type, value);
+    pending.build = [this, sub, build = std::move(note.build)](
+                        const PendingMessage::Emit& emit) {
+      auto [type, value] = (*build)(encoder);
+      emit(Server::notification(encoder, sub->id, ++sub->seq, type, value));
+      // Keep space for ordinary events, release large document and view frames.
+      if (encoder.GetSize() > 64u << 10)
+        encoder.Reset();
+      else
+        encoder.Clear();
     };
     transport.send_note(conn, std::move(pending));
   }

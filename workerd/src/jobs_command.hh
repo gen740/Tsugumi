@@ -24,7 +24,7 @@ struct JobRemoval {
 
 // One retained job as `jobs list` shows it, without the submitting core.
 struct JobRow {
-  std::string project_scope, job_id, state, last_written, reason;
+  std::string project_scope, job_id, state, last_written, reason, core_life_id;
   uint64_t bytes = 0;
 };
 

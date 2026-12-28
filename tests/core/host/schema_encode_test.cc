@@ -1,13 +1,16 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <limits>
+#include <span>
 
 #include "../agent/document_fixture.hh"
 #include "../agent_fixture_server.hh"
 #include "host/templates.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/util/fs.hh"
-#include "tsugumi/util/json.hh"
+#include "tsugumi/util/json_object.hh"
+#include "tsugumi/util/json_schema.hh"
 
 namespace tsugumi::schema {
 namespace {
@@ -68,12 +71,48 @@ TEST(SchemaDecode, NestedUnknownAndWrongTypedSettingsKeepTheirLocation) {
   }
 }
 
+TEST(SchemaDecode, RejectsMalformedOrAmbiguousJson) {
+  for (auto text :
+       {R"({"a":1,"\u0061":2})", R"([{"a":1,"a":2}])", R"({"a":1}true)",
+        R"({"a":"\ud800"})", "[1,]", "\"\xff\""}) {
+    EXPECT_TRUE(validate(text)) << text;
+    EXPECT_THROW(capture(text), std::runtime_error) << text;
+  }
+  EXPECT_THROW(json::Object(R"({"x":{"a":1,"\u0061":2}})"),
+               json::DecodeFailure);
+}
+
+TEST(SchemaDecode, KeepsChildSourceAndIntegerPrecision) {
+  const auto obj = json::Object(
+      R"({"\u0061": [ 1.50e+02, "\u0062", {"x": "],\""} ],"n":18446744073709551615})");
+  EXPECT_EQ(obj.at("a"), R"([ 1.50e+02, "\u0062", {"x": "],\""} ])");
+  EXPECT_EQ(json::Array(obj.at("a")),
+            (std::vector<std::string>{"1.50e+02", R"("\u0062")",
+                                      R"({"x": "],\""})"}));
+  EXPECT_EQ(json::UInt(obj.at("n")), std::numeric_limits<uint64_t>::max());
+  EXPECT_EQ(text(capture(obj.at("n"))), obj.at("n"));
+}
+
+TEST(SchemaDecode, CanonicalizesDecimalSpellingsWithoutRoundingIntegers) {
+  EXPECT_EQ(canonical_text(capture(
+                R"({"n":18446744073709551615,"a":[20,20.0,2e1,-0.0]})")),
+            R"({"a":[20,20,20,0],"n":18446744073709551615})");
+}
+
+TEST(SchemaDecode, LooksUpEscapedKeysAndArrayIndices) {
+  const auto doc = capture(R"({"a/b":{"~":[null,"ok"]}})");
+  EXPECT_EQ(lookup(doc, "/a~1b/~0/1").as<std::string>(), "ok");
+  EXPECT_TRUE(lookup(doc, "/a~1b/~0/0").is<hosq::DomKind::Null>());
+  EXPECT_FALSE(lookup(doc, "/a~1b/~0/01").exists());
+  EXPECT_FALSE(lookup(doc, "/a~1b/~0/2").exists());
+}
+
 struct Coordinate {
-  t::Field<"id", v::String> id;
-  t::Field<"position", v::Array<Number>> position;
+  hosq::Field<"id", v::String> id;
+  hosq::Field<"position", v::Array<v::Float64>> position;
 };
 struct Geometry {
-  t::Field<"cards", v::Array<Obj<Coordinate>>> cards;
+  hosq::Field<"cards", v::Array<Coordinate>> cards;
 };
 
 template <class S>
@@ -94,46 +133,41 @@ TEST(SchemaEncode, NonFiniteNumbersNameTheTypeAndNestedField) {
     Geometry g;
     Coordinate c;
     *c.id = "mnist";
-    c.position->push_back(12.0);
-    c.position->push_back(bad);
-    g.cards->push_back(c);
+    const std::array position{12.0, bad};
+    *c.position = position;
+    *g.cards = std::span(&c, 1);
     const auto message = failure(g);
-    EXPECT_FALSE(message.empty());
+    EXPECT_TRUE(message.contains("Geometry")) << message;
+    EXPECT_TRUE(message.contains(R"($["cards"][0]["position"][1])")) << message;
   }
 }
 
 TEST(SchemaEncode, InvalidUtf8AndUnassignedDomAreIdentified) {
   v::String input;
-  input.value() = std::string(1, static_cast<char>(0xff));
+  input.value() = "\xff";
   EXPECT_FALSE(failure(input).empty());
-  EXPECT_FALSE(failure(Json{}).empty());
+  EXPECT_FALSE(failure(hosq::Dom{}).empty());
 }
 
 TEST(SchemaEncode, MappingKeysAreEscapedAndMessagesStayOnOneLine) {
-  v::Mapping<v::String, v::Array<Number>> values;
-  values.value().emplace_back(
-      "a\n\"b", std::vector<double>{std::numeric_limits<double>::infinity()});
+  v::Mapping<v::String, v::Array<v::Float64>> values;
+  const std::array data{std::numeric_limits<double>::infinity()};
+  values.value().emplace_back("a\n\"b", std::span(data));
   const auto message = failure(values);
-  EXPECT_FALSE(message.empty());
+  EXPECT_TRUE(message.contains(R"(a\x0a\"b)")) << message;
+  EXPECT_FALSE(message.contains('\n'));
   values.value().clear();
-  values.value().emplace_back(std::string(1, static_cast<char>(0xff)),
-                              std::vector<double>{});
+  values.value().emplace_back("\xff", std::span<const double>{});
   EXPECT_FALSE(failure(values).empty());
 }
 
 TEST(SchemaEncode, NestedDomReportsTheWriterDepthLimit) {
-  // The normal DOM reader stops at 128, before the writer's limit of 1024.
-  // Give this capture a larger reader budget to exercise the writer diagnostic.
-  using DeepJson =
-      hosq::Elem<hosq::decode::json_dom<2048> | hosq::store::assign,
-                 hosq::encode::json_dom>;
-  hosq::json::GenericDom<2048> dom;
-  ASSERT_FALSE(
-      dom.assign(std::string(1024, '[') + "0" + std::string(1024, ']')));
-  v::Array<DeepJson> values;
-  values.value().push_back(dom);
-  const auto message = failure(values);
-  EXPECT_FALSE(message.empty());
+  using Writer = hosq::json::Writer<hosq::json::WriterOptions{.max_depth = 1}>;
+  const auto value = capture("[[0]]");
+  std::string out;
+  const auto error = hosq::dump<Writer>(value, out);
+  ASSERT_TRUE(error);
+  EXPECT_TRUE(hosq::format_encode_error(error).contains("$[0]"));
 }
 
 }  // namespace

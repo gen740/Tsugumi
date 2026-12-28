@@ -60,7 +60,8 @@ class Link {
             std::string_view message = {}, std::string_view request = {})
       -> void;
   auto Read() -> void;
-  auto Serve(uint64_t id, Method method, std::string body) -> void;
+  auto Serve(uint64_t id, Method method, std::string body, std::stop_token stop)
+      -> void;
 
   int fd_;
   Handler handler_;
@@ -70,8 +71,7 @@ class Link {
   bool open_ = true;
   uint64_t next_ = 1;
   std::map<uint64_t, std::shared_ptr<Pending>> pending_;
-  std::map<uint64_t, std::shared_ptr<std::stop_source>> serving_;
-  size_t active_ = 0;  // calls from the peer still running
+  std::map<uint64_t, std::stop_source> serving_;
   std::jthread reader_;
 };
 }  // namespace tsugumi::agent
