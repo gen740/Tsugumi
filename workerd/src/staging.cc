@@ -17,8 +17,8 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <utility>
 
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/sparse.hh"
 
 namespace tsugumi::fs {
@@ -55,6 +55,31 @@ auto pin_directory(int parent, const char* name,
   return fd;
 }
 
+auto for_each_entry(int source, const std::filesystem::path& path,
+                    const auto& visit) -> void {
+  // A new open description has its own directory offset, unlike dup(2).
+  const int scan =
+      ::openat(source, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (scan < 0) failed("openat", path);
+  std::unique_ptr<DIR, decltype(&::closedir)> entries(::fdopendir(scan),
+                                                      ::closedir);
+  if (!entries) {
+    const int error = errno;
+    ::close(scan);
+    failed("fdopendir", path, error);
+  }
+  for (;;) {
+    errno = 0;
+    const auto* entry = ::readdir(entries.get());
+    if (!entry) {
+      if (errno) failed("readdir", path);
+      break;
+    }
+    const std::string name = entry->d_name;
+    if (name != "." && name != "..") visit(name);
+  }
+}
+
 auto clear_directory(int source, const std::filesystem::path& path,
                      const std::function<void(int, const char*)>& recover,
                      std::string_view preserved_entry = {}) -> void {
@@ -75,39 +100,16 @@ auto clear_directory(int source, const std::filesystem::path& path,
     if (changed != 0) failed("chmod pinned directory", path);
   }
 
-  // A new open description has its own directory offset, unlike dup(2).
-  const int scan = ::openat(source, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (scan < 0) failed("openat", path);
-  std::unique_ptr<DIR, decltype(&::closedir)> entries(::fdopendir(scan),
-                                                      ::closedir);
-  if (!entries) {
-    const int error = errno;
-    ::close(scan);
-    failed("fdopendir", path, error);
-  }
-  for (;;) {
-    errno = 0;
-    const auto* entry = ::readdir(entries.get());
-    if (!entry) {
-      if (errno) failed("readdir", path);
-      break;
-    }
-    const std::string name = entry->d_name;
-    if (name == "." || name == ".." || name == preserved_entry) continue;
+  for_each_entry(source, path, [&](const std::string& name) {
+    if (name == preserved_entry) return;
     const auto child_path = path / name;
-    const int child = pin_directory(source, name.c_str(), recover);
     int flags = 0;
-    if (child >= 0) {
-      try {
-        clear_directory(child, child_path, recover);
-      } catch (...) {
-        ::close(child);
-        throw;
-      }
-      ::close(child);
+    if (const Fd child(pin_directory(source, name.c_str(), recover));
+        child.value >= 0) {
+      clear_directory(child.value, child_path, recover);
       flags = AT_REMOVEDIR;
     } else if (errno == ENOENT) {
-      continue;
+      return;
     } else if (errno != ENOTDIR && errno != ELOOP) {
       failed("openat", child_path);
     }
@@ -115,23 +117,8 @@ auto clear_directory(int source, const std::filesystem::path& path,
     // file or directory does not prevent unlinking it on macOS or Linux.
     if (::unlinkat(source, name.c_str(), flags) != 0 && errno != ENOENT)
       failed("unlinkat", child_path);
-  }
+  });
 }
-
-// Open source entries without following links.
-class Handle {
- public:
-  explicit Handle(int fd) : fd_(fd) {}
-  ~Handle() {
-    if (fd_ >= 0) ::close(fd_);
-  }
-  Handle(Handle&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
-  Handle(const Handle&) = delete;
-  auto get() const -> int { return fd_; }
-
- private:
-  int fd_;
-};
 
 auto entry_kind(mode_t mode) -> std::string {
   if (S_ISLNK(mode)) return "symbolic link";
@@ -151,8 +138,13 @@ auto entry_kind(mode_t mode) -> std::string {
                            "): " + reason);
 }
 
+auto require_artifact_name(const std::filesystem::path& name) -> void {
+  if (name.empty() || name.has_parent_path() || name == "." || name == "..")
+    reject(name, "artifact name", "expected one directory component");
+}
+
 auto open_entry(int parent, const std::string& name,
-                const std::filesystem::path& path) -> Handle {
+                const std::filesystem::path& path) -> Fd {
   struct stat entry{};
   if (::fstatat(parent, name.c_str(), &entry, AT_SYMLINK_NOFOLLOW) == 0 &&
       !S_ISREG(entry.st_mode) && !S_ISDIR(entry.st_mode))
@@ -169,7 +161,7 @@ auto open_entry(int parent, const std::string& name,
             : "missing or unreadable entry";
     reject(path, kind, "openat: " + std::generic_category().message(error));
   }
-  return Handle(fd);
+  return Fd(fd);
 }
 
 auto status_of(int fd, const std::filesystem::path& path) -> struct stat {
@@ -194,18 +186,17 @@ auto clone_file(int source, const std::filesystem::path& label,
   failed("clone artifact member", label, error);
 #else
   // The destination is core-owned and is never exposed to the worker.
-  const int fd = ::open(destination.c_str(),
-                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-                        0600);
-  if (fd < 0) failed("open artifact clone", destination);
-  Handle written(fd);
-  if (::ioctl(fd, FICLONE, source) == 0) return;
+  const Fd fd(::open(destination.c_str(),
+                     O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                     0600));
+  if (fd.value < 0) failed("open artifact clone", destination);
+  if (::ioctl(fd.value, FICLONE, source) == 0) return;
   const int error = errno;
   // Filesystems without reflinks (ext4, virtiofs, tmpfs) get a plain copy.
   if (error != EOPNOTSUPP && error != ENOTTY && error != EINVAL &&
       error != EXDEV && error != ENOSYS)
     failed("reflink artifact member", label, error);
-  copy_sparse_file(source, fd, label, destination, {});
+  copy_sparse_file(source, fd.value, label, destination, {});
 #endif
 }
 
@@ -230,28 +221,10 @@ auto clone_entry(int source, const std::filesystem::path& label,
   // The destination is core-owned and is never exposed to the worker.
   if (::mkdir(destination.c_str(), 0700) != 0)
     failed("mkdir artifact clone", destination);
-  const int scan =
-      ::openat(source, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (scan < 0) failed("openat", label);
-  std::unique_ptr<DIR, decltype(&::closedir)> entries(::fdopendir(scan),
-                                                      ::closedir);
-  if (!entries) {
-    const int error = errno;
-    ::close(scan);
-    failed("fdopendir", label, error);
-  }
-  for (;;) {
-    errno = 0;
-    const auto* entry = ::readdir(entries.get());
-    if (!entry) {
-      if (errno) failed("readdir", label);
-      break;
-    }
-    const std::string name = entry->d_name;
-    if (name == "." || name == "..") continue;
-    auto child = open_entry(source, name, label / name);
-    clone_entry(child.get(), label / name, destination / name, budget);
-  }
+  for_each_entry(source, label, [&](const std::string& name) {
+    const auto child = open_entry(source, name, label / name);
+    clone_entry(child.value, label / name, destination / name, budget);
+  });
 }
 
 }  // namespace
@@ -259,29 +232,22 @@ auto clone_entry(int source, const std::filesystem::path& label,
 auto clear_staging(const std::filesystem::path& path,
                    const std::function<void(int, const char*)>& recover,
                    std::string_view preserved_entry) -> void {
-  const int directory = pin_directory(AT_FDCWD, path.c_str(), recover);
-  if (directory < 0) failed("open", path);
-  try {
-    clear_directory(directory, path, recover, preserved_entry);
-  } catch (...) {
-    ::close(directory);
-    throw;
-  }
-  ::close(directory);
+  const Fd directory(pin_directory(AT_FDCWD, path.c_str(), recover));
+  if (directory.value < 0) failed("open", path);
+  clear_directory(directory.value, path, recover, preserved_entry);
 }
 
 auto clone_staging_artifact(int staging, const std::filesystem::path& name,
                             const std::filesystem::path& destination,
                             OutputBudget budget) -> void {
-  if (name.empty() || name.has_parent_path() || name == "." || name == "..")
-    reject(name, "artifact name", "expected one directory component");
+  require_artifact_name(name);
   const auto source = open_entry(staging, name.string(), name);
-  if (!S_ISDIR(status_of(source.get(), name).st_mode))
+  if (!S_ISDIR(status_of(source.value, name).st_mode))
     reject(name, "artifact", "artifact must be a directory");
   if (std::filesystem::exists(std::filesystem::symlink_status(destination)))
     reject(name, "artifact directory", "clone destination already exists");
   try {
-    clone_entry(source.get(), name, destination, budget);
+    clone_entry(source.value, name, destination, budget);
   } catch (...) {
     std::error_code error;
     std::filesystem::remove_all(destination, error);
@@ -291,20 +257,13 @@ auto clone_staging_artifact(int staging, const std::filesystem::path& name,
 
 auto remove_staging_artifact(int staging, const std::filesystem::path& name)
     -> void {
-  if (name.empty() || name.has_parent_path() || name == "." || name == "..")
-    reject(name, "artifact name", "expected one directory component");
-  const int fd = pin_directory(staging, name.c_str(), {});
-  if (fd < 0) {
+  require_artifact_name(name);
+  const Fd directory(pin_directory(staging, name.c_str(), {}));
+  if (directory.value < 0) {
     if (errno == ENOENT) return;
     failed("openat", name);
   }
-  try {
-    clear_directory(fd, name, {});
-  } catch (...) {
-    ::close(fd);
-    throw;
-  }
-  ::close(fd);
+  clear_directory(directory.value, name, {});
   if (::unlinkat(staging, name.c_str(), AT_REMOVEDIR) != 0 && errno != ENOENT)
     failed("unlinkat", name);
 }
@@ -351,10 +310,9 @@ auto move_staging_artifact(int staging, const std::filesystem::path& name,
                            const std::filesystem::path& destination,
                            OutputBudget& budget) -> void {
   namespace fs = std::filesystem;
-  if (name.empty() || name.has_parent_path() || name == "." || name == "..")
-    reject(name, "artifact name", "expected one directory component");
+  require_artifact_name(name);
   const auto root = open_entry(staging, name.string(), name);
-  const auto root_mode = status_of(root.get(), name).st_mode;
+  const auto root_mode = status_of(root.value, name).st_mode;
   if (!S_ISDIR(root_mode))
     reject(name, "artifact", "artifact must be a directory");
   const auto visit = [&](auto&& self, int fd, const fs::path& path,
@@ -381,42 +339,25 @@ auto move_staging_artifact(int staging, const std::filesystem::path& name,
     if (!S_ISDIR(st.st_mode))
       reject(path, entry_kind(st.st_mode),
              "only regular files and directories are allowed");
-    const int scan = ::openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (scan < 0) failed("openat", path);
-    std::unique_ptr<DIR, decltype(&::closedir)> entries(::fdopendir(scan),
-                                                        ::closedir);
-    if (!entries) {
-      const int error = errno;
-      ::close(scan);
-      failed("fdopendir", path, error);
-    }
-    for (;;) {
-      errno = 0;
-      const auto* entry = ::readdir(entries.get());
-      if (!entry) {
-        if (errno) failed("readdir", path);
-        break;
-      }
-      const std::string member = entry->d_name;
-      if (member == "." || member == "..") continue;
+    for_each_entry(fd, path, [&](const std::string& member) {
       const auto child = open_entry(fd, member, path / member);
-      self(self, child.get(), path / member, seal);
-    }
+      self(self, child.value, path / member, seal);
+    });
     if (seal && ::fchmod(fd, 0500) != 0)
       failed("seal artifact directory", path);
   };
-  visit(visit, root.get(), name, false);
+  visit(visit, root.value, name, false);
   fs::create_directories(destination.parent_path());
   if (fs::exists(fs::symlink_status(destination)))
     reject(name, "artifact directory", "destination already exists");
   // Copying a sealed input can preserve its read-only directory mode.
   // Cross-parent renames can require write permission on the moved directory.
-  if (!(root_mode & S_IWUSR) && ::fchmod(root.get(), S_IRWXU) != 0)
+  if (!(root_mode & S_IWUSR) && ::fchmod(root.value, S_IRWXU) != 0)
     failed("prepare artifact directory for move", name);
   if (::renameat(staging, name.c_str(), AT_FDCWD, destination.c_str()) != 0)
     failed("move artifact into store", destination);
   try {
-    visit(visit, root.get(), destination, true);
+    visit(visit, root.value, destination, true);
   } catch (...) {
     if (::renameat(AT_FDCWD, destination.c_str(), staging, name.c_str()) != 0)
       failed("roll back artifact move", destination);

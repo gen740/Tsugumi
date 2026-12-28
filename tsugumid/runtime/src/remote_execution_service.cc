@@ -344,13 +344,11 @@ auto publish_remote_derivation(const RemoteJobClient& client,
 class PreparedRemoteExecution final : public PreparedExecution {
  public:
   PreparedRemoteExecution(Service& service, const RemoteJobClient& client,
-                          std::string target, std::string system,
-                          std::string instance, std::stop_token stop,
-                          DocumentPtr doc)
+                          std::string target, std::string instance,
+                          std::stop_token stop, DocumentPtr doc)
       : service_(service),
         client_(client),
         target_(std::move(target)),
-        system_(std::move(system)),
         instance_(std::move(instance)),
         transport_([this, stop](const auto& store, const auto& path) {
           cache_revision_ =
@@ -364,7 +362,6 @@ class PreparedRemoteExecution final : public PreparedExecution {
   auto transport() const -> const DerivationClosureTransport& {
     return transport_;
   }
-  auto system() const -> const std::string& { return system_; }
   auto stage(const std::atomic<bool>& cancel) -> void override {
     if (cancel.load())
       throw Failed(FailureKind::cancelled, "remote staging cancelled");
@@ -375,7 +372,6 @@ class PreparedRemoteExecution final : public PreparedExecution {
   Service& service_;
   const RemoteJobClient& client_;
   std::string target_;
-  std::string system_;
   std::string instance_;
   std::string cache_revision_;
   BinaryCacheDerivationTransport transport_;
@@ -465,7 +461,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
   uint64_t display_after = 0;
   std::optional<WorkerViewReply> last_view_reply;
   bool view_reply_pending = false;
-  std::optional<std::vector<schema::CardView>> views;
+  std::optional<std::vector<BuiltView>> views;
   ExecutionResult output;
   LiveRemoteLog live_log(request.build.card_probe ? kProbeTransportBytes
                                                   : kRemoteLogTransportBytes,
@@ -514,7 +510,7 @@ auto PreparedRemoteExecution::execute(const ExecutionRequest& request)
               views.emplace();
             }
           }
-          static const std::vector<schema::CardView> empty;
+          static const std::vector<BuiltView> empty;
           last_view_reply =
               service_.view_control(Service::ViewOrigin(s),
                                     views ? *views : empty, receiver, *control);
@@ -750,41 +746,16 @@ auto RemoteExecutionService::publish_local_build(
   return push_error;
 }
 
-auto RemoteExecutionService::prepare(const RemoteTarget& target,
-                                     const Node& node,
+auto RemoteExecutionService::prepare(const std::string& worker,
+                                     std::string instance,
                                      const stdfs::path& directory,
                                      BuildRequest& build)
     -> std::unique_ptr<PreparedExecution> {
-  const auto& settings = node.settings;
-  if (!settings.sandbox.filesystem || !settings.sandbox.pid ||
-      settings.reuse_worker || settings.grants.gui ||
-      !settings.grants.host_paths.empty() || !settings.grants.devices.empty())
-    throw Failed(
-        FailureKind::unsupported,
-        "remote workers require filesystem and PID isolation and do not "
-        "support worker reuse, GUI, host path or device grants");
   if (build.cancel.stop_requested())
     throw Failed(FailureKind::cancelled, "worker selection cancelled");
-  auto probe = client_.probe(target.id, target.server_id, build.cancel);
-  const auto system = build.probe_only
-                          ? probe.native_system
-                          : run_system(settings, probe.native_system);
-  if (settings.sandbox.limits.limited() && !probe.resource_limits)
-    throw Failed(FailureKind::unsupported,
-                 "the remote execution daemon cannot enforce resource limits");
-  if (node.settings.sandbox.limits.limited() &&
-      !node.settings.sandbox.limits.fits(probe.capacity))
-    throw Failed(FailureKind::unsupported,
-                 "sandbox limits exceed worker capacity");
-  if (!std::ranges::contains(probe.systems, system))
-    throw Failed(
-        FailureKind::unsupported,
-        "external execution service no longer supports system " + system);
   stdfs::create_directories(directory);
   auto prepared = std::make_unique<PreparedRemoteExecution>(
-      service_, client_, target.id, system, std::move(probe.instance),
-      build.cancel, build.doc);
-  build.target = {WorkerKind::remote, prepared->system()};
+      service_, client_, worker, std::move(instance), build.cancel, build.doc);
   build.transport = &prepared->transport();
   return prepared;
 }

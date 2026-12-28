@@ -16,6 +16,7 @@
 #include <cstring>
 
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/sparse.hh"
 #include "tsugumi/util/text.hh"
 
@@ -55,13 +56,6 @@ bool valid_relative_path(std::string_view p, bool allow_root) {
   return true;
 }
 
-namespace {
-struct CloseFile {
-  int fd;
-  ~CloseFile() { ::close(fd); }
-};
-}  // namespace
-
 std::optional<std::string> read_range(const stdfs::path& p, uint64_t offset,
                                       uint64_t size) {
   int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
@@ -69,7 +63,7 @@ std::optional<std::string> read_range(const stdfs::path& p, uint64_t offset,
     if (errno == ENOENT || errno == ENOTDIR) return std::nullopt;
     throw Error("open " + p.string() + ": " + std::strerror(errno));
   }
-  CloseFile close{fd};
+  const Fd close{fd};
   std::string out(size, '\0');
   size_t got = 0;
   while (got < size) {
@@ -90,7 +84,7 @@ std::optional<std::string> read_range(const stdfs::path& p, uint64_t offset,
 std::string sha256_file(const stdfs::path& p) {
   int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0) throw Error("open " + p.string() + ": " + std::strerror(errno));
-  CloseFile close{fd};
+  const Fd close{fd};
   crypto::Sha256 h;
   std::string buf(1u << 20, '\0');
   while (true) {
@@ -112,7 +106,7 @@ std::optional<std::string> read_file(const stdfs::path& p) {
     if (errno == ENOENT || errno == ENOTDIR) return std::nullopt;
     throw Error("open " + p.string() + ": " + std::strerror(errno));
   }
-  CloseFile close{fd};
+  const Fd close{fd};
   std::string out;
   // A hint only: procfs can report zero, and a file may grow or shrink.
   struct stat st{};
@@ -139,18 +133,29 @@ std::string read_file_or_throw(const stdfs::path& p) {
   return *std::move(r);
 }
 
-void fsync_dir(const stdfs::path& dir) {
-  int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (fd < 0)
-    throw Error("open dir " + dir.string() + ": " + std::strerror(errno));
+namespace {
+void sync_fd(int fd, const stdfs::path& path) {
   int result;
   do {
     result = ::fsync(fd);
   } while (result < 0 && errno == EINTR);
-  const int error = errno;
-  ::close(fd);
   if (result < 0)
-    throw Error("fsync dir " + dir.string() + ": " + std::strerror(error));
+    throw Error("fsync " + path.string() + ": " + std::strerror(errno));
+}
+}  // namespace
+
+void fsync_file(const stdfs::path& path, int access_mode) {
+  const Fd fd(::open(path.c_str(), access_mode | O_NOFOLLOW | O_CLOEXEC));
+  if (fd.value < 0)
+    throw Error("open " + path.string() + ": " + std::strerror(errno));
+  sync_fd(fd.value, path);
+}
+
+void fsync_dir(const stdfs::path& dir) {
+  const Fd fd(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+  if (fd.value < 0)
+    throw Error("open dir " + dir.string() + ": " + std::strerror(errno));
+  sync_fd(fd.value, dir);
 }
 
 namespace {
@@ -174,12 +179,7 @@ auto write_atomic_using(const stdfs::path& p, unsigned mode, Write write)
     throw Error("create " + tmp.string() + ": " + std::strerror(errno));
   try {
     write(fd, tmp);
-    int synced;
-    do {
-      synced = ::fsync(fd);
-    } while (synced < 0 && errno == EINTR);
-    if (synced != 0)
-      throw Error("fsync " + tmp.string() + ": " + std::strerror(errno));
+    sync_fd(fd, tmp);
   } catch (...) {
     ::close(fd);
     ::unlink(tmp.c_str());
@@ -250,7 +250,7 @@ std::optional<ContainedRange> read_range_inside(const stdfs::path& root,
       return std::nullopt;
     throw Error("open " + p.string() + ": " + std::strerror(errno));
   }
-  CloseFile close{fd};
+  const Fd close{fd};
   struct stat st{};
   if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) return std::nullopt;
   const auto location = descriptor_path(fd);
@@ -394,21 +394,30 @@ std::string read_beneath(const stdfs::path& root, const stdfs::path& rel) {
   return out;
 }
 
+namespace {
+auto open_regular(const stdfs::path& root, const stdfs::path& rel)
+    -> std::pair<Fd, uint64_t> {
+  Fd fd(open_beneath(root, rel, O_RDONLY | O_NONBLOCK));
+  struct stat status{};
+  if (::fstat(fd.value, &status) != 0)
+    throw Error("fstat " + rel.string() + ": " + std::strerror(errno));
+  if (!S_ISREG(status.st_mode))
+    throw NotRegularFile(rel, S_ISDIR(status.st_mode));
+  if (status.st_size < 0) throw Error("invalid file size");
+  return {std::move(fd), static_cast<uint64_t>(status.st_size)};
+}
+}  // namespace
+
 auto stream_beneath(const stdfs::path& root, const stdfs::path& rel,
                     uint64_t limit,
                     const std::function<void(std::string_view)>& consume)
     -> uint64_t {
-  const int fd = open_beneath(root, rel, O_RDONLY | O_NONBLOCK);
-  CloseFile close{fd};
-  struct stat st{};
-  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
-    throw Error((root / rel).string() + " is not a regular file");
-  if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) > limit)
-    throw Error("file exceeds its transfer limit");
+  const auto [source, expected] = open_regular(root, rel);
+  if (expected > limit) throw Error("file exceeds its transfer limit");
   uint64_t size = 0;
   char buf[1 << 16];
   for (;;) {
-    ssize_t n = ::read(fd, buf, sizeof buf);
+    ssize_t n = ::read(source.value, buf, sizeof buf);
     if (n < 0) {
       if (errno == EINTR) continue;
       int err = errno;
@@ -420,9 +429,9 @@ auto stream_beneath(const stdfs::path& root, const stdfs::path& rel,
     consume({buf, static_cast<size_t>(n)});
     size += static_cast<uint64_t>(n);
   }
-  if (size != static_cast<uint64_t>(st.st_size))
+  if (size != expected)
     throw Error("file size changed during transfer " + (root / rel).string() +
-                ": expected " + std::to_string(st.st_size) + " bytes, read " +
+                ": expected " + std::to_string(expected) + " bytes, read " +
                 std::to_string(size));
   return size;
 }
@@ -431,20 +440,11 @@ auto copy_beneath(const stdfs::path& root, const stdfs::path& rel,
                   const stdfs::path& destination,
                   const std::function<void(std::string_view)>& on_chunk)
     -> uint64_t {
-  const int source = open_beneath(root, rel, O_RDONLY | O_NONBLOCK);
-  struct Close {
-    int fd;
-    ~Close() { ::close(fd); }
-  } close{source};
-  struct stat status{};
-  if (::fstat(source, &status) != 0)
-    throw Error("fstat " + rel.string() + ": " + std::strerror(errno));
-  if (!S_ISREG(status.st_mode))
-    throw NotRegularFile(rel, S_ISDIR(status.st_mode));
+  const auto file = open_regular(root, rel);
   uint64_t size = 0;
   write_atomic_using(
       destination, 0644, [&](int fd, const stdfs::path& temporary) {
-        size = copy_sparse_file(source, fd, rel, temporary, on_chunk);
+        size = copy_sparse_file(file.first.value, fd, rel, temporary, on_chunk);
       });
   return size;
 }
@@ -452,22 +452,13 @@ auto copy_beneath(const stdfs::path& root, const stdfs::path& rel,
 auto link_beneath(const stdfs::path& root, const stdfs::path& rel,
                   const stdfs::path& destination) -> std::optional<uint64_t> {
 #ifdef __linux__
-  const int source = open_beneath(root, rel, O_RDONLY | O_NONBLOCK);
-  struct Close {
-    int fd;
-    ~Close() { ::close(fd); }
-  } close{source};
-  struct stat status{};
-  if (::fstat(source, &status) != 0)
-    throw Error("fstat " + rel.string() + ": " + std::strerror(errno));
-  if (!S_ISREG(status.st_mode))
-    throw NotRegularFile(rel, S_ISDIR(status.st_mode));
+  const auto [source, size] = open_regular(root, rel);
   // Follow the kernel's reference to this open inode. A path replaced after
   // validation must never be the file that ends up in the input mount.
-  const auto pinned = "/proc/self/fd/" + std::to_string(source);
+  const auto pinned = "/proc/self/fd/" + std::to_string(source.value);
   if (::linkat(AT_FDCWD, pinned.c_str(), AT_FDCWD, destination.c_str(),
                AT_SYMLINK_FOLLOW) == 0)
-    return static_cast<uint64_t>(status.st_size);
+    return size;
   const int error = errno;
   if (error != EXDEV && error != EPERM && error != EACCES && error != EMLINK &&
       error != EOPNOTSUPP && error != ENOENT)
@@ -483,19 +474,10 @@ auto link_beneath(const stdfs::path& root, const stdfs::path& rel,
 auto clone_beneath(const stdfs::path& root, const stdfs::path& rel,
                    const stdfs::path& destination) -> std::optional<uint64_t> {
 #ifdef __APPLE__
-  const int source = open_beneath(root, rel, O_RDONLY | O_NONBLOCK);
-  struct Close {
-    int fd;
-    ~Close() { ::close(fd); }
-  } close{source};
-  struct stat status{};
-  if (::fstat(source, &status) != 0)
-    throw Error("fstat " + rel.string() + ": " + std::strerror(errno));
-  if (!S_ISREG(status.st_mode))
-    throw NotRegularFile(rel, S_ISDIR(status.st_mode));
+  const auto [source, size] = open_regular(root, rel);
   // A clone of the open inode: its own file, sharing blocks until written.
-  if (::fclonefileat(source, AT_FDCWD, destination.c_str(), 0) == 0)
-    return static_cast<uint64_t>(status.st_size);
+  if (::fclonefileat(source.value, AT_FDCWD, destination.c_str(), 0) == 0)
+    return size;
   const int error = errno;
   if (error != ENOTSUP && error != EXDEV)
     throw Error("clone " + rel.string() + ": " + std::strerror(error));

@@ -30,6 +30,7 @@
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/log.hh"
 #include "tsugumi/util/text.hh"
+#include "tsugumi/workerd/log_limits.hh"
 #include "wire.hh"
 
 namespace tsugumi {
@@ -119,7 +120,7 @@ class RunCards {
     auto [it, inserted] = cards_.try_emplace({run, card});
     if (inserted) {
       if (card == 0) return it->second;
-      auto row = db_.prepare(
+      auto row = db_.prepare_cached(
           "SELECT path, definition FROM run_cards WHERE run=? AND card=?");
       if (!row.bind(1, run).bind(2, card).step()) {
         cards_.erase(it);
@@ -198,12 +199,11 @@ class RunCards {
   }
 
   auto save() -> void {
-    auto update =
-        db_.prepare("UPDATE run_cards SET definition=? WHERE run=? AND card=?");
     for (auto& [key, entry] : cards_) {
       if (!entry.dirty) continue;
-      update.reset();
-      update.bind_blob(1, flat::encode<S::RunCard>(entry.def))
+      db_.prepare_cached(
+             "UPDATE run_cards SET definition=? WHERE run=? AND card=?")
+          .bind_blob(1, flat::encode<S::RunCard>(entry.def))
           .bind(2, key.first)
           .bind(3, key.second)
           .run();
@@ -218,7 +218,8 @@ class RunCards {
     auto [it, inserted] = definitions_.try_emplace(run);
     if (inserted) {
       std::optional<std::string> commit;
-      auto row = db_.prepare("SELECT commit_id FROM run_commits WHERE run=?");
+      auto row =
+          db_.prepare_cached("SELECT commit_id FROM run_commits WHERE run=?");
       if (row.bind(1, run).step()) commit = bytes_hex(row.blob(0));
       if (const auto* history = History::of(db_))
         it->second = history->definition(commit);
@@ -295,6 +296,7 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
     d.stages.emplace_back(st.phase, st.outcome, !st.end, st.start - base,
                           st.end ? *st.end - base : 0);
   }
+  d.outputs_sent.reserve(s.outputs_sent.size());
   for (const auto& port : s.outputs_sent)
     d.outputs_sent.push_back(cards.port(run, card, true, port));
   if (!s.ready_at)
@@ -334,6 +336,7 @@ auto detail_bytes(RunCards& cards, int64_t run, int64_t card,
   d.reused_run = s.reused_run;
   d.reused_invocation = s.reused_invocation;
   if (s.cpu_ms) d.cpu_ms = *s.cpu_ms;
+  d.artifact_outputs.reserve(s.artifact_outputs.size());
   for (const auto& artifact : s.artifact_outputs) {
     auto output = std::make_unique<S::InvocationArtifactOutputT>();
     if (artifact.id.size() != 16) throw sql::Error("invalid artifact ID");
@@ -435,6 +438,7 @@ auto source_structs(RunCards& cards, int64_t run, int64_t card,
                     const std::vector<InputSourceData>& sources)
     -> std::vector<S::InputSource> {
   std::vector<S::InputSource> out;
+  out.reserve(sources.size());
   for (const auto& x : sources)
     out.emplace_back(cards.port(run, card, false, x.port),
                      cards.index(run, x.card), x.invocation);
@@ -928,12 +932,12 @@ void History::submit(Work work, std::function<void(bool)> done, Sync sync) {
   std::unique_lock<std::mutex> l(wmu_);
   wspace_.wait(l, [&] { return wq_.size() < 1024 || stopping_; });
   wq_.push_back({std::move(work), std::move(done), sync});
-  wcv_.notify_one();
+  if (wq_.size() == 1) wcv_.notify_one();
 }
 
 void History::flush() {
   try {
-    write_sync([](sql::Db&) {});
+    write_sync({});
   } catch (const Failed&) {
   }
 }
@@ -959,8 +963,9 @@ void History::write_sync(const Work& work, Sync sync) {
 }
 
 void History::writer_loop() {
+  std::vector<Queued> batch;
   while (true) {
-    std::vector<Queued> batch;
+    batch.clear();
     {
       std::unique_lock<std::mutex> l(wmu_);
       wcv_.wait(l, [&] { return stopping_ || !wq_.empty(); });
@@ -991,44 +996,50 @@ void History::writer_loop() {
         }
       }
     } level(*writer_db_, durable);
-    bool ok = true;
+    auto commit = [&](std::span<Queued> writes) {
+      // Progress and flush barriers keep their place without starting a
+      // transaction or marking the copy dirty. Reclamation still runs.
+      if (std::ranges::none_of(writes, [](const auto& q) {
+            return q.work || q.sync != Sync::normal;
+          }))
+        return true;
+      bool reclaimed = true;
+      try {
+        history_files::write(*writer_db_, file_readers_, [&] {
+          for (auto& queued : writes)
+            if (queued.work) queued.work(*writer_db_);
+        });
+      } catch (const history_files::ReclamationError& error) {
+        // The database already committed. Its copy must advance even when
+        // physical removal is pending. Only deletion acknowledgements fail.
+        log::error(std::string("history file deletion pending: ") +
+                   error.what());
+        reclaimed = false;
+      }
+      commits_.fetch_add(1);
+      return reclaimed;
+    };
+    bool reclaimed;
     try {
-      history_files::write(*writer_db_, file_readers_, [&] {
-        for (auto& queued : batch) queued.work(*writer_db_);
-      });
-    } catch (const history_files::ReclamationError& error) {
-      log::error(std::string("history file deletion pending: ") + error.what());
-      for (auto& queued : batch)
-        if (queued.done) queued.done(queued.sync != Sync::reclaim);
-      continue;
+      reclaimed = commit(batch);
     } catch (const std::exception& e) {
       log::error(std::string("history batch failed, retrying individually: ") +
                  e.what());
-      ok = false;
-    }
-    if (!ok) {
       // Retry one by one so a single bad write does not lose the others.
-      for (auto& [work, done, sync] : batch) {
-        bool one = true;
+      for (auto& item : batch) {
+        bool one;
         try {
-          history_files::write(*writer_db_, file_readers_,
-                               [&] { work(*writer_db_); });
-        } catch (const history_files::ReclamationError& error) {
-          log::error(std::string("history file deletion pending: ") +
-                     error.what());
-          one = sync != Sync::reclaim;
+          one = commit({&item, 1}) || item.sync != Sync::reclaim;
         } catch (const std::exception& e) {
           log::error(std::string("history write failed: ") + e.what());
           one = false;
         }
-        if (one) commits_.fetch_add(1);
-        if (done) done(one);
+        if (item.done) item.done(one);
       }
       continue;
     }
-    commits_.fetch_add(1);
     for (auto& queued : batch)
-      if (queued.done) queued.done(true);
+      if (queued.done) queued.done(reclaimed || queued.sync != Sync::reclaim);
   }
 }
 
@@ -1076,12 +1087,13 @@ void History::update_run(sql::Db& db, const RunStatusData& s) {
 namespace {
 
 // A skipped Card or a preparation failure can have just a final record.
-auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
-                    const InvocationRecordData* record) -> void {
+auto put_invocation(sql::Db& db, RunCards& cards,
+                    const InvocationSummaryData& s,
+                    const InvocationRecordData* record)
+    -> std::pair<int64_t, int64_t> {
   const auto run = keys::run(db, s.run_id);
   const auto card = keys::card(db, run, path_key(s.card));
-  RunCards cards(db);
-  auto st = db.prepare(R"SQL(
+  auto st = db.prepare_cached(R"SQL(
     INSERT INTO invocations(run, card, invocation, state, started_at,
       ended_at, failure, waiting, record, build_cached, detail, activation)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
@@ -1114,18 +1126,20 @@ auto put_invocation(sql::Db& db, const InvocationSummaryData& s,
       .bind_blob(11, detail_bytes(cards, run, card, s, std::move(sources)))
       .bind(12, s.batch_activation)
       .run();
-  cards.save();
+  return {run, card};
 }
 
 }  // namespace
 
 auto History::put_status(sql::Db& db, const InvocationSummaryData& s) -> void {
-  put_invocation(db, s, nullptr);
+  RunCards cards(db);
+  put_invocation(db, cards, s, nullptr);
+  cards.save();
 }
 
 auto History::start_execution(sql::Db& db, const InvocationSummaryData& s)
     -> uint64_t {
-  auto next = db.prepare(
+  auto next = db.prepare_cached(
       "UPDATE invocation_counter SET value=value+1 WHERE singleton=1 "
       "AND value<9223372036854775807 RETURNING value");
   if (!next.step()) throw std::runtime_error("invocation sequences exhausted");
@@ -1182,15 +1196,15 @@ auto History::put_batch(sql::Db& db, const RunBatchData& batch) -> void {
   const auto card = keys::card(db, run, path_key(batch.card));
   RunCards cards(db);
   if (batch.complete && !batch.execution_list && batch.invocation_count == 1) {
-    auto row = db.prepare(std::string(kPlainBatchColumns) +
-                          "WHERE run=? AND card=? AND invocation=? AND "
-                          "activation=? AND record<>0");
+    auto row = db.prepare_cached(std::string(kPlainBatchColumns) +
+                                 "WHERE run=? AND card=? AND invocation=? AND "
+                                 "activation=? AND record<>0");
     row.bind(1, run)
         .bind(2, card)
         .bind(3, batch.first_invocation)
         .bind(4, batch.activation);
     if (row.step() && same_batch(plain_batch(cards, run, card, row), batch)) {
-      db.prepare(
+      db.prepare_cached(
             "DELETE FROM run_batches WHERE run=? AND card=? AND activation=?")
           .bind(1, run)
           .bind(2, card)
@@ -1203,7 +1217,8 @@ auto History::put_batch(sql::Db& db, const RunBatchData& batch) -> void {
   for (const auto& output : batch.outputs)
     outputs.outputs.emplace_back(cards.port(run, card, true, output.port),
                                  output.count);
-  db.prepare("INSERT OR REPLACE INTO run_batches VALUES(?,?,?,?,?,?,?,?,?)")
+  db.prepare_cached(
+        "INSERT OR REPLACE INTO run_batches VALUES(?,?,?,?,?,?,?,?,?)")
       .bind(1, run)
       .bind(2, card)
       .bind(3, batch.activation)
@@ -1249,7 +1264,29 @@ auto History::has_remote_jobs(sql::Db& db) -> bool {
 
 void History::record_unfinished(sql::Db& db, const InvocationRecordData& r) {
   history_log::seal(db, r.summary.run_id);
-  put_invocation(db, r.summary, &r);
+  RunCards cards(db);
+  put_invocation(db, cards, r.summary, &r);
+  cards.save();
+}
+
+auto History::commit_invocation(
+    const InvocationRecordData& record,
+    const std::vector<std::pair<LogStream, std::string>>& auxiliary,
+    bool truncated) -> std::map<LogStream, std::vector<LogEnd>> {
+  const auto& s = record.summary;
+  std::map<LogStream, std::vector<LogEnd>> ends;
+  write_sync(
+      [&](sql::Db& db) {
+        for (const auto& [stream, text] : auxiliary)
+          ends[stream] =
+              append_log(db, s.run_id, s.card, s.invocation, stream, text);
+        if (truncated)
+          mark_log_truncated(db, s.run_id, s.card, s.invocation,
+                             kInvocationLogLimitBytes, true);
+        complete_invocation(db, record);
+      },
+      s.execution_job_id.empty() ? Sync::normal : Sync::durable);
+  return ends;
 }
 
 void History::complete_invocation(sql::Db& db,
@@ -1258,7 +1295,8 @@ void History::complete_invocation(sql::Db& db,
     throw sql::Error("injected fault: invocation record write failed");
   const auto& s = r.summary;
   history_log::seal(db, s.run_id);
-  put_invocation(db, s, &r);
+  RunCards cards(db);
+  const auto [run, card] = put_invocation(db, cards, s, &r);
   if (!s.execution_job_id.empty()) {
     auto pending = db.prepare(
         "SELECT instance,fingerprint FROM remote_jobs WHERE "
@@ -1279,16 +1317,16 @@ void History::complete_invocation(sql::Db& db,
         .bind_blob(1, job)
         .run();
   }
-  {
-    const auto run = keys::run(db, s.run_id);
-    const auto card = keys::card(db, run, path_key(s.card));
-    RunCards cards(db);
+  if (!r.inputs.empty() || !r.outputs.empty()) {
+    auto old = db.prepare_cached(
+        "SELECT generation FROM ivalues WHERE run=? AND card=? AND "
+        "invocation=? AND side=? AND port=?");
+    auto insert = db.prepare_cached(
+        "INSERT OR REPLACE INTO ivalues(run, card, invocation, side, port, "
+        "type, generation, hash) VALUES(?,?,?,?,?,?,?,?)");
     auto put = [&](const Value& v, int side) {
       const int64_t port = cards.port(run, card, side != 0, v.name);
       int64_t generation = 0;
-      auto old = db.prepare(
-          "SELECT generation FROM ivalues WHERE run=? AND card=? AND "
-          "invocation=? AND side=? AND port=?");
       if (old.bind(1, run)
               .bind(2, card)
               .bind(3, s.invocation)
@@ -1299,12 +1337,10 @@ void History::complete_invocation(sql::Db& db,
                                               side, port, old.i64(0)));
         generation = old.i64(0) + 1;
       }
+      old.reset();
       history_files::create(
           db, value_path(s.run_id, s.card, s.invocation, side, port, generation),
           v.bytes);
-      auto insert = db.prepare(
-          "INSERT OR REPLACE INTO ivalues(run, card, invocation, side, port, "
-          "type, generation, hash) VALUES(?,?,?,?,?,?,?,?)");
       insert.bind(1, run)
           .bind(2, card)
           .bind(3, s.invocation)
@@ -1314,11 +1350,12 @@ void History::complete_invocation(sql::Db& db,
           .bind_blob(8, digest_bytes(crypto::sha256_hex(v.bytes)));
       if (v.type) insert.bind(6, value_type(db, *v.type));
       insert.run();
+      insert.reset();
     };
     for (const auto& v : r.inputs) put(v, 0);
     for (const auto& v : r.outputs) put(v, 1);
-    cards.save();
   }
+  cards.save();
 }
 
 namespace {
@@ -1607,10 +1644,12 @@ std::optional<History::ReceiptRow> History::receipt(sql::Db& db,
 
 std::vector<InvocationSummaryData> History::latest_invocations(
     sql::Db& db, const std::string& run_id) {
+  // Look up the last key once per Card, including unfinished invocations.
+  // Correlating MAX with i instead scans the entire invocation history.
   auto st = invocation_rows(
       db,
-      "WHERE i.run=" RUN_KEY(1) " AND i.invocation=(SELECT MAX(invocation) "
-      "FROM invocations WHERE run=i.run AND card=i.card)",
+      "WHERE c.run=" RUN_KEY(1) " AND i.invocation=(SELECT MAX(invocation) "
+      "FROM invocations WHERE run=c.run AND card=c.card)",
       "ORDER BY card");
   st.bind(1, run_id);
   RunCards cards(db);

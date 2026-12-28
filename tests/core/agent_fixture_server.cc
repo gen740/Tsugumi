@@ -26,9 +26,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <hosq/hosq.hh>
-#include <hosq/json/compact_writer.hh>
-#include <hosq/json/dom.hh>
 #include <iterator>
 #include <stdexcept>
 
@@ -106,12 +103,14 @@ auto WaitForEvent(const std::filesystem::path& directory, int pid,
   return true;
 }
 
-auto Parse(std::string_view text) -> hosq::json::GenericDom<> {
-  hosq::json::GenericDom<> json;
-  if (auto error = json.assign(text))
-    throw std::runtime_error("Invalid JSON from RPC peer: " +
-                             std::string(error.detail));
-  return json;
+template <class T>
+auto ReadField(std::string_view text, std::string_view pointer,
+               std::string_view type) -> T {
+  const auto doc = schema::capture(text);
+  if (auto result = schema::lookup(doc, pointer).as<T>())
+    return std::move(*result);
+  throw std::runtime_error("RPC reply has no " + std::string(type) + " at " +
+                           std::string(pointer));
 }
 
 auto Send(int socket, std::string_view bytes) -> bool {
@@ -488,39 +487,19 @@ auto ModelServer::Handle(int socket, std::stop_token stop) -> void {
   }
 }
 
-auto Quote(std::string_view text) -> std::string {
-  hosq::types::value::String value;
-  value.value() = text;
-  std::string out;
-  hosq::json::CompactWriter writer(out);
-  if (!hosq::encode_into(value, writer))
-    throw std::runtime_error("cannot encode test string");
-  return out;
-}
+auto Quote(std::string_view text) -> std::string { return json::Quote(text); }
 
 auto JsonString(std::string_view json, std::string_view pointer)
     -> std::string {
-  hosq::types::value::String value;
-  if (Parse(json)[pointer].decode_into(value))
-    throw std::runtime_error("RPC reply has no string at " +
-                             std::string(pointer));
-  return value.value();
+  return ReadField<std::string>(json, pointer, "string");
 }
 
 auto JsonBool(std::string_view json, std::string_view pointer) -> bool {
-  hosq::types::value::Bool value;
-  if (Parse(json)[pointer].decode_into(value))
-    throw std::runtime_error("RPC reply has no boolean at " +
-                             std::string(pointer));
-  return value.value();
+  return ReadField<bool>(json, pointer, "boolean");
 }
 
 auto JsonUInt(std::string_view json, std::string_view pointer) -> uint64_t {
-  hosq::types::value::Uint64 value;
-  if (Parse(json)[pointer].decode_into(value))
-    throw std::runtime_error("RPC reply has no integer at " +
-                             std::string(pointer));
-  return value.value();
+  return ReadField<uint64_t>(json, pointer, "integer");
 }
 
 auto AnthropicText(std::string_view text, uint64_t input_tokens)

@@ -38,6 +38,7 @@ constexpr size_t kReadHighWater = 32u << 20;
 constexpr size_t kReadLowWater = 16u << 20;
 constexpr size_t kReadBudget = 512u << 10;
 constexpr size_t kFrameOverhead = 10;
+constexpr size_t kWriteBatch = 32u << 10;
 constexpr size_t kMaxRequests = 256;
 constexpr size_t kControlReserve = 8;
 
@@ -110,6 +111,9 @@ struct TransportServer::Conn {
     bool trace = true;
   };
   std::deque<Out> outq;
+  // Push-back and pop-front preserve pointers into a deque. Clear the
+  // index before removing notes from the middle on resubscription.
+  std::map<std::string, PendingMessage*> updates;
   size_t out_bytes = 0;
   std::string pending_pong;
   std::string wbuf;
@@ -247,7 +251,9 @@ void TransportServer::post(Command c) {
   std::lock_guard lock(inbox_mu_);
   if (stopping_) return;
   inbox_.push_back(std::move(c));
-  wake();
+  // The loop takes the whole inbox under this lock. Only its first item
+  // needs to wake poll.
+  if (inbox_.size() == 1) wake();
 }
 
 void TransportServer::reply(ConnId conn, std::string bytes) {
@@ -273,19 +279,18 @@ void TransportServer::send(ConnId conn, std::string bytes) {
 }
 void TransportServer::send_note(ConnId conn, PendingMessage note) {
   if (auto it = conns_.find(conn); it != conns_.end())
-    enqueue_note(*it->second, note);
+    enqueue_note(*it->second, std::move(note));
 }
 void TransportServer::clear_notes(ConnId conn) {
   auto it = conns_.find(conn);
   if (it == conns_.end()) return;
   auto& c = *it->second;
-  for (auto o = c.outq.begin(); o != c.outq.end();) {
-    if (o->note) {
-      c.out_bytes -= o->note->approx_bytes + kFrameOverhead;
-      o = c.outq.erase(o);
-    } else
-      ++o;
-  }
+  c.updates.clear();
+  std::erase_if(c.outq, [&](const Conn::Out& o) {
+    if (!o.note) return false;
+    c.out_bytes -= o.note->approx_bytes + kFrameOverhead;
+    return true;
+  });
 }
 
 void TransportServer::close(ConnId conn) {
@@ -329,76 +334,80 @@ void TransportServer::enqueue_raw(Conn& c, std::string bytes, bool is_reply,
   c.outq.push_back(std::move(o));
 }
 
-void TransportServer::enqueue_note(Conn& c, const PendingMessage& n) {
+void TransportServer::enqueue_note(Conn& c, PendingMessage&& n) {
   if (c.closing) return;
-  if (!n.coalesce_key.empty()) {
-    for (auto& o : c.outq) {
-      if (o.note && o.note->group == n.group &&
-          o.note->coalesce_key == n.coalesce_key) {
-        c.out_bytes -= o.note->approx_bytes + kFrameOverhead;
-        if (!c.can_queue(n.approx_bytes + kFrameOverhead))
-          return drop(c, "send queue limit exceeded");
-        o.note = n;
-        c.out_bytes += n.approx_bytes + kFrameOverhead;
-        return;
-      }
-    }
+  PendingMessage* slot;
+  if (n.coalesce_key.empty()) {
+    slot = &c.outq.emplace_back().note.emplace();
+  } else {
+    auto& pending = c.updates[n.coalesce_key];
+    if (pending)
+      c.out_bytes -= pending->approx_bytes + kFrameOverhead;
+    else
+      pending = &c.outq.emplace_back().note.emplace();
+    slot = pending;
   }
   if (!c.can_queue(n.approx_bytes + kFrameOverhead))
     return drop(c, "send queue limit exceeded");
-  Conn::Out o;
-  o.note = n;
   c.out_bytes += n.approx_bytes + kFrameOverhead;
-  c.outq.push_back(std::move(o));
+  *slot = std::move(n);
 }
 
-// Moves the next queued item into the write buffer. Returns false when empty.
+void TransportServer::append_frame(Conn& c, std::string_view body, bool trace) {
+  if (!c.can_queue(body.size() + kFrameOverhead))
+    return drop(c, "send queue limit exceeded");
+  trace::Observe(c.trace_link, opts_.trace_endpoint, c.peer, true, body,
+                 opts_.trace_codec, trace);
+  if (c.websocket) {
+    c.wbuf += static_cast<char>(0x82);  // FIN + binary
+    if (body.size() < 126) {
+      c.wbuf += static_cast<char>(body.size());
+    } else if (body.size() <= 0xFFFF) {
+      c.wbuf += static_cast<char>(126);
+      c.wbuf += static_cast<char>(body.size() >> 8);
+      c.wbuf += static_cast<char>(body.size() & 0xFF);
+    } else {
+      c.wbuf += static_cast<char>(127);
+      for (int i = 7; i >= 0; --i)
+        c.wbuf += static_cast<char>((uint64_t(body.size()) >> (i * 8)) & 0xFF);
+    }
+  } else {
+    const auto len = static_cast<uint32_t>(body.size());
+    c.wbuf.append(reinterpret_cast<const char*>(&len), sizeof len);
+  }
+  c.wbuf.append(body);
+}
+
+// Pack adjacent small frames in one write without waiting for a full batch.
+// A partial write owns the buffer until the last byte has been sent.
 bool TransportServer::fill_write(Conn& c) {
   if (c.wpos < c.wbuf.size()) return true;
   c.wbuf.clear();
+  if (c.outq.empty() && c.wbuf.capacity() > 2 * kWriteBatch)
+    std::string().swap(c.wbuf);
   c.wpos = 0;
   if (!c.pending_pong.empty()) {
     c.wbuf.swap(c.pending_pong);
     return true;
   }
-  if (c.outq.empty()) return false;
-  Conn::Out o = std::move(c.outq.front());
-  c.outq.pop_front();
-  std::string body;
-  if (o.note) {
-    c.out_bytes -= o.note->approx_bytes + kFrameOverhead;
-    body = o.note->build();
-  } else {
-    c.out_bytes -= o.raw.size() + kFrameOverhead;
-    body = std::move(o.raw);
-  }
-  if (!c.can_queue(body.size() + kFrameOverhead)) {
-    drop(c, "send queue limit exceeded");
-    return false;
-  }
-  trace::Observe(c.trace_link, opts_.trace_endpoint, c.peer, true, body,
-                 opts_.trace_codec, o.note ? o.note->trace : o.trace);
-  if (c.websocket) {
-    std::string h;
-    h += static_cast<char>(0x82);  // FIN + binary
-    if (body.size() < 126) {
-      h += static_cast<char>(body.size());
-    } else if (body.size() <= 0xFFFF) {
-      h += static_cast<char>(126);
-      h += static_cast<char>(body.size() >> 8);
-      h += static_cast<char>(body.size() & 0xFF);
+  while (!c.outq.empty()) {
+    const auto& front = c.outq.front();
+    const auto bytes = front.note ? front.note->approx_bytes : front.raw.size();
+    if (!c.wbuf.empty() && c.wbuf.size() + bytes + kFrameOverhead > kWriteBatch)
+      break;
+    if (front.note && !front.note->coalesce_key.empty())
+      c.updates.erase(front.note->coalesce_key);
+    auto o = std::move(c.outq.front());
+    c.outq.pop_front();
+    c.out_bytes -= bytes + kFrameOverhead;
+    if (o.note) {
+      o.note->build(
+          [&](std::string_view body) { append_frame(c, body, o.note->trace); });
     } else {
-      h += static_cast<char>(127);
-      for (int i = 7; i >= 0; --i)
-        h += static_cast<char>((uint64_t(body.size()) >> (i * 8)) & 0xFF);
+      append_frame(c, o.raw, o.trace);
     }
-    c.wbuf = h + body;
-  } else {
-    uint32_t len = static_cast<uint32_t>(body.size());
-    c.wbuf.assign(reinterpret_cast<const char*>(&len), 4);
-    c.wbuf += body;
   }
-  return true;
+  return !c.wbuf.empty();
 }
 
 void TransportServer::on_writable(Conn& c) {
@@ -419,6 +428,7 @@ void TransportServer::drop(Conn& c, const char* why) {
   if (c.closing && c.fd < 0) return;
   log::info("connection " + std::to_string(c.id) + " closed: " + why);
   c.closing = true;
+  c.updates.clear();
   c.outq.clear();
   c.pending_pong.clear();
   c.out_bytes = 0;

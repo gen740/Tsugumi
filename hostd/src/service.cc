@@ -38,6 +38,7 @@
 #include "host/permission_kinds.hh"
 #include "host/projects.hh"
 #include "host/registry.hh"
+#include "host/project_session.hh"
 #include "host/settings.hh"
 #include "host/skills_service.hh"
 #include "host/state_gate.hh"
@@ -97,6 +98,10 @@ struct Service::State {
                  }),
         host_projects(options.state_dir, options.demos_dir, &db),
         demo_references(options.demos_dir),
+        host_templates((options.vm.support.empty()
+                            ? options.state_dir.parent_path()
+                            : options.vm.support) /
+                       "templates"),
         guide(options.state_dir, options.demos_dir),
         requests(4),
         trace_requests(1),
@@ -159,16 +164,13 @@ struct Service::State {
     tools = std::make_unique<Tools>(
         state_gate, db, *host_settings, demo_references, shutdown, *decisions,
         Tools::Dependencies{
-            .host_templates =
-                (options.vm.support.empty() ? options.state_dir.parent_path()
-                                            : options.vm.support) /
-                "templates",
-            .view_windows = [this](const auto& project) {
-              return views.List(project);
-            },
-            .view_action = [this](const auto& request, auto stop) {
-              return ExecuteViewAction(request, stop);
-            }});
+            .host_templates = host_templates,
+            .view_windows =
+                [this](const auto& project) { return views.List(project); },
+            .view_action =
+                [this](const auto& request, auto stop) {
+                  return ExecuteViewAction(request, stop);
+                }});
     tool_host = host::ToolHostFor(db, *tools);
     agent = std::make_unique<host::AgentProcess>(
         host::AgentProcess::Options{
@@ -192,7 +194,6 @@ struct Service::State {
     models = std::make_unique<host::Models>(
         db, *host_settings, shutdown.get_token(),
         [this] { return RedactionStrings(); });
-    versions = std::make_unique<host::Versions>(*tools);
     if (!options.broker_socket.empty())
       execution_broker = std::make_unique<host::ExecutionBroker>(
           options.state_dir, options.broker_socket,
@@ -206,28 +207,16 @@ struct Service::State {
             std::vector<std::string> segments;
             for (const auto& segment : card)
               segments.push_back(json::Quote(segment));
-            const auto args = json::Encode(json::Members{
+            const json::Members args{
                 {"card", json::Encode(json::Members{
                              {"segments", json::Encode(segments)}})},
                 {"worker", json::Quote(worker)},
-                {"key", json::Quote(key)}});
-            std::string bytes;
-            tools->RawProjectCall(project, "worker_probe_measure", args,
-                                  shutdown.get_token(), &bytes);
-            const auto* reply = R::GetMessage(bytes.data())->payload_as_Reply();
-            if (reply) {
-              if (const auto* measured =
-                      reply->value_as_WorkerProbeMeasurement())
-                return std::move(
-                    *std::unique_ptr<Tsugumi::Data::WorkerProbeResultT>(
-                        measured->result()->UnPack()));
-              if (const auto* failure = reply->value_as_Failure();
-                  failure && failure->diagnostic())
-                throw Failure(FailureCode::unavailable,
-                              failure->diagnostic()->str());
-            }
-            throw Failure(FailureCode::unavailable,
-                          "Unexpected project probe reply");
+                {"key", json::Quote(key)}};
+            auto measured =
+                ProjectSession(registry, project, shutdown.get_token())
+                    .Query<R::WorkerProbeMeasurement>("worker_probe_measure",
+                                                      args);
+            return std::move(*measured->result);
           },
           [this] {
             const auto support = options.vm.support.empty()
@@ -382,6 +371,7 @@ struct Service::State {
   host::ProjectRegistry registry;
   host::Projects host_projects;
   host::DemoReferences demo_references;
+  const std::filesystem::path host_templates;
   host::Guide guide;
   std::unique_ptr<host::Settings> host_settings;
   agent::ProviderHost host_providers;
@@ -394,7 +384,6 @@ struct Service::State {
   std::unique_ptr<host::Decisions> decisions;
   std::unique_ptr<host::SkillsService> skills_service;
   std::unique_ptr<host::Models> models;
-  std::unique_ptr<host::Versions> versions;
   std::unique_ptr<host::HostEvents> events;
   std::unique_ptr<host::WebPages> web;
   // The project each Agent client connection showed last (ShowRequest),
@@ -960,7 +949,7 @@ struct Service::State {
         S::ProviderSelectionT selection;
         p->provider()->UnPackTo(&selection);
         if (role == "guide") selection.purpose = S::ModelPurpose::guide;
-        host_providers.configure(p->conversation_id()->str(), selection);
+        host::ConfigureProvider(db, p->conversation_id()->str(), selection);
         return wire::AgentReply(request.request_id, S::AcknowledgementT{});
       }
       case A::RequestPayload::ConversationCreateRequest:
@@ -1086,12 +1075,13 @@ struct Service::State {
       if (input->at_rev())
         args["at_rev"] = json::Quote(std::to_string(*input->at_rev()));
       lock.unlock();
-      return wire::HostReply(request.request_id,
-                             tools->InputTypesQuery(project, std::move(args),
-                                                    shutdown.get_token()));
+      return wire::HostReply(
+          request.request_id,
+          ProjectSession(registry, project, shutdown.get_token())
+              .InputTypes(args));
     }
     if (r->value_as_HostVersionGraphRequest())
-      return versions->HandleHost(request, human, lock);
+      return HandleVersions(registry, request, human, lock);
     if (const auto* attach = r->value_as_AttachFoldersRequest()) {
       Human(human);
       auto input = std::unique_ptr<H::AttachFoldersRequestT>(attach->UnPack());
@@ -1316,7 +1306,7 @@ struct Service::State {
         return wire::HostReply(request.request_id, std::move(result));
       }
       case H::RequestPayload::VersionNoteRequest:
-        return versions->HandleHost(request, human, lock);
+        return HandleVersions(registry, request, human, lock);
       case H::RequestPayload::PermissionKindsRequest:
         return wire::HostReply(request.request_id, host::PermissionKinds());
 
@@ -1325,16 +1315,18 @@ struct Service::State {
         const auto project =
             r->value_as_TemplateListRequest()->project_id()->str();
         lock.unlock();
-        return wire::HostReply(
-            request.request_id,
-            tools->ListTemplates(project, false, shutdown.get_token()));
+        ProjectSession session(registry, project, shutdown.get_token());
+        const auto base = session.Inspect();
+        return wire::HostReply(request.request_id,
+                               ListTemplates(host_templates, base));
       }
       case H::RequestPayload::HostTemplateAddRequest: {
         Human(human);
         const auto input = std::unique_ptr<H::TemplateAddT>(
             r->value_as_HostTemplateAddRequest()->addition()->UnPack());
         lock.unlock();
-        tools->AddHostTemplate(*input, shutdown.get_token());
+        AddHostTemplate(host_templates, input->name,
+                        ReadTemplateSource(*input, shutdown.get_token()));
         return wire::HostReply(request.request_id, S::AcknowledgementT{});
       }
       case H::RequestPayload::RunCategoryDeleteRequest: {
@@ -1349,33 +1341,29 @@ struct Service::State {
                            {"category", json::Quote(category)},
                            {"op_id", json::Quote(deletion->op_id()->str())}};
         lock.unlock();
-        std::string bytes;
-        const auto envelope = json::Object(tools->RawProjectCall(
-            project, "run_category_delete",
-            json::Encode(args), shutdown.get_token(), &bytes));
-        if (json::Text(envelope, "reply") == "Failure") {
-          const auto failure = json::Object(json::Get(envelope, "value"));
-          throw Failure(host::FailureCodeNamed(json::Text(failure, "kind")),
-                        json::Text(failure, "diagnostic"));
-        }
-        if (!bytes.empty()) {
-          const auto* reply = R::GetMessage(bytes.data())->payload_as_Reply();
-          if (const auto* result = reply->value_as_RunCategoryDeleteResult()) {
-            auto value = std::unique_ptr<R::RunCategoryDeleteResultT>(result->UnPack());
-            return wire::HostReply(request.request_id, std::move(*value));
-          }
-
-        }
-        throw Failure(FailureCode::unavailable,
-                      "Unexpected project history reply");
+        auto result =
+            ProjectSession(registry, project, shutdown.get_token())
+                .Query<R::RunCategoryDeleteResult>("run_category_delete", args);
+        return wire::HostReply(request.request_id, std::move(*result));
       }
       case H::RequestPayload::ProjectOperateRequest: {
         Human(human);
         const auto operation = std::unique_ptr<H::ProjectOperateRequestT>(
             r->value_as_ProjectOperateRequest()->UnPack());
         lock.unlock();
-        const auto reply = tools->OperateProject(*operation, {"ui", {}, {}, {}},
-                                                 shutdown.get_token());
+        const auto writer = registry.SaveMutex(operation->project_id);
+        std::lock_guard writing(*writer);
+        OperationContext context{"ui", {}, {}, {}};
+        context.host_templates = host_templates;
+        context.read_template_source = [&](const auto& source) {
+          return ReadTemplateSource(source, shutdown.get_token());
+        };
+        context.demo = [&](const auto& name) {
+          return demo_references.Project(name);
+        };
+        const auto reply = ProjectSession(registry, operation->project_id,
+                                          shutdown.get_token())
+                               .Operate(*operation, context);
         if (reply.wire.empty())
           throw Failure(FailureCode::unavailable,
                         "operation returned no typed outcome");
@@ -1387,7 +1375,7 @@ struct Service::State {
       }
 
       case H::RequestPayload::VersionCommentsRequest:
-        return versions->HandleHost(request, human, lock);
+        return HandleVersions(registry, request, human, lock);
       case H::RequestPayload::RegisterProjectRequest: {
         Human(human);
         registry.RegisterProject(*r->value_as_RegisterProjectRequest());

@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from itertools import islice
 from typing import Any, Callable, Optional
 
 GENERATED = os.environ.get(
@@ -265,11 +266,18 @@ class Client:
     def wait_notification(self, pred: Callable[[Any], bool], timeout: float | None = None) -> Any:
         deadline = None if timeout is None else time.monotonic() + timeout
         with self._cv:
+            checked, tail = 0, None
             while True:
-                for i, n in enumerate(self.notifications):
+                # The reader only appends. Restart if another waiter consumed a checked event.
+                if checked and (checked > len(self.notifications)
+                                or self.notifications[checked - 1] is not tail):
+                    checked = 0
+                for i, n in enumerate(islice(self.notifications, checked, None), checked):
                     if pred(n):
                         del self.notifications[i]
                         return n
+                checked = len(self.notifications)
+                tail = self.notifications[-1] if checked else None
                 if self.closed:
                     raise ConnectionError(f"connection closed: {self.reader_error or 'EOF'}") from self.reader_error
                 left = None if deadline is None else deadline - time.monotonic()

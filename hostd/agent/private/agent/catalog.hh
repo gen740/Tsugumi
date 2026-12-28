@@ -48,7 +48,7 @@ class Catalog {
   auto Offered(std::string_view name, ModelRole role) const -> bool;
   auto Request(std::string_view name, std::string_view arguments,
                uint64_t id) const -> std::string;
-  auto Reply(std::string_view bytes) const -> std::string;
+  static auto Reply(std::string_view bytes) -> std::string;
   auto HostRequest(std::string_view name, std::string_view arguments,
                    uint64_t id) const -> std::string;
   auto HostReply(std::string_view bytes) const -> std::string;

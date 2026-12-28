@@ -19,6 +19,7 @@
 #include "execution_service.hh"
 #include "service.hh"
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/frame.hh"
 
@@ -199,7 +200,7 @@ class InProcessCard {
  private:
   struct ViewContext {
     Service::ViewOrigin origin;
-    std::vector<schema::CardView> views;
+    std::vector<BuiltView> views;
   };
 
   class CallbackScope {
@@ -369,22 +370,18 @@ class InProcessCard {
     if (active.created.empty()) return;
     const auto target = service_.artifact_destination(request.summary);
     const auto outputs = active.artifacts / "outputs";
-    const int directory = ::open(
-        outputs.c_str(), O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (directory < 0)
+    const Fd stage(::open(outputs.c_str(),
+                          O_DIRECTORY | O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    if (stage.value < 0)
       throw Failed(FailureKind::output_invalid,
                    "Cannot open packed artifact staging");
-    struct Staging {
-      int fd;
-      ~Staging() { ::close(fd); }
-    } stage{directory};
     fs::OutputBudget budget{request.node.settings.output_limit_bytes,
                             request.node.settings.output_limit_entries};
     size_t published = 0;
     try {
       for (; published < active.created.size(); ++published) {
         const auto name = std::to_string(published);
-        fs::move_staging_artifact(stage.fd, name, target / name, budget);
+        fs::move_staging_artifact(stage.value, name, target / name, budget);
       }
     } catch (const std::exception& error) {
       service_.record_artifacts(request.summary,

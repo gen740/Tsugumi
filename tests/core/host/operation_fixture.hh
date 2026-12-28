@@ -87,20 +87,20 @@ inline auto SaveArguments(const SavePlan& plan) -> json::Members {
 // The simulated project stores in these tests accept model-shaped fixtures.
 inline auto ExecuteTestOperation(
     const Tsugumi::Host::ProjectOperateRequestT& request,
-    const OperationContext& context, const OperationCall& call)
+    const OperationContext& context,
+    const std::function<OperationReply(const std::string&,
+                                       const json::Members&)>& call)
     -> OperationReply {
-  return ProjectOperations().Execute(
-      request, context, call,
+  return ExecuteProjectOperation(
+      request, context,
+      [&](const auto& method, const auto& args) {
+        return ProjectValue(call(method, args).json);
+      },
+      [&] {
+        return CaptureSaveBase(ProjectValue(call("project_inspect", {}).json));
+      },
       [&](const SavePlan& plan) {
         return call("project_save", SaveArguments(plan));
-      },
-      [](const OperationReply& inspection) {
-        const auto envelope = json::Object(inspection.json);
-        const auto value = json::Object(envelope.at("value"));
-        if (json::Text(envelope, "reply") == "Failure")
-          throw Failure(host::FailureCodeNamed(json::Text(value, "kind")),
-                        json::Text(value, "diagnostic"));
-        return CaptureSaveBase(value);
       });
 }
 }  // namespace tsugumi::host

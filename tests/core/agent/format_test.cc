@@ -32,6 +32,20 @@ TEST(HostFormat, JsonAndDiagnosticsNeverReadOrWriteAProject) {
   request.path = "../outside.json";
   EXPECT_THROW(Format(request), ProjectFailure);
 }
+TEST(HostFormat, JsonFormattingChangesWhitespaceOnly) {
+  Tsugumi::Host::FileFormatRequestT request;
+  request.path = "data.json";
+  request.text = R"({ "n": 1.20e3, "text": "\u0061 b", "empty": [ ] })";
+  const auto result = Format(request);
+  ASSERT_TRUE(result.diagnostics.empty());
+  EXPECT_EQ(result.text, R"({
+  "n": 1.20e3,
+  "text": "\u0061 b",
+  "empty": []
+}
+)");
+}
+
 TEST(HostFormat, OtherExtensionsAreUnsupported) {
   for (const auto* path : {"x.fbs", "x.cc", "x.py", "x.sh", "README"}) {
     SCOPED_TRACE(path);

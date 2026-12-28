@@ -6,6 +6,7 @@
 #include "agent/context.hh"
 #include "agent/tools.hh"
 #include "host/failure.hh"
+#include "host/save.hh"
 #include "tsugumi/document/document.hh"
 #include "tsugumi/document/text.hh"
 #include "tsugumi/util/crypto.hh"
@@ -83,14 +84,6 @@ auto FileResultForModel(std::string_view raw, size_t limit,
                  : !json::Bool(json::Get(value, "eof"), true);
   };
   if (raw.size() <= limit && !incomplete(original_value)) return std::string(raw);
-  auto bytes = [](const std::string& encoded) {
-    if (encoded.starts_with('"')) return json::String(encoded);
-    std::string decoded;
-    if (!crypto::base64_decode(json::Text(json::Object(encoded), "base64"),
-                               decoded))
-      throw std::runtime_error("Invalid file result bytes");
-    return decoded;
-  };
   auto encode = [](const std::string& data) {
     return text::valid_utf8(data) && !data.contains('\0')
                ? json::Quote(data)
@@ -103,7 +96,7 @@ auto FileResultForModel(std::string_view raw, size_t limit,
     auto value = original_value;
     for (const auto* field : {"bytes", "stdout_bytes", "stderr_bytes"}) {
       if (!value.contains(field)) continue;
-      const auto original = bytes(value.at(field));
+      const auto original = host::DecodeSourceBytes(value.at(field));
       size_t count = original.size();
       std::string encoded = value.at(field);
       size_t head = count, tail = 0;

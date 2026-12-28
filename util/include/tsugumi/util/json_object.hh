@@ -3,6 +3,7 @@
 #include <concepts>
 #include <map>
 #include <ranges>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,18 +14,10 @@ namespace tsugumi::json {
 
 using Members = std::map<std::string, std::string>;
 
-inline auto Quote(std::string_view value) -> std::string {
-  schema::v::String v;
-  v.value() = value;
-  return schema::encode(v);
-}
-
-inline auto String(std::string_view raw, std::string fallback = {})
-    -> std::string {
-  schema::v::String v;
-  if (schema::decode(raw, v)) return fallback;
-  return v.value();
-}
+auto Quote(std::string_view value) -> std::string;
+auto String(std::string_view raw, std::string fallback = {}) -> std::string;
+auto Bool(std::string_view raw, bool fallback = false) -> bool;
+auto UInt(std::string_view raw, uint64_t fallback = 0) -> uint64_t;
 
 struct DecodeFailure : std::runtime_error {
   DecodeFailure(std::string field, std::string expected, std::string detail)
@@ -35,25 +28,10 @@ struct DecodeFailure : std::runtime_error {
   std::string expected_type;
 };
 
-inline auto Object(std::string_view raw, std::string path = "$") -> Members {
-  schema::v::Mapping<schema::v::String, schema::Json> v;
-  if (auto error = schema::decode(raw, v))
-    throw DecodeFailure(std::move(path), "object", error->message);
-  Members out;
-  for (const auto& [key, value] : v.value())
-    out.emplace(key, schema::text(value));
-  return out;
-}
-
-inline auto Array(std::string_view raw, std::string path = "$")
-    -> std::vector<std::string> {
-  schema::v::Array<schema::Json> v;
-  if (auto error = schema::decode(raw, v))
-    throw DecodeFailure(std::move(path), "array", error->message);
-  std::vector<std::string> out;
-  for (const auto& value : v.value()) out.push_back(schema::text(value));
-  return out;
-}
+// Child values retain their source spelling, including large numbers.
+auto Object(std::string_view raw, std::string path = "$") -> Members;
+auto Array(std::string_view raw, std::string path = "$")
+    -> std::vector<std::string>;
 
 inline auto Encode(const Members& values) -> std::string {
   std::string out = "{";
@@ -85,16 +63,6 @@ inline auto Get(const Members& values, std::string_view key,
 inline auto Text(const Members& values, std::string_view key,
                  std::string fallback = {}) -> std::string {
   return String(Get(values, key), std::move(fallback));
-}
-
-inline auto Bool(std::string_view raw, bool fallback = false) -> bool {
-  schema::v::Bool value;
-  return schema::decode(raw, value) ? fallback : value.value();
-}
-
-inline auto UInt(std::string_view raw, uint64_t fallback = 0) -> uint64_t {
-  schema::v::Uint64 value;
-  return schema::decode(raw, value) ? fallback : value.value();
 }
 
 }  // namespace tsugumi::json

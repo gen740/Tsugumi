@@ -33,7 +33,6 @@ namespace tsugumi::host {
 struct Decisions;
 }
 namespace tsugumi::agent {
-struct Providers;
 struct Turns;
 // The project's files tsugumi.json lists in trackedPaths, apart from the
 // areas a shell command saves (tsugumi.json, definitions/, externals/) and
@@ -72,10 +71,9 @@ struct ProjectToolOutcome {
   bool cached = false;    // the receipt already held the result
 };
 // The host's tool executor: project tools, approvals, Card scopes, file
-// staging and project connections. It reaches a conversation only through
+// staging and model-facing results. It reaches a conversation only through
 // the CallRecord of a call; the conversation's side is ToolDispatch.
 struct Tools {
-  using Project = host::ProjectRegistry::Project;
   struct Dependencies {
     std::filesystem::path host_templates = {};
     std::function<Tsugumi::Host::ViewWindowsT(const std::string&)> view_windows;
@@ -90,8 +88,6 @@ struct Tools {
                    std::stop_token stop,
                    const std::function<void(const host::SaveBase&)>& check = {})
       -> std::string;
-  std::recursive_mutex save_mutex;
-  host::ProjectOperations operations;
   auto EditProjectTool(const std::string& project, const ToolCall& call,
                        const json::Members& args, const std::string& operation,
                        HelperScope* boundary, bool recovering,
@@ -101,14 +97,7 @@ struct Tools {
   auto OperateProject(const Tsugumi::Host::ProjectOperateRequestT& operation,
                       const host::OperationContext& context,
                       std::stop_token stop) -> host::OperationReply;
-  auto ListTemplates(const std::string& project, bool agent, std::stop_token stop)
-      -> Tsugumi::Host::TemplateListT;
-  auto AddHostTemplate(const Tsugumi::Host::TemplateAddT& request,
-                       std::stop_token stop,
-                       const host::TemplatePathCheck& check = {}) -> void;
   auto Specs(bool guide = false) -> std::vector<ToolSpec>;
-  auto ValidationFrame(const std::string& project, const std::string& args,
-                       std::stop_token stop) -> std::string;
   auto InspectProject(const std::string& project, std::stop_token stop)
       -> json::Members;
   auto OutsideProjectFiles(const std::string& project, std::string_view tool,
@@ -134,12 +123,9 @@ struct Tools {
                      json::Members& args, const std::string& operation,
                      HelperScope* boundary, std::stop_token stop,
                      std::vector<std::string>& resources) -> std::string;
-  auto InputTypesQuery(const std::string& project, json::Members args,
-                       std::stop_token stop = {}) -> Tsugumi::Host::InputTypesT;
   auto RawProjectCall(const std::string& project, const std::string& name,
                       const std::string& arguments, std::stop_token stop = {},
-                      std::string* raw = nullptr,
-                      const host::SavePlan* save = nullptr) -> std::string;
+                      std::string* raw = nullptr) -> std::string;
   auto Prefetch(const ProjectToolCall& request, const CallRecord& record,
                 const std::string& digest, const std::string& operation,
                 std::stop_token stop) -> std::string;

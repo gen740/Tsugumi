@@ -19,6 +19,15 @@ namespace tsugumi {
 
 using TransferDirection = Tsugumi::Data::TransferDirection;
 
+struct LogEnd {
+  std::string run_id;
+  std::optional<CardPath> card;
+  std::optional<uint64_t> invocation;
+  LogStream stream;
+  std::optional<uint64_t> end_offset;
+  bool live = false;
+};
+
 struct RunStatusData {
   std::optional<std::string> run_id;
   RunState state = RunState::idle;

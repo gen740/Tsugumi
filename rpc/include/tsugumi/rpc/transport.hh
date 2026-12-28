@@ -14,6 +14,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -30,9 +31,11 @@ struct TransportLimits {
 };
 
 struct PendingMessage {
-  std::string coalesce_key;
-  std::string group;
-  std::function<std::string()> build;
+  // Emit exactly one frame synchronously. Its bytes need only live through
+  // emit().
+  using Emit = std::function<void(std::string_view)>;
+  std::string coalesce_key;  // Scoped to the connection until clear_notes().
+  std::function<void(const Emit&)> build;
   size_t approx_bytes = 256;
   bool trace = true;
 };
@@ -144,7 +147,8 @@ class TransportServer {
   void parse_ws(Conn& c);
   void enqueue_raw(Conn& c, std::string bytes, bool is_reply,
                    bool trace = true);
-  void enqueue_note(Conn& c, const PendingMessage& n);
+  void enqueue_note(Conn& c, PendingMessage&& n);
+  void append_frame(Conn& c, std::string_view body, bool trace);
   bool fill_write(Conn& c);
   void drop(Conn& c, const char* why);
   void wake();

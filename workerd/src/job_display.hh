@@ -12,7 +12,7 @@
 #include <thread>
 
 #include "display_channel.hh"
-#include "fd.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/workerd/protocol.hh"
 
 namespace tsugumi::workerd {

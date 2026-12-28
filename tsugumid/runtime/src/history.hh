@@ -61,15 +61,6 @@ struct StoredValueMeta {
 
 };
 
-struct LogEnd {
-  std::string run_id;
-  std::optional<CardPath> card;
-  std::optional<uint64_t> invocation;
-  LogStream stream;
-  std::optional<uint64_t> end_offset;
-  bool live = false;
-};
-
 struct LogRead {
   std::string text;
   uint64_t offset = 0;
@@ -136,6 +127,7 @@ class History {
   // A deletion also waits for physical reclamation before acknowledging it.
   enum class Sync { normal, durable, reclaim };
   // Ordered async write. Blocks while the queue is full (backpressure).
+  // Empty work queues only a callback behind all preceding writes.
   void submit(Work work, std::function<void(bool ok)> done = {},
               Sync sync = Sync::normal);
   // Synchronous write; throws Failed(persistence_failed) on error.
@@ -144,6 +136,12 @@ class History {
   template <class F>
   auto read(F&& f) -> decltype(f(std::declval<sql::Db&>()));
 
+  // Commit auxiliary logs and the final record together. The returned
+  // offsets can be announced once the write has succeeded.
+  auto commit_invocation(
+      const InvocationRecordData& record,
+      const std::vector<std::pair<LogStream, std::string>>& auxiliary,
+      bool truncated) -> std::map<LogStream, std::vector<LogEnd>>;
   // --- write helpers (call inside a Work) ---
   static void insert_run(sql::Db& db, const RunSummaryData& s);
   static void update_run(sql::Db& db, const RunStatusData& s);

@@ -41,6 +41,7 @@
 #include "tsugumi/cache/http.hh"
 #include "tsugumi/rpc/peer_tls.hh"
 #include "tsugumi/rpc/unix_socket.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/fs.hh"
 
 namespace {
@@ -56,15 +57,7 @@ constexpr int kSocketTimeoutSeconds = 300;
 std::atomic<bool> stopping{false};
 auto Stop(int) -> void { stopping = true; }
 
-struct Fd {
-  int value = -1;
-  explicit Fd(int fd) : value(fd) {}
-  ~Fd() {
-    if (value >= 0) ::close(value);
-  }
-  Fd(const Fd&) = delete;
-  auto operator=(const Fd&) -> Fd& = delete;
-};
+using tsugumi::Fd;
 
 struct Config {
   std::string command = "serve";

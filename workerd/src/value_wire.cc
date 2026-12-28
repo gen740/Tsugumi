@@ -5,21 +5,20 @@
 namespace tsugumi {
 namespace wire {
 Off<D::CardPath> path(FBB& b, const CardPath& p) {
-  std::vector<Off<flatbuffers::String>> segs;
-  segs.reserve(p.size());
-  for (const auto& s : p) segs.push_back(b.CreateString(s));
-  return D::CreateCardPath(b, b.CreateVector(segs));
+  return D::CreateCardPath(b, b.CreateVectorOfStrings(p));
 }
 
 CardPath path(const D::CardPath* p) {
   CardPath out;
   if (!p || !p->segments()) return out;
+  out.reserve(p->segments()->size());
   for (const auto* s : *p->segments()) out.push_back(s->str());
   return out;
 }
 
 Off<D::Failure> failure(FBB& b, const FailureData& f) {
   std::vector<Off<D::KeyValue>> args;
+  args.reserve(f.args.size());
   for (const auto& [k, v] : f.args)
     args.push_back(D::CreateKeyValue(b, b.CreateString(k), b.CreateString(v)));
   auto argv = b.CreateVector(args);

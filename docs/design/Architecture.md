@@ -29,6 +29,8 @@ Inside the VM, a project's core has a PID namespace of its own and cannot see th
 
 ## Documents and saving
 
+Hostd serializes UI and Agent edits per project. Each operation uses one authenticated project connection for its reads and save. A source edit reads all pages at the same revision and checks the source hash when available. The core still decides whether the revision is current and commits the change atomically.
+
 [Project files](../Reference.md) defines the file formats. [ProjectSave](Protocol.md#projectsave) defines save transactions and conflicts; [Versions](../Versions.md) explains returning to saved code and settings.
 
 ## Contract boundaries

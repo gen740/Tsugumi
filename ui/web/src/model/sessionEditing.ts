@@ -5,7 +5,7 @@ import type { InlineDraft, SyncState, UndoEntry } from './sessionState'
 import { projectOperation, operationInverse } from './projectOperation'
 import { H } from '../wire/hostLayout'
 import { RevisionEdit } from './revisionEdit'
-import { clone, get, isObj, J, jeq, JObj, obj, serialize, str } from '../../shared/json'
+import { arr, clone, get, isObj, J, jeq, JObj, obj, serialize, str } from '../../shared/json'
 import { D, R, RPCError, RPCFailure, uuid, rpcErrorText } from '../wire/rpc'
 import { type CardKey, cloneDef, type DefinitionDraft } from './documentValues'
 import { parseReadme, printReadme, splitCardNotes } from './documents'
@@ -85,6 +85,20 @@ export abstract class SessionEditing extends SessionDocument {
       finally { this.commandEdits = undefined }
     })
     return result.rev ?? this.rev
+  }
+
+  hostDeclarations(field: 'hostPaths' | 'devices', scope: string) {
+    return arr(get(scope ? this.external(scope)?.project : this.project, field)) ?? []
+  }
+
+  updateHostDeclaration(field: 'hostPaths' | 'devices', scope: string, name: string, value?: JObj) {
+    return this.applyMutation(model => {
+      const rows = model.hostDeclarations(field, scope)
+      const matches = (row: J) => str(get(row, 'name')) === name
+      const next = !value ? rows.filter(row => !matches(row)) :
+        rows.some(matches) ? rows.map(row => matches(row) ? value : row) : [...rows, value]
+      model.setProjectField(field, next.length ? next : undefined, scope)
+    })
   }
 
   setProjectField(name: string, value: J | undefined, scope = '') {

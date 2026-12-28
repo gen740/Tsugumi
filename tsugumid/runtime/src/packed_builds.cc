@@ -64,11 +64,11 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
   if (node.nix_only != (!plan.execution_list && plan.implementations.empty()))
     throw invalid("run shape does not match Card " + path_key(node.path));
   for (const auto& view : entry.views) {
-    schema::CardView& added = plan.common.views.emplace_back();
-    *added.blob = view->blob;
-    *added.name = view->name;
+    BuiltView& added = plan.common.views.emplace_back();
+    added.blob = view->blob;
+    added.name = view->name;
     // The build plan's text names the type.
-    *added.type = Tsugumi::Data::EnumNameViewType(view->type);
+    added.type = Tsugumi::Data::EnumNameViewType(view->type);
   }
   enforce_implementation_limit(plan.implementations.size(),
                                kMaxExecutionBatchSize);
@@ -89,10 +89,10 @@ auto read_card(Tsugumi::Pack::PackedCardT& entry, const stdfs::path& manifest,
     implementation = package.string();
   }
   for (auto& view : plan.common.views) {
-    const auto blob = bundled_path(resources, *view.blob);
+    const auto blob = bundled_path(resources, view.blob);
     if (!stdfs::is_regular_file(blob))
-      throw invalid("view blob is not a regular file " + *view.blob);
-    *view.blob = blob.string();
+      throw invalid("view blob is not a regular file " + view.blob);
+    view.blob = blob.string();
   }
   plan.common.closure.assign(closure.begin(), closure.end());
   return plan;

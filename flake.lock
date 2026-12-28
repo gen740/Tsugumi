@@ -23,17 +23,17 @@
     "hosq": {
       "flake": false,
       "locked": {
-        "lastModified": 1796171101,
-        "narHash": "sha256-BTZjoXdiueRc6L/XusB9gTvIS9Gk2XEwsDWpfEUfqHY=",
-        "owner": "CLI20-dev",
+        "lastModified": 1797694491,
+        "narHash": "sha256-praoNS6+nccX1LPF//O5ArIeXnltMumBoRoJYGhmWb4=",
+        "owner": "gen740",
         "repo": "hosq",
-        "rev": "c194f7f490ef023606fe06a6df4083d0356de531",
+        "rev": "c79f927a2ff952f2bf1ca8ad1428af4c76adb9ed",
         "type": "github"
       },
       "original": {
-        "owner": "CLI20-dev",
+        "owner": "gen740",
         "repo": "hosq",
-        "rev": "c194f7f490ef023606fe06a6df4083d0356de531",
+        "rev": "c79f927a2ff952f2bf1ca8ad1428af4c76adb9ed",
         "type": "github"
       }
     },

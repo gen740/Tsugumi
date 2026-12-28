@@ -48,109 +48,6 @@ constexpr size_t kQueueCapacity = 16;
 constexpr uint32_t kMaxParallelWorkers = 8;
 constexpr size_t kMaxBatchBytes = 32u << 20;
 
-Note run_event_note(
-    const std::string& run_id,
-    std::function<std::pair<R::RunEventValue, flatbuffers::Offset<void>>(FBB&)>
-        body) {
-  Note n;
-  n.kind = Note::Kind::Run;
-  n.approx_bytes = 512;
-  n.build = std::make_shared<const Note::Build>([run_id, body](FBB& b) {
-    auto [type, value] = body(b);
-    auto ev = R::CreateRunEvent(b, b.CreateString(run_id), type, value);
-    return std::make_pair(R::NotificationPayload::RunEvent, ev.Union());
-  });
-  return n;
-}
-
-Note status_note(const RunStatusData& s, bool accepted) {
-  return run_event_note(*s.run_id, [s, accepted](FBB& b) {
-    auto st = wire::run_status(b, s);
-    if (accepted)
-      return std::make_pair(R::RunEventValue::RunAcceptedEvent,
-                            R::CreateRunAcceptedEvent(b, st).Union());
-    return std::make_pair(R::RunEventValue::RunStatusChanged,
-                          R::CreateRunStatusChanged(b, st).Union());
-  });
-}
-
-Note card_note(const InvocationSummaryData& s) {
-  bool final = s.state == CardState::succeeded ||
-               s.state == CardState::failed ||
-               s.state == CardState::cancelled ||
-               s.state == CardState::skipped || s.state == CardState::blocked;
-  Note n = run_event_note(s.run_id, [s](FBB& b) {
-    auto inv = wire::invocation(b, s);
-    return std::make_pair(R::RunEventValue::RunCardChanged,
-                          R::CreateRunCardChanged(b, inv).Union());
-  });
-  // Progress of one invocation may be collapsed to its latest state; final
-  // states never are.
-  if (!final)
-    n.coalesce_key = "card|" + s.run_id + "|" + path_key(s.card) + "|" +
-                     std::to_string(s.invocation);
-  return n;
-}
-
-Note timeline_note(const std::string& run_id, const CardPath& card,
-                   uint64_t inv, Phase phase, uint32_t lane, int64_t start,
-                   std::optional<int64_t> end) {
-  Note n = run_event_note(run_id, [=](FBB& b) {
-    auto cp = wire::path(b, card);
-    R::RunTimelineBuilder tb(b);
-    tb.add_card(cp);
-    tb.add_invocation(inv);
-    tb.add_phase(phase);
-    tb.add_lane(lane);
-    tb.add_start(start);
-    if (end) tb.add_end(*end);
-    return std::make_pair(R::RunEventValue::RunTimeline, tb.Finish().Union());
-  });
-  n.coalesce_key = "timeline|" + run_id + "|" + path_key(card) + "|" +
-                   std::to_string(int(phase));
-  return n;
-}
-
-Note checkpoint_note(const History::Checkpoint& c) {
-  return run_event_note(c.run_id, [c](FBB& b) {
-    const auto reached = wire::checkpoint(b, c);
-    return std::make_pair(R::RunEventValue::RunCheckpointReached,
-                          R::CreateRunCheckpointReached(b, reached).Union());
-  });
-}
-
-Note finished_note(const RunSummaryData& s) {
-  return run_event_note(*s.status.run_id, [s](FBB& b) {
-    auto sum = wire::run_summary(b, s);
-    return std::make_pair(R::RunEventValue::RunFinished,
-                          R::CreateRunFinished(b, sum).Union());
-  });
-}
-
-Note log_note(const LogEnd& e) {
-  Note n;
-  n.kind = Note::Kind::Log;
-  n.coalesce_key = "log|" + e.run_id + "|" + (e.card ? path_key(*e.card) : "") +
-                   "|" + (e.invocation ? std::to_string(*e.invocation) : "") +
-                   "|" + std::to_string(int(e.stream)) + (e.live ? "|live" : "");
-  n.approx_bytes = 256;
-  n.build = std::make_shared<const Note::Build>([e](FBB& b) {
-    auto run = b.CreateString(e.run_id);
-    auto card =
-        e.card ? wire::path(b, *e.card) : flatbuffers::Offset<D::CardPath>();
-    R::LogAvailableBuilder lb(b);
-    lb.add_run_id(run);
-    if (e.card) lb.add_card(card);
-    if (e.invocation) lb.add_invocation(*e.invocation);
-    lb.add_stream(e.stream);
-    lb.add_live(e.live);
-    if (e.end_offset) lb.add_end_offset(*e.end_offset);
-    return std::make_pair(R::NotificationPayload::LogAvailable,
-                          lb.Finish().Union());
-  });
-  return n;
-}
-
 std::string journal_line(const char* phase, const char* event,
                          const std::optional<CardPath>& card,
                          std::optional<uint64_t> inv,
@@ -313,7 +210,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     size_t idx = 0;
     bool in_targets = false;
     bool start = false;
-    bool start_fired = false;
     std::optional<std::string> recording_definition;
     std::map<std::string, std::deque<TokenGroup>>
         queues;  // connected inputs only
@@ -370,7 +266,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         [s](sql::Db& db) { History::update_run(db, s); },
         [self = shared_from_this(), s](bool ok) {
           if (!ok) self->persistence_lost("run status");
-          self->svc_.server()->broadcast(status_note(s, false));
+          self->svc_.server()->broadcast(wire::status_note(s, false));
         });
   }
 
@@ -390,15 +286,15 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   // queries and announced in the same order as the start.
   void card_status(const InvocationSummaryData& s, bool persist = false) {
     svc_.history().set_live(s);
+    History::Work work;
+    if (persist) work = [s](sql::Db& db) { History::put_status(db, s); };
     svc_.history().submit(
-        [s, persist](sql::Db& db) {
-          if (persist) History::put_status(db, s);
-        },
-        [self = shared_from_this(), s, persist](bool ok) {
+        std::move(work),
+        [self = shared_from_this(), status = s, persist](bool ok) mutable {
           if (!ok && persist)
-            self->persistence_lost("progress of " + path_key(s.card));
-          self->svc_.server()->broadcast(
-              card_note(self->svc_.history().with_output(s)));
+            self->persistence_lost("progress of " + path_key(status.card));
+          self->svc_.server()->broadcast(wire::card_note(
+              self->svc_.history().with_output(std::move(status))));
         });
   }
 
@@ -420,7 +316,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           if (!ok) self->persistence_lost("journal");
           if (ok)
             for (const auto& e : *ends)
-              self->svc_.server()->broadcast(log_note(e));
+              self->svc_.server()->broadcast(wire::log_note(e));
         });
   }
 
@@ -436,7 +332,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           if (!ok) self->persistence_lost("log");
           if (ok)
             for (const auto& e : *ends)
-              self->svc_.server()->broadcast(log_note(e));
+              self->svc_.server()->broadcast(wire::log_note(e));
         });
   }
 
@@ -459,8 +355,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             self->persistence_lost("log truncation");
             return;
           }
-          self->svc_.server()->broadcast(
-              log_note({run, card, inv, LogStream::unspecified, std::nullopt}));
+          self->svc_.server()->broadcast(wire::log_note(
+              {run, card, inv, LogStream::unspecified, std::nullopt}));
         });
   }
 
@@ -513,11 +409,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             live.truncated = truncated;
             for (auto& end : ends) {
               end.live = true;
-              svc_.server()->broadcast(log_note(end));
+              svc_.server()->broadcast(wire::log_note(end));
             }
             if (truncated)
-              svc_.server()->broadcast(
-                  log_note({run_id_, card, inv, stream, std::nullopt, true}));
+              svc_.server()->broadcast(wire::log_note(
+                  {run_id_, card, inv, stream, std::nullopt, true}));
           } catch (const std::exception& error) {
             log::warn(std::string("live log: ") + error.what());
           }
@@ -560,17 +456,14 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       nodes_[i].node = &res.nodes[i];
       nodes_[i].idx = i;
     }
-    for (const auto& e : res.edges) {
-      out_edges_[{e.from, e.from_port}].push_back({e.to, e.to_port});
-      nodes_[e.to].queues[e.to_port];
+    for (const auto& t : plan_.targets) {
+      auto& n = nodes_[res.index.at(path_key(t))];
+      n.in_targets = true;
+      changed_.insert(changed_.end(), n.idx);
+      for (const auto& e : res.incoming(n.idx)) n.queues.try_emplace(e.to_port);
     }
-    for (const auto& t : plan_.targets)
-      nodes_[res.index.at(path_key(t))].in_targets = true;
-    std::set<std::string> seeded;
-    for (const auto& s : plan_.seeds) seeded.insert(path_key(s));
     for (const auto& s : plan_.starts)
-      if (!seeded.contains(path_key(s)))
-        nodes_[res.index.at(path_key(s))].start = true;
+      nodes_[res.index.at(path_key(s))].start = true;
     if (p_.injected_inputs)
       for (const auto& input : *p_.injected_inputs)
         if (input.card != p_.card) {
@@ -579,12 +472,12 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         }
     for (const auto& s : plan_.seeds) {
       NodeRt& n = nodes_[res.index.at(path_key(s))];
-      std::set<std::string> outside;
-      for (const auto& e : res.edges)
-        if (e.to == n.idx && !nodes_[e.from].in_targets &&
-            n.queues.at(e.to_port).empty())
-          outside.insert(e.to_port);
-      if (!outside.empty()) reject_missing_inputs(n);
+      n.start = false;  // seeded Cards wait for their remaining inputs
+      for (const auto& e : res.incoming(n.idx))
+        if (!nodes_[e.from].in_targets && n.queues.at(e.to_port).empty()) {
+          reject_missing_inputs(n);
+          break;
+        }
     }
     for (const auto& j : plan_.joins)
       reject_missing_inputs(nodes_[res.index.at(path_key(j.card))]);
@@ -618,101 +511,101 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   // ---- scheduling
   // -------------------------------------------------------------
 
-  bool downstream_has_space(const NodeRt& n) {
-    for (const auto& out : n.node->outputs) {
-      auto it = out_edges_.find({n.idx, out.name});
-      if (it == out_edges_.end()) continue;
-      for (const auto& [to, port] : it->second)
-        if (nodes_[to].in_targets && !nodes_[to].closed &&
-            nodes_[to].queues[port].size() >= kQueueCapacity)
-          return false;
+  auto full_queue(const NodeRt& n) const -> const Edge* {
+    for (const auto& edge : doc_->resolution->outgoing(n.idx)) {
+      const auto& to = nodes_[edge.to];
+      if (to.in_targets && !to.closed &&
+          to.queues.at(edge.to_port).size() >= kQueueCapacity)
+        return &edge;
     }
-    return true;
+    return nullptr;
   }
 
-  // Close exhausted streams before dispatch so a skipped join cannot hold
-  // up a producer that still has work for a different consumer.
-  auto close_exhausted_inputs() -> void {
-    const auto& incoming = doc_->resolution->incoming;
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (auto& node : nodes_) {
-        if (!node.in_targets || node.running || node.closed) continue;
-        const auto kind = node.node->kind;
-        const bool starts_without_input =
-            node.start && !node.start_fired &&
-            (kind != CardType::Merge || !node.queues.empty());
-        if ((!node.halted && starts_without_input) || node.empty_collect_ready)
+  // An idle Card can become ready or exhausted only when an input arrives,
+  // its producer closes, or its own activation finishes. Process closures
+  // before dispatch so a skipped join cannot hold up a producer.
+  void refresh_ready() {
+    const auto& graph = *doc_->resolution;
+    while (!changed_.empty()) {
+      auto& n = nodes_[*changed_.begin()];
+      changed_.erase(changed_.begin());
+      if (!n.in_targets || n.running || n.closed || ready_.contains(n.idx))
+        continue;
+      const auto kind = n.node->kind;
+      const bool merge = kind == CardType::Merge;
+      if (n.start && !n.halted && (!merge || !n.queues.empty())) {
+        if (n.queues.empty() ||
+            (p_.injected_inputs && n.node->path == p_.card)) {
+          ready_.insert(n.idx);
           continue;
-        size_t exhausted = 0;
-        bool failed = false;
-        for (const auto& [port, queue] : node.queues) {
-          if (!queue.empty()) continue;
-          const auto& producer = nodes_[incoming[node.idx].at(port)];
-          if (producer.in_targets && !producer.closed) continue;
-          ++exhausted;
-          failed |= producer.last == CardState::failed ||
-                    producer.last == CardState::cancelled ||
-                    producer.blocked_input;
         }
-        if (!node.halted) {
-          if (kind == CardType::Merge ? exhausted != node.queues.size()
-                                     : exhausted == 0 && !node.queues.empty())
-            continue;
-          if (kind == CardType::Collect && node.activations == 0 && !failed) {
-            node.empty_collect_ready = true;
-            changed = true;
-            continue;
-          }
-        }
-        node.closed = true;
-        node.blocked_input = failed;
-        changed = true;
+        reject_missing_inputs(n);
       }
+      size_t arrived = 0, exhausted = 0;
+      bool failed = false;
+      for (const auto& edge : graph.incoming(n.idx)) {
+        if (!n.queues.at(edge.to_port).empty()) {
+          ++arrived;
+          continue;
+        }
+        const auto& producer = nodes_[edge.from];
+        if (producer.in_targets && !producer.closed) continue;
+        ++exhausted;
+        failed |= producer.last == CardState::failed ||
+                  producer.last == CardState::cancelled ||
+                  producer.blocked_input;
+      }
+      if (!n.halted) {
+        if (arrived && (merge || arrived == n.queues.size())) {
+          ready_.insert(n.idx);
+          continue;
+        }
+        if (merge ? exhausted != n.queues.size()
+                  : exhausted == 0 && !n.queues.empty())
+          continue;
+        if (kind == CardType::Collect && n.activations == 0 && !failed) {
+          n.empty_collect_ready = true;
+          ready_.insert(n.idx);
+          continue;
+        }
+      }
+      n.closed = true;
+      n.blocked_input = failed;
+      for (const auto& edge : graph.outgoing(n.idx)) changed_.insert(edge.to);
     }
   }
 
-  std::optional<Work> take_ready(NodeRt& n) {
-    if (!n.in_targets || n.running || n.halted || n.closed || n.node->is_virtual)
-      return std::nullopt;
+  Work take_ready(NodeRt& n) {
     Work w;
     w.node = n.idx;
+    w.activation = ++n.activations;
+    w.cancellation =
+        std::make_shared<BatchCancellation>(work_stop_.get_token());
+    n.running = true;
+    ++running_;
     if (n.empty_collect_ready) {
-      if (!downstream_has_space(n)) return std::nullopt;
       n.empty_collect_ready = false;
-      if (!n.queues.empty()) {
-        // Save the empty input group so this Collect can replay that batch.
+      // Save the empty input group so this Collect can replay that batch.
+      if (!n.queues.empty())
         w.groups.push_back({n.queues.begin()->first, true, {}});
-      }
       return w;
     }
-    if (n.start && !n.start_fired) {
-      if (!downstream_has_space(n)) return std::nullopt;
-      n.start_fired = true;
-      if (p_.injected_inputs && n.node->path == p_.card) {
+    if (n.start) {
+      n.start = false;
+      if (p_.injected_inputs && n.node->path == p_.card)
         for (const auto& input : *p_.injected_inputs)
           w.groups.push_back(injected_group(input.value));
-        return w;
-      }
-      if (!n.queues.empty()) {
-        reject_missing_inputs(n);
-        return std::nullopt;
-      }
       return w;
     }
-    if (n.queues.empty()) return std::nullopt;
     if (n.node->kind == CardType::Merge) {
       std::deque<TokenGroup>* best = nullptr;
       for (auto& [_, queue] : n.queues)
         if (!queue.empty() && (!best || queue.front().seq < best->front().seq))
           best = &queue;
-      if (!best || !downstream_has_space(n)) return std::nullopt;
       w.groups.push_back(std::move(best->front()));
       best->pop_front();
     } else {
-      for (auto& [_, queue] : n.queues)
-        if (queue.empty()) return std::nullopt;
-      if (!downstream_has_space(n)) return std::nullopt;
+      w.groups.reserve(n.queues.size());
       for (auto& [_, queue] : n.queues) {
         w.groups.push_back(std::move(queue.front()));
         queue.pop_front();
@@ -722,6 +615,40 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     for (const auto& group : w.groups)
       w.ready_at = std::max(w.ready_at, group.arrived_at);
     return w;
+  }
+
+  // Both schedulers dispatch in document order. Keep ready producers waiting
+  // for downstream capacity, since taking a consumer's work can free a slot.
+  void dispatch_ready(auto emit) {
+    if (cancel_) return;
+    refresh_ready();
+    const Edge* blocked = nullptr;
+    bool progressed;
+    do {
+      progressed = false;
+      for (auto it = ready_.begin();
+           it != ready_.end() && running_ < p_.max_concurrency;) {
+        auto& n = nodes_[*it];
+        if (const auto* edge = full_queue(n)) {
+          if (!blocked) blocked = edge;
+          ++it;
+          continue;
+        }
+        it = ready_.erase(it);
+        emit(take_ready(n));
+        progressed = true;
+      }
+    } while (progressed && running_ < p_.max_concurrency && !ready_.empty());
+    if (running_ == 0 && blocked) {
+      // No work is in flight to drain the queue.
+      const auto card = path_key(nodes_[blocked->to].node->path);
+      stall_failure_ = FailureData::make(
+          FailureKind::execution_limit,
+          "the run cannot progress: " + card + "." + blocked->to_port +
+              " holds " + std::to_string(kQueueCapacity) +
+              " unconsumed values while its other inputs never arrive",
+          {{"card", card}, {"port", blocked->to_port}});
+    }
   }
 
   void main() {
@@ -766,36 +693,11 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     {
       std::unique_lock<std::mutex> l(mu_);
       while (true) {
-        bool dispatched = false;
-        if (!cancel_) {
-          close_exhausted_inputs();
-          bool progressed = true;
-          while (progressed && running_ < p_.max_concurrency) {
-            progressed = false;
-            for (auto& n : nodes_) {
-              if (running_ >= p_.max_concurrency) break;
-              auto w = take_ready(n);
-              if (!w) continue;
-              n.running = true;
-              w->activation = ++n.activations;
-              w->cancellation =
-                  std::make_shared<BatchCancellation>(work_stop_.get_token());
-              ++running_;
-              tasks_.push_back(std::move(*w));
-              task_cv_.notify_one();
-              progressed = true;
-              dispatched = true;
-            }
-          }
-        }
-        if (running_ == 0 && (cancel_ || !any_ready_locked())) break;
-        if (running_ == 0 && !dispatched) {
-          // Inputs are waiting but nothing runs and nothing can start: only a
-          // full downstream queue holds them back, and with no invocation in
-          // flight it can never drain. This is a stall, not a temporary wait.
-          stall_failure_ = stall_reason_locked();
-          break;
-        }
+        dispatch_ready([&](Work work) {
+          tasks_.push_back(std::move(work));
+          task_cv_.notify_one();
+        });
+        if (running_ == 0) break;
         cv_.wait(l);
       }
       pool_stop_ = true;
@@ -817,29 +719,14 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       bool parallel = false;
       {
         std::unique_lock lock(mu_);
-        if (!cancel_) {
-          close_exhausted_inputs();
-          for (auto& node : nodes_) {
-            if (running_ >= p_.max_concurrency) break;
-            auto work = take_ready(node);
-            if (!work) continue;
-            node.running = true;
-            work->activation = ++node.activations;
-            work->cancellation =
-                std::make_shared<BatchCancellation>(work_stop_.get_token());
-            ++running_;
-            ready.emplace_back(std::move(*work), fast_lanes_.back());
-            fast_lanes_.pop_back();
-          }
-        }
+        dispatch_ready([&](Work work) {
+          ready.emplace_back(std::move(work), fast_lanes_.back());
+          fast_lanes_.pop_back();
+        });
         if (ready.empty()) {
-          if (running_ != 0) {
-            cv_.wait(lock);
-            continue;
-          }
-          if (!cancel_ && any_ready_locked())
-            stall_failure_ = stall_reason_locked();
-          break;
+          if (running_ == 0) break;
+          cv_.wait(lock);
+          continue;
         }
         parallel = running_ > 1;
       }
@@ -864,46 +751,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     for (auto& worker : fan_out) worker.get();
   }
 
-  FailureData stall_reason_locked() {
-    for (auto& n : nodes_) {
-      if (!n.in_targets || n.running || n.halted || n.closed || n.node->is_virtual)
-        continue;
-      for (const auto& out : n.node->outputs) {
-        auto it = out_edges_.find({n.idx, out.name});
-        if (it == out_edges_.end()) continue;
-        for (const auto& [to, port] : it->second)
-          if (nodes_[to].in_targets && !nodes_[to].closed &&
-              nodes_[to].queues[port].size() >= kQueueCapacity)
-            return FailureData::make(
-                FailureKind::execution_limit,
-                "the run cannot progress: " + path_key(nodes_[to].node->path) +
-                    "." + port + " holds " + std::to_string(kQueueCapacity) +
-                    " unconsumed values while its other inputs never arrive",
-                {{"card", path_key(nodes_[to].node->path)}, {"port", port}});
-      }
-    }
-    return FailureData::make(FailureKind::execution_limit,
-                             "the run cannot progress");
-  }
-
-  bool any_ready_locked() {
-    for (auto& n : nodes_) {
-      if (!n.in_targets || n.running || n.halted || n.closed || n.node->is_virtual)
-        continue;
-      if (n.empty_collect_ready || (n.start && !n.start_fired)) return true;
-      if (n.queues.empty()) continue;
-      if (n.node->kind == CardType::Merge) {
-        for (auto& [_, q] : n.queues)
-          if (!q.empty()) return true;
-      } else {
-        bool all = true;
-        for (auto& [_, q] : n.queues) all &= !q.empty();
-        if (all) return true;
-      }
-    }
-    return false;
-  }
-
   void pool_loop(uint32_t lane) {
     while (true) {
       Work w;
@@ -923,6 +770,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     {
       std::lock_guard lock(mu_);
       nodes_[work.node].running = false;
+      changed_.insert(work.node);
       --running_;
       if (svc_.packed_fast()) fast_lanes_.push_back(lane);
     }
@@ -984,12 +832,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             self->persistence_lost("batch of " + path_key(batch.card));
             return;
           }
-          self->svc_.server()->broadcast(
-              run_event_note(self->run_id_, [batch](FBB& b) {
-                const auto data = wire::run_batch(b, batch);
-                return std::make_pair(R::RunEventValue::RunBatchChanged,
-                                      R::CreateRunBatchChanged(b, data).Union());
-              }));
+          self->svc_.server()->broadcast(wire::batch_note(batch));
         });
   }
 
@@ -1051,9 +894,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       pending_logs.clear();
     };
     const auto trace_phase = [&](const StageTimeData& stage, int64_t end) {
-      svc_.server()->broadcast(timeline_note(run_id_, node.path, s.invocation,
-                                             stage.phase, lane, stage.start,
-                                             end));
+      svc_.server()->broadcast(wire::timeline_note(run_id_, node.path,
+                                                   s.invocation, stage.phase,
+                                                   lane, stage.start, end));
     };
     request.log = [&](proc::LineChunk received) {
       if (published)
@@ -1221,10 +1064,13 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
 
   auto route_batch(NodeRt& rt, const RunBatchData& batch,
                    std::vector<Produced>& members, uint64_t first) -> void {
+    auto wires = doc_->resolution->outgoing(rt.idx);
     for (const auto& output : batch.outputs) {
-      const auto edge = out_edges_.find({rt.idx, output.port});
-      if (edge == out_edges_.end()) continue;
+      const auto destinations =
+          std::ranges::equal_range(wires, output.port, {}, &Edge::from_port);
+      if (destinations.empty()) continue;
       TokenGroup group{output.port, output.execution_list, {}};
+      group.members.reserve(output.count);
       for (size_t index = 0; index < members.size(); ++index) {
         const auto value = std::ranges::find(members[index].outputs,
                                              output.port, &Value::name);
@@ -1232,14 +1078,20 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           group.members.push_back({std::make_shared<const Value>(std::move(*value)),
                                    output.port, rt.node->path, first + index});
       }
-      for (const auto& [to, port] : edge->second) {
-        if (!nodes_[to].in_targets || nodes_[to].closed) continue;
-        if (group.members.empty() && nodes_[to].node->kind != CardType::Collect)
+      for (const auto& edge : destinations) {
+        auto& to = nodes_[edge.to];
+        if (!to.in_targets || to.closed) continue;
+        if (group.members.empty() && to.node->kind != CardType::Collect)
           continue;
-        group.port = port;
+        group.port = edge.to_port;
         group.seq = ++token_seq_;
-        for (auto& member : group.members) member.port = port;
-        nodes_[to].queues.at(port).push_back(group);
+        for (auto& member : group.members) member.port = edge.to_port;
+        auto& queue = to.queues.at(edge.to_port);
+        if (queue.empty()) changed_.insert(edge.to);
+        if (&edge == &destinations.back())
+          queue.push_back(std::move(group));
+        else
+          queue.push_back(group);
       }
     }
   }
@@ -1571,8 +1423,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       if (!out.failure && !w.recording && !w.implementation) {
         stage_begin(s, Phase::validate);
         const auto now = now_ms();
-        svc_.server()->broadcast(timeline_note(run_id_, node.path, w.invocation,
-                                               Phase::validate, lane, now, now));
+        svc_.server()->broadcast(wire::timeline_note(
+            run_id_, node.path, w.invocation, Phase::validate, lane, now, now));
       }
     }
     bool was_cancel =
@@ -1592,7 +1444,6 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
     s.failure = out.failure;
     s.artifact_outputs = History::output_artifacts(out.outputs);
     InvocationRecordData rec;
-    rec.summary = s;
     rec.record_io =
         svc_.packed_builds() ? svc_.packed_debug() : node.settings.record_io;
     rec.input_sources = std::move(sources);
@@ -1614,19 +1465,18 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           const auto index = indices[input.name]++;
           input.name += "[" + std::to_string(index) + "]";
         }
-      rec.outputs = out.outputs;
+      // The writer finishes before routing. Let it own even large output
+      // buffers until the commit succeeds, then return them to the batch.
+      rec.outputs = std::move(out.outputs);
     }
     // The completion is durable before it is announced or its outputs move on.
     // The record holds the save stage as done; a failed write reports it
     // failed.
     {
-      auto done = s;
-      stage_close(done, was_cancel    ? StageOutcome::cancelled
-                        : out.failure ? StageOutcome::failed
-                                      : StageOutcome::done);
-      rec.summary.stages = done.stages;
-      rec.summary.outputs_sent = done.outputs_sent;
-      rec.summary.secrets = done.secrets;
+      rec.summary = s;
+      stage_close(rec.summary, was_cancel    ? StageOutcome::cancelled
+                               : out.failure ? StageOutcome::failed
+                                             : StageOutcome::done);
       try {
         History& h = svc_.history();
         const bool failed_batch =
@@ -1645,23 +1495,16 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
           if (out.auxiliary_logs_truncated) budget.truncate();
           auxiliary_truncated = budget.truncated();
         }
-        std::map<LogStream, std::vector<LogEnd>> logs;
-        h.write_sync([&](sql::Db& db) {
-          for (const auto& [stream, text] : out.auxiliary_logs)
-            logs[stream] = History::append_log(
-                db, s.run_id, s.card, s.invocation, stream, text);
-          if (auxiliary_truncated)
-            History::mark_log_truncated(db, s.run_id, s.card, s.invocation,
-                                        kInvocationLogLimitBytes, true);
-          h.complete_invocation(db, rec);
-        }, rec.summary.execution_job_id.empty() ? History::Sync::normal
-                                                : History::Sync::durable);
+        const auto logs =
+            h.commit_invocation(rec, out.auxiliary_logs, auxiliary_truncated);
         for (const auto& [_, ends] : logs)
-          for (const auto& end : ends) svc_.server()->broadcast(log_note(end));
+          for (const auto& end : ends)
+            svc_.server()->broadcast(wire::log_note(end));
         for (const auto& value : rec.inputs) s.add_recorded_port(false, value.name);
         for (const auto& value : rec.outputs) s.add_recorded_port(true, value.name);
+        if (rec.record_io) out.outputs = std::move(rec.outputs);
         // The record holds the save stage as closed just before its commit.
-        s.stages = done.stages;
+        s.stages = std::move(rec.summary.stages);
         h.clear_live(s);
       } catch (const Failed&) {
         svc_.history().clear_live(s);
@@ -1675,7 +1518,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
         out.outputs.clear();
       }
     }
-    svc_.server()->broadcast(card_note(s));
+    svc_.server()->broadcast(wire::card_note(s));
     if (out.failure)
       journal(phase_name(s.stages.empty() ? Phase::execute : s.stages.back().phase),
               s.state == CardState::cancelled ? "cancelled" : "failed",
@@ -1742,8 +1585,8 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             FailureKind::unsupported,
             std::string(card_type_name(node.kind)) + " cards cannot run");
     }
-    svc_.server()->broadcast(timeline_note(run_id_, node.path, s.invocation,
-                                           Phase::execute, 0, t0, now_ms()));
+    svc_.server()->broadcast(wire::timeline_note(
+        run_id_, node.path, s.invocation, Phase::execute, 0, t0, now_ms()));
     return p;
   }
 
@@ -1777,7 +1620,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
             self->persistence_lost("checkpoint " + path_key(reached.card));
             return;
           }
-          self->svc_.server()->broadcast(checkpoint_note(reached));
+          self->svc_.server()->broadcast(wire::checkpoint_note(reached));
         });
   }
 
@@ -1803,7 +1646,13 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       }
     } scratch{invocation_dir(node, inv)};
     auto result = w.execution->execute(
-        {node, *secrets_, *w.implementation, in, sources, s, scratch.path,
+        {node,
+         *secrets_,
+         *w.implementation,
+         in,
+         sources,
+         s,
+         scratch.path,
          w.cancellation->stop,
          [&] {
            return explicit_cancel_.load() || w.cancellation->failed.load();
@@ -1817,7 +1666,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
            service->display(std::move(display), std::move(credit));
          },
          [&](int64_t begin, int64_t end) {
-           svc_.server()->broadcast(timeline_note(
+           svc_.server()->broadcast(wire::timeline_note(
                run_id_, node.path, inv, Phase::execute, lane, begin, end));
          },
          [&](const std::function<void(sql::Db&)>& records) {
@@ -1836,9 +1685,9 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
            stage_begin(s, Phase::validate);
            const auto started = now_ms();
            const auto trace_validation = [&] {
-             svc_.server()->broadcast(timeline_note(run_id_, node.path, inv,
-                                                    Phase::validate, lane,
-                                                    started, now_ms()));
+             svc_.server()->broadcast(
+                 wire::timeline_note(run_id_, node.path, inv, Phase::validate,
+                                     lane, started, now_ms()));
            };
            try {
              if (svc_.packed_debug())
@@ -1871,7 +1720,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
          },
          [&](int64_t begin, int64_t end) {
            stage_begin(s, Phase::validate, StageOutcome::running, begin);
-           svc_.server()->broadcast(timeline_note(
+           svc_.server()->broadcast(wire::timeline_note(
                run_id_, node.path, inv, Phase::validate, lane, begin, end));
          },
          w.cancellation->stop_event.get_token(),
@@ -1948,62 +1797,41 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   void finalize() {
     const auto& res = *doc_->resolution;
     std::vector<CardState> final(nodes_.size(), CardState::not_started);
-    std::vector<std::vector<WaitingInputData>> waiting(nodes_.size());
-    for (auto& n : nodes_) {
+    std::vector<size_t> blocked;
+    for (const auto& n : nodes_) {
       if (!n.in_targets || n.node->is_virtual) continue;
-      final[n.idx] =
-          n.activations > 0 || n.halted ? n.last : CardState::skipped;
+      auto& state = final[n.idx];
+      if (n.activations > 0 || n.halted) {
+        state = n.last;
+      } else if (n.blocked_input ||
+                 (cancel_ &&
+                  std::ranges::any_of(n.queues, [](const auto& port) {
+                    return !port.second.empty();
+                  }))) {
+        state = cancel_ ? CardState::cancelled : CardState::blocked;
+      } else {
+        state = CardState::skipped;
+      }
+      if (state == CardState::failed || state == CardState::cancelled ||
+          state == CardState::blocked)
+        blocked.push_back(n.idx);
     }
-    // Missing inputs from failed producers block their consumers. A missing
-    // output from a successful producer, including a skipped chain, does not.
-    for (bool changed = true; changed;) {
-      changed = false;
-      for (auto& n : nodes_) {
-        if (!n.in_targets || n.node->is_virtual || n.activations > 0 ||
-            n.halted)
+    // Propagate through missing inputs only. Each skipped Card can become
+    // blocked once, even when a feedback wire leads back to it.
+    for (size_t i = 0; i < blocked.size(); ++i) {
+      for (const auto& edge : res.outgoing(blocked[i])) {
+        if (final[edge.to] != CardState::skipped ||
+            !nodes_[edge.to].queues.at(edge.to_port).empty())
           continue;
-        if (final[n.idx] == CardState::blocked ||
-            final[n.idx] == CardState::cancelled)
-          continue;
-        bool upstream_bad = n.blocked_input;
-        for (const auto& e : res.edges)
-          if (e.to == n.idx && n.queues.at(e.to_port).empty() &&
-              nodes_[e.from].in_targets &&
-              (final[e.from] == CardState::failed ||
-               final[e.from] == CardState::blocked ||
-               final[e.from] == CardState::cancelled))
-            upstream_bad = true;
-        const bool has_partial_inputs =
-            std::ranges::any_of(n.queues, [](const auto& port) {
-              return !port.second.empty();
-            });
-        if (upstream_bad || (cancel_ && has_partial_inputs)) {
-          final[n.idx] = cancel_ ? CardState::cancelled : CardState::blocked;
-          changed = true;
-        }
+        final[edge.to] = cancel_ ? CardState::cancelled : CardState::blocked;
+        blocked.push_back(edge.to);
       }
     }
     std::optional<FailureData> blocked_failure;
-    for (auto& n : nodes_) {
+    for (const auto& n : nodes_) {
       if (!n.in_targets || n.node->is_virtual || n.activations > 0 || n.halted)
         continue;
-      CardState st = final[n.idx];
-      if (st == CardState::blocked) {
-        for (auto& [port, q] : n.queues) {
-          if (!q.empty()) continue;
-          WaitingInputData wi;
-          wi.port = port;
-          for (const auto& e : res.edges)
-            if (e.to == n.idx && e.to_port == port)
-              wi.upstream.push_back({res.nodes[e.from].path, e.from_port});
-          waiting[n.idx].push_back(std::move(wi));
-        }
-        if (!blocked_failure)
-          blocked_failure =
-              FailureData::make(FailureKind::input_missing,
-                                path_key(n.node->path) + " is missing inputs",
-                                {{"card", path_key(n.node->path)}});
-      }
+      const auto st = final[n.idx];
       if (cancel_ && st == CardState::skipped)
         continue;  // never reached before the cancel
       InvocationRecordData rec;
@@ -2013,13 +1841,24 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
       rec.summary.invocation = n.invocations + 1;
       rec.summary.state = st;
       rec.summary.ended_at = now_ms();
-      rec.summary.waiting = waiting[n.idx];
+      if (st == CardState::blocked) {
+        for (const auto& edge : res.incoming(n.idx)) {
+          if (!n.queues.at(edge.to_port).empty()) continue;
+          rec.summary.waiting.push_back(
+              {edge.to_port, {{res.nodes[edge.from].path, edge.from_port}}});
+        }
+        if (!blocked_failure)
+          blocked_failure =
+              FailureData::make(FailureKind::input_missing,
+                                path_key(n.node->path) + " is missing inputs",
+                                {{"card", path_key(n.node->path)}});
+      }
       History& h = svc_.history();
       h.submit([&h, rec](sql::Db& db) { h.complete_invocation(db, rec); },
                [self = shared_from_this(), s = rec.summary](bool ok) {
                  if (!ok)
                    self->persistence_lost("final state of " + path_key(s.card));
-                 self->svc_.server()->broadcast(card_note(s));
+                 self->svc_.server()->broadcast(wire::card_note(s));
                });
     }
     svc_.history().flush();
@@ -2078,9 +1917,7 @@ class RunExec : public std::enable_shared_from_this<RunExec> {
   std::condition_variable cv_;
   std::condition_variable task_cv_;
   std::vector<NodeRt> nodes_;
-  std::map<std::pair<size_t, std::string>,
-           std::vector<std::pair<size_t, std::string>>>
-      out_edges_;
+  std::set<size_t> changed_, ready_;
   std::deque<Work> tasks_;
   std::vector<std::thread> pool_;
   std::condition_variable worker_cv_;
@@ -2231,46 +2068,28 @@ auto Scheduler::start_remote_cleanup() -> void {
 
 namespace {
 
-struct PlanEdges {
-  explicit PlanEdges(const Resolution& res)
-      : incoming(res.nodes.size()), outgoing(res.nodes.size()) {
-    for (const auto& edge : res.edges) {
-      incoming[edge.to].push_back(&edge);
-      outgoing[edge.from].push_back(&edge);
-    }
-  }
-
-  std::vector<std::vector<const Edge*>> incoming;
-  std::vector<std::vector<const Edge*>> outgoing;
-};
-
-// Cards waiting for a Draft propagate that wait downstream. A Merge waits
-// only when none of its connected inputs can supply an arrival.
-auto find_draft_waiting(const Resolution& res, const PlanEdges& edges)
-    -> std::set<size_t> {
-  std::set<size_t> waits;
-  std::vector<size_t> waiting;
-  std::vector<size_t> remaining(res.nodes.size());
+// Only the first waiting input matters for an ordinary Card. Merge needs
+// every connected input to be waiting, and Collect can emit an empty batch.
+auto find_draft_waiting(const Resolution& res) -> std::vector<bool> {
+  std::vector<bool> waits(res.nodes.size());
+  std::vector<size_t> pending;
   for (size_t i = 0; i < res.nodes.size(); ++i) {
-    if (res.nodes[i].kind == CardType::Draft) {
-      waits.insert(i);
-      waiting.push_back(i);
-    } else if (res.nodes[i].kind == CardType::Collect) {
-      // Collect can emit an empty batch even if its producer never runs.
-      remaining[i] = edges.incoming[i].size() + 1;
-    } else if (res.nodes[i].kind == CardType::Merge) {
-      remaining[i] = edges.incoming[i].size();
-    } else {
-      remaining[i] = 1;
-    }
+    if (res.nodes[i].kind != CardType::Draft) continue;
+    waits[i] = true;
+    pending.push_back(i);
   }
-  for (size_t i = 0; i < waiting.size(); ++i) {
-    for (const auto* edge : edges.outgoing[waiting[i]]) {
-      const auto to = edge->to;
-      if (!waits.contains(to) && --remaining[to] == 0) {
-        waits.insert(to);
-        waiting.push_back(to);
-      }
+  if (pending.empty()) return waits;
+  std::vector<size_t> waiting_inputs(res.nodes.size());
+  for (size_t i = 0; i < pending.size(); ++i) {
+    for (const auto& edge : res.outgoing(pending[i])) {
+      const auto to = edge.to;
+      const auto& node = res.nodes[to];
+      if (waits[to] || node.kind == CardType::Collect) continue;
+      if (node.kind == CardType::Merge &&
+          ++waiting_inputs[to] < node.input_edges.size())
+        continue;
+      waits[to] = true;
+      pending.push_back(to);
     }
   }
   return waits;
@@ -2295,123 +2114,105 @@ auto Scheduler::reuse_policy(const Node& node, bool packed)
 RunPlanData Scheduler::plan(const Resolution& res, const CardPath& card,
                             bool propagate) {
   RunPlanData out;
-  const Node* target = res.find(card);
-  if (!target)
+  const auto selected = res.index.find(path_key(card));
+  if (selected == res.index.end())
     throw Failed(FailureKind::not_found, "unknown card " + path_key(card),
                  {{"card", path_key(card)}});
-  const PlanEdges edges(res);
-  size_t t = res.index.at(path_key(card));
-  std::set<size_t> targets;
-  std::vector<size_t> starts;
-  std::vector<size_t> seeds;
-  auto inside = [&](size_t i) {
-    const auto& p = res.nodes[i].path;
-    return p.size() > card.size() &&
-           std::equal(card.begin(), card.end(), p.begin());
-  };
-  if (target->is_virtual) {
-    // A subgraph runs like one Card: its inner Cards run; those fed across the
-    // boundary require explicit starting values on the outside ports; inner
-    // sources start.
-    for (size_t i = 0; i < res.nodes.size(); ++i) {
-      if (!inside(i) || res.nodes[i].is_virtual ||
-          res.nodes[i].kind == CardType::Draft)
-        continue;
-      targets.insert(i);
-      const auto& incoming = edges.incoming[i];
-      const bool from_outside = std::ranges::any_of(
-          incoming, [&](const Edge* edge) { return !inside(edge->from); });
-      if (from_outside)
-        seeds.push_back(i);
-      else if (incoming.empty())
-        starts.push_back(i);
-    }
-    if (targets.empty())
-      throw Failed(FailureKind::invalid_request,
-                   "the subgraph has no executable Cards",
-                   {{"card", path_key(card)}});
-    if (propagate) {
-      std::vector<size_t> stack(targets.begin(), targets.end());
-      while (!stack.empty()) {
-        size_t i = stack.back();
-        stack.pop_back();
-        for (const auto* edge : edges.outgoing[i]) {
-          const auto to = edge->to;
-          if (!targets.contains(to) && res.nodes[to].kind != CardType::Draft) {
-            targets.insert(to);
-            stack.push_back(to);
-          }
-        }
-      }
-    }
-  } else if (!propagate) {
-    targets.insert(t);
-    starts.push_back(t);
-  } else {
-    std::vector<size_t> stack = {t};
-    while (!stack.empty()) {
-      size_t i = stack.back();
-      stack.pop_back();
-      if (!targets.insert(i).second) continue;
-      for (const auto* edge : edges.outgoing[i]) stack.push_back(edge->to);
-    }
-    starts.push_back(t);
-  }
-  // A Draft is not implemented yet: it does not run, nor do the Cards that
-  // need its outputs (a connected input fed by a Draft or by a Card waiting
-  // on one). Everything else runs as usual.
-  const auto waits = find_draft_waiting(res, edges);
-  for (size_t i : waits)
-    if (i != t || target->kind == CardType::Draft) targets.erase(i);
-  if (target->kind == CardType::Draft)
+  const auto t = selected->second;
+  const auto& target = res.nodes[t];
+  if (target.kind == CardType::Draft)
     throw Failed(FailureKind::invalid_request,
                  path_key(card) + " is a Draft and is not implemented yet",
                  {{"card", path_key(card)}});
-  std::erase_if(starts, [&](size_t i) { return !targets.count(i); });
-  std::erase_if(seeds, [&](size_t i) { return !targets.count(i); });
-  for (size_t i : targets) {
-    out.targets.push_back(res.nodes[i].path);
-    if (res.nodes[i].kind == CardType::Code)
-      out.build_candidates.push_back(res.nodes[i].path);
-    out.diagnostics.insert(out.diagnostics.end(), res.nodes[i].diags.begin(),
-                           res.nodes[i].diags.end());
-    out.diagnostics.insert(out.diagnostics.end(),
-                           res.nodes[i].exec_diags.begin(),
-                           res.nodes[i].exec_diags.end());
-  }
-  for (size_t s : starts) out.starts.push_back(res.nodes[s].path);
-  for (size_t s : seeds) {
-    out.seeds.push_back(res.nodes[s].path);
-    out.starts.push_back(res.nodes[s].path);
-  }
-  // Only partial starts can require inputs from outside their plan.
-  if (target->kind == CardType::Trigger) {
-    if (propagate && card.size() == 1)
-      for (size_t i = 0; i < res.nodes.size(); ++i)
-        if (!targets.contains(i))
-          for (const auto& diagnostic : res.nodes[i].diags)
-            if (diagnostic.code == D::DiagnosticCode::unreachable_card)
-              out.diagnostics.push_back(diagnostic);
+  const auto add_target = [&](const Node& node) {
+    out.targets.push_back(node.path);
+    if (node.kind == CardType::Code) out.build_candidates.push_back(node.path);
+    out.diagnostics.append_range(node.diags);
+    out.diagnostics.append_range(node.exec_diags);
+  };
+  if (!propagate && !target.is_virtual) {
+    add_target(target);
+    out.starts.push_back(card);
     return out;
   }
-  // A Card further down that waits for all its inputs would never run without
-  // the ports nothing in this run feeds; a port something in this run feeds
-  // gets that value alone. Merge runs on what arrives.
-  std::set<size_t> given(starts.begin(), starts.end());
-  given.insert(seeds.begin(), seeds.end());
-  for (size_t i : targets) {
-    if (res.nodes[i].kind == CardType::Merge || given.count(i)) continue;
-    std::set<std::string> fed, saved;
-    for (const auto* edge : edges.incoming[i]) {
-      if (targets.contains(edge->from))
-        fed.insert(edge->to_port);
-      else if (!waits.contains(edge->from))
-        saved.insert(edge->to_port);
+
+  // A subgraph starts its inner sources and seeds its boundary inputs. Only
+  // propagation beyond the selected Card depends on the downstream wires.
+  enum class Role { outside, downstream, start, seed };
+  std::vector<Role> roles(res.nodes.size(), Role::outside);
+  std::vector<size_t> pending;
+  if (target.is_virtual) {
+    const auto inside = [&](size_t i) {
+      const auto& p = res.nodes[i].path;
+      return p.size() > card.size() &&
+             std::equal(card.begin(), card.end(), p.begin());
+    };
+    for (size_t i = 0; i < res.nodes.size(); ++i) {
+      const auto& node = res.nodes[i];
+      if (!inside(i) || node.is_virtual || node.kind == CardType::Draft)
+        continue;
+      pending.push_back(i);
+      if (node.input_edges.empty())
+        roles[i] = Role::start;
+      else if (std::ranges::any_of(res.incoming(i), [&](const Edge& edge) {
+                 return !inside(edge.from);
+               }))
+        roles[i] = Role::seed;
+      else
+        roles[i] = Role::downstream;
     }
-    for (const auto& port : fed) saved.erase(port);
-    if (!saved.empty())
-      out.joins.push_back({res.nodes[i].path, std::move(saved)});
+    if (pending.empty())
+      throw Failed(FailureKind::invalid_request,
+                   "the subgraph has no executable Cards",
+                   {{"card", path_key(card)}});
+  } else {
+    roles[t] = Role::start;
+    pending.push_back(t);
   }
+  if (propagate) {
+    for (size_t i = 0; i < pending.size(); ++i) {
+      for (const auto& edge : res.outgoing(pending[i])) {
+        const auto to = edge.to;
+        if (roles[to] != Role::outside ||
+            (target.is_virtual && res.nodes[to].kind == CardType::Draft))
+          continue;
+        roles[to] = Role::downstream;
+        pending.push_back(to);
+      }
+    }
+  }
+
+  const auto waits = find_draft_waiting(res);
+  for (auto i : pending)
+    if (i != t && waits[i]) roles[i] = Role::outside;
+
+  // Keep document order, independent of how we reached each Card.
+  out.targets.reserve(pending.size());
+  for (size_t i = 0; i < roles.size(); ++i) {
+    if (roles[i] == Role::outside) continue;
+    const auto& node = res.nodes[i];
+    add_target(node);
+    if (roles[i] == Role::start)
+      out.starts.push_back(node.path);
+    else if (roles[i] == Role::seed)
+      out.seeds.push_back(node.path);
+    else if (target.kind != CardType::Trigger && node.kind != CardType::Merge) {
+      // An executable input has exactly one producer. A partial run must
+      // supply each connected port whose producer is outside the plan.
+      std::set<std::string> saved;
+      for (const auto& edge : res.incoming(i))
+        if (roles[edge.from] == Role::outside && !waits[edge.from])
+          saved.insert(edge.to_port);
+      if (!saved.empty()) out.joins.push_back({node.path, std::move(saved)});
+    }
+  }
+  out.starts.append_range(out.seeds);
+  if (target.kind == CardType::Trigger && card.size() == 1)
+    for (size_t i = 0; i < roles.size(); ++i)
+      if (roles[i] == Role::outside)
+        for (const auto& diagnostic : res.nodes[i].diags)
+          if (diagnostic.code == D::DiagnosticCode::unreachable_card)
+            out.diagnostics.push_back(diagnostic);
   return out;
 }
 
@@ -2480,20 +2281,13 @@ std::string Scheduler::accept(DocumentPtr doc, const RunParams& p) {
   s.status.run_id = crypto::uuid4();
   // The run and its receipt commit together before any processing.
   svc_.history().write_sync([&](sql::Db& db) {
-    FBB b;
-    auto st = wire::run_status(b, s.status);
-    auto ra = R::CreateRunAccepted(b, b.CreateString(p.op_id), st, false);
-    auto rc = R::CreateOperationReceipt(
-        b, b.CreateString(p.op_id), R::ReceiptValue::RunAccepted, ra.Union());
-    b.Finish(rc);
-    receipt.assign(reinterpret_cast<const char*>(b.GetBufferPointer()),
-                   b.GetSize());
+    receipt = wire::run_receipt(p.op_id, s.status);
     History::insert_run(db, s);
     if (svc_.options().fault == "run_acceptance")
       throw sql::Error("injected: run acceptance write failed");
     History::put_receipt(db, p.op_id, "run", p.digest, receipt);
   });
-  svc_.server()->broadcast(status_note(s.status, true));
+  svc_.server()->broadcast(wire::status_note(s.status, true));
   ActiveReads reads{*s.status.run_id, {}};
   std::vector<const Node*> pending;
   for (const auto& path : plan.build_candidates)
@@ -2602,8 +2396,8 @@ auto Scheduler::finished(RunSummaryData sum, std::string record) -> void {
   }
   // The UIs see the run's views close before the run finishes.
   svc_.end_run_views(*sum.status.run_id);
-  svc_.server()->broadcast(status_note(sum.status, false));
-  svc_.server()->broadcast(finished_note(sum));
+  svc_.server()->broadcast(wire::status_note(sum.status, false));
+  svc_.server()->broadcast(wire::finished_note(sum));
   completions_.push_back(
       {std::move(done), std::move(sum.status), std::move(record)});
   finished_.notify_all();

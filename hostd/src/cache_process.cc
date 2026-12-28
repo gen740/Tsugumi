@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "tsugumi/rpc/peer_tls.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/process.hh"
 
@@ -24,16 +25,6 @@ constexpr int kReadyFd = 3;
 constexpr int kLifetimeFd = 4;
 constexpr auto kStartupTimeout = std::chrono::seconds(10);
 constexpr auto kStopTimeout = std::chrono::seconds(2);
-
-struct Fd {
-  explicit Fd(int descriptor) : value(descriptor) {}
-  ~Fd() {
-    if (value >= 0) ::close(value);
-  }
-  Fd(const Fd&) = delete;
-  auto operator=(const Fd&) -> Fd& = delete;
-  int value;
-};
 
 auto OpenPipe(int (&ends)[2]) -> void {
 #ifdef __linux__

@@ -17,35 +17,12 @@
 #include <utility>
 
 #include "journal.hh"
-#include "tsugumi/util/json.hh"
+#include "tsugumi/util/fd.hh"
+#include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/text.hh"
 
 namespace tsugumi::workerd {
 namespace {
-struct Fd {
-  int value = -1;
-  explicit Fd(int fd) : value(fd) {}
-  Fd(Fd&& other) noexcept : value(std::exchange(other.value, -1)) {}
-  auto operator=(Fd&&) -> Fd& = delete;
-  ~Fd() {
-    if (value >= 0) ::close(value);
-  }
-};
-
-struct JobJson {
-  schema::t::Field<"project_scope", schema::v::String> project_scope;
-  schema::t::Field<"job_id", schema::v::String> job_id;
-  schema::t::Field<"state", schema::v::String> state;
-  schema::t::Field<"bytes", schema::v::Uint64> bytes;
-  schema::t::Field<"last_written", schema::v::String> last_written;
-  schema::t::Field<"core_life_id", schema::v::String> core_life_id;
-  schema::t::Field<"reason", schema::v::String> reason;
-};
-struct ListJson {
-  schema::t::Field<"state_dir", schema::v::String> state_dir;
-  schema::t::Field<"jobs", schema::v::Array<schema::Obj<JobJson>>> jobs;
-};
-
 struct Entry {
   std::shared_ptr<Journal> journal;
   Sha256Hex scope;
@@ -165,36 +142,36 @@ auto reason(const Record& record, bool supervised, bool scratch)
   return {};
 }
 
-auto list_jobs(const stdfs::path& root, bool all) -> ListJson {
-  ListJson output;
-  *output.state_dir = root.string();
+auto list_jobs(const stdfs::path& root, bool all) -> std::vector<JobRow> {
+  std::vector<JobRow> output;
   for (const auto& [journal, scope, job] : entries(root)) {
-    JobJson row;
-    *row.project_scope = scope.view();
-    *row.job_id = job.view();
+    JobRow row;
+    row.project_scope = scope.view();
+    row.job_id = job.view();
     const bool supervised = supervisor_running(*journal, job);
     const auto disk = usage(journal->job_path(job));
     try {
       const auto record = journal->status(job);
       if (record.state == R::JobState::Released && !disk.scratch && !all)
         continue;
-      *row.state = text::lowercase(R::EnumNameJobState(record.state));
-      *row.core_life_id = record.core_life_id;
-      *row.reason = reason(record, supervised, disk.scratch);
+      row.state = text::lowercase(R::EnumNameJobState(record.state));
+      row.core_life_id = record.core_life_id;
+      row.reason = reason(record, supervised, disk.scratch);
     } catch (const std::exception& e) {
-      *row.state = "unreadable";
-      *row.reason = std::string("journal record is unreadable: ") + e.what();
+      row.state = "unreadable";
+      row.reason = std::string("journal record is unreadable: ") + e.what();
     }
-    *row.bytes = disk.bytes;
-    *row.last_written =
+    row.bytes = disk.bytes;
+    row.last_written =
         text::utc(std::chrono::sys_seconds{std::chrono::seconds{disk.written}});
-    output.jobs->push_back(std::move(row));
+    output.push_back(std::move(row));
   }
   return output;
 }
 
-auto print_jobs(const stdfs::path& root, const ListJson& output) -> int {
-  if (output.jobs->empty()) {
+auto print_jobs(const stdfs::path& root, const std::vector<JobRow>& output)
+    -> int {
+  if (output.empty()) {
     std::cout << "No job data in " << root.string() << '\n';
     return 0;
   }
@@ -202,12 +179,12 @@ auto print_jobs(const stdfs::path& root, const ListJson& output) -> int {
   constexpr auto kRow = "{:<13} {:<13} {:<12} {:>10}  {:<20}  {:<13} {}";
   std::println(kRow, "PROJECT", "JOB", "STATE", "SIZE", "LAST WRITTEN", "CORE",
                "WHY");
-  for (const auto& row : *output.jobs) {
+  for (const auto& row : output) {
     const auto core =
-        row.core_life_id->empty() ? "-" : row.core_life_id->substr(0, 12);
-    std::println(kRow, row.project_scope->substr(0, 12),
-                 row.job_id->substr(0, 12), *row.state, text::bytes(*row.bytes),
-                 *row.last_written, core, *row.reason);
+        row.core_life_id.empty() ? "-" : row.core_life_id.substr(0, 12);
+    std::println(kRow, row.project_scope.substr(0, 12),
+                 row.job_id.substr(0, 12), row.state, text::bytes(row.bytes),
+                 row.last_written, core, row.reason);
   }
   return 0;
 }
@@ -273,17 +250,22 @@ auto discard(const Entry& entry, bool active) -> JobRemoval {
 }  // namespace
 
 auto jobs_json(const stdfs::path& root, bool all) -> std::string {
-  return schema::encode(list_jobs(root, all));
+  std::vector<std::string> jobs;
+  for (const auto& row : list_jobs(root, all))
+    jobs.push_back(
+        json::Encode({{"project_scope", json::Quote(row.project_scope)},
+                      {"job_id", json::Quote(row.job_id)},
+                      {"state", json::Quote(row.state)},
+                      {"bytes", std::to_string(row.bytes)},
+                      {"last_written", json::Quote(row.last_written)},
+                      {"core_life_id", json::Quote(row.core_life_id)},
+                      {"reason", json::Quote(row.reason)}}));
+  return json::Encode({{"state_dir", json::Quote(root.string())},
+                       {"jobs", json::Encode(jobs)}});
 }
 
 auto job_rows(const stdfs::path& root) -> std::vector<JobRow> {
-  std::vector<JobRow> rows;
-  auto listed = list_jobs(root, false);
-  for (auto& row : *listed.jobs)
-    rows.push_back({std::move(*row.project_scope), std::move(*row.job_id),
-                    std::move(*row.state), std::move(*row.last_written),
-                    std::move(*row.reason), *row.bytes});
-  return rows;
+  return list_jobs(root, false);
 }
 
 auto remove_jobs(const stdfs::path& root, bool active,

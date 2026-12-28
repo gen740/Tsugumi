@@ -43,10 +43,11 @@ class Server {
   // window; otherwise they are dropped.
   auto close_view(ConnId conn, const std::string& session, bool deliver)
       -> void;
+  // The returned frame borrows the finished builder's buffer.
   static auto notification(flatbuffers::FlatBufferBuilder& b,
                            std::string_view subscription, uint64_t seq,
                            Tsugumi::RPC::NotificationPayload type,
-                           flatbuffers::Offset<void> value) -> std::string;
+                           flatbuffers::Offset<void> value) -> std::string_view;
   void broadcast(Note note);
   auto display(ConnId conn, const std::string& session, std::string bytes,
                std::function<void()> credit) -> void;

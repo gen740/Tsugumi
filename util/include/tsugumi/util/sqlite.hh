@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -31,7 +33,10 @@ class Stmt {
   Stmt(sqlite3* db, std::string_view sql);
   Stmt(const Stmt&) = delete;
   Stmt& operator=(const Stmt&) = delete;
-  Stmt(Stmt&& o) noexcept : db_(o.db_), s_(o.s_) { o.s_ = nullptr; }
+  Stmt(Stmt&& o) noexcept
+      : db_(o.db_), s_(o.s_), cached_(std::move(o.cached_)) {
+    o.s_ = nullptr;
+  }
   ~Stmt();
 
   Stmt& bind(int i, int64_t v);
@@ -68,8 +73,12 @@ class Stmt {
   std::string blob(int c) const;
 
  private:
+  friend class Db;
+  Stmt(sqlite3* db, const std::shared_ptr<sqlite3_stmt>& cached)
+      : db_(db), s_(cached.get()), cached_(cached) {}
   sqlite3* db_;
   sqlite3_stmt* s_ = nullptr;
+  std::shared_ptr<sqlite3_stmt> cached_;
 };
 
 class Db {
@@ -89,10 +98,14 @@ class Db {
   auto initialize(Schema schema, const std::vector<std::string>& discard = {},
                   MissingTables missing = MissingTables::Create) -> void;
   Stmt prepare(std::string_view sql) { return Stmt(db_, sql); }
+  // For frequently repeated SQL. Only idle statements are reused, with all
+  // bindings cleared. The cache belongs to this connection.
+  Stmt prepare_cached(std::string_view sql);
   int changes() const { return sqlite3_changes(db_); }
 
  private:
   sqlite3* db_ = nullptr;
+  std::map<std::string, std::shared_ptr<sqlite3_stmt>, std::less<>> statements_;
 };
 
 // BEGIN IMMEDIATE / COMMIT, rolls back on destruction without commit.

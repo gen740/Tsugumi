@@ -19,26 +19,12 @@ auto Readme(const std::map<std::string, std::string>& files,
   if (!files.contains(path)) return {};
   return readme::parse(files.at(path)).value_or(readme::Readme{});
 }
-auto Bytes(const std::string& raw) -> std::string {
-  if (raw.starts_with('"')) return json::String(raw);
-  if (raw.starts_with('{')) {
-    std::string out;
-    if (!crypto::base64_decode(json::Text(json::Object(raw), "base64"), out))
-      throw std::runtime_error("Invalid base64");
-    return out;
-  }
-  std::string out;
-  for (const auto& value : json::Array(raw))
-    out += static_cast<char>(json::UInt(value));
-  return out;
-}
 }  // namespace
 
 auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
                       const host::SaveRead& read,
                       const comments::ReserveComment& reserve,
                       const host::SourcePatches& patches) -> AgentSave {
-  const auto rev = json::Quote(std::to_string(base.revision));
   auto before = base.files;
   auto after = before;
   std::set<std::string> changed;
@@ -80,10 +66,7 @@ auto PrepareAgentSave(host::SavePlan plan, const host::SaveBase& base,
       } else if (auto patch = value.AsPatchSource()) {
         path = patch->path;
         if (!before.contains(path))
-          before[path] = Bytes(
-              json::Get(read("project_file_read",
-                             {{"path", json::Quote(path)}, {"at_rev", rev}}),
-                        "bytes"));
+          before[path] = host::ReadProjectSource(read, base, path);
         after[path] = patches.Project(before.at(path), *patch);
       } else if (auto remove = value.AsRemoveSource()) {
         path = remove->path;

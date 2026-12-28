@@ -65,6 +65,7 @@ std::string sha256_tree(
     std::map<std::string, HashedFile>* members = nullptr);
 void write_atomic(const stdfs::path& p, std::string_view data,
                   unsigned mode = 0644);
+void fsync_file(const stdfs::path& path, int access_mode);
 void fsync_dir(const stdfs::path& dir);
 void remove_file_durable(const stdfs::path& p);
 

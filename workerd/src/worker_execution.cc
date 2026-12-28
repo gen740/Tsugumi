@@ -11,6 +11,7 @@
 #include <system_error>
 
 #include "tsugumi/util/crypto.hh"
+#include "tsugumi/util/fd.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/workerd/artifact_id.hh"
 #include "tsugumi/workerd/protocol.hh"
@@ -21,24 +22,14 @@ namespace stdfs = std::filesystem;
 
 namespace {
 // Pin roots before Card code runs, then traverse relative to trusted handles.
-class StagingHandle {
- public:
-  StagingHandle(const stdfs::path& path, const char* location)
-      : fd_(::open(path.c_str(),
-                   O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {
-    if (fd_ < 0)
-      throw Failed(
-          FailureKind::output_invalid,
-          std::string("cannot open ") + location + " staging directory");
-  }
-  ~StagingHandle() { ::close(fd_); }
-  StagingHandle(const StagingHandle&) = delete;
-  auto get() const -> int { return fd_; }
-
- private:
-  int fd_;
-};
-
+auto open_staging(const stdfs::path& path, const char* location) -> int {
+  const int fd =
+      ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0)
+    throw Failed(FailureKind::output_invalid,
+                 std::string("cannot open ") + location + " staging directory");
+  return fd;
+}
 }  // namespace
 
 auto worker_disposition(bool reuse, bool alive, bool between_calls,
@@ -103,7 +94,7 @@ auto run_invocation(const ReleaseWorker& release_worker,
   try {
     worker.set_display(invocation.display);
     worker.set_view_control(invocation.view_control);
-    std::optional<StagingHandle> stage;
+    Fd stage;
     stdfs::path stage_path;
     if (!invocation.artifact_directory.empty()) {
       // Pin the trusted staging directory before Card code can change it.
@@ -113,7 +104,7 @@ auto run_invocation(const ReleaseWorker& release_worker,
       stdfs::permissions(stage_path,
                          stdfs::perms::owner_all | stdfs::perms::group_all |
                              stdfs::perms::others_all);
-      stage.emplace(stage_path, "artifact");
+      stage.value = open_staging(stage_path, "artifact");
     }
     std::optional<std::chrono::steady_clock::time_point> deadline;
     if (invocation.timeout_ms)
@@ -169,34 +160,34 @@ auto run_invocation(const ReleaseWorker& release_worker,
       }
     } clones;
     try {
-      if (!outcome.created.empty() && !stage)
+      if (!outcome.created.empty() && stage.value < 0)
         throw Failed(FailureKind::output_invalid, "unexpected artifact creation");
       auto budget = invocation.output_budget;
       // A fresh worker is retired before the run takes over its outputs.
       if (!outcome.created.empty() && !reuse) worker.terminate(true);
-      std::optional<StagingHandle> clones_handle;
+      Fd clones_handle;
       if (!outcome.created.empty() && clone) {
         // A sibling of the worker's staging: same volume, hidden from Cards.
         clones.path = worker.artifact_scratch().parent_path() / crypto::uuid4();
         stdfs::create_directory(clones.path);
-        clones_handle.emplace(clones.path, "artifact clone");
+        clones_handle.value = open_staging(clones.path, "artifact clone");
       }
       for (const auto& artifact : outcome.created) {
         const auto name = std::to_string(result.created.size());
         try {
           if (clone) {
-            fs::clone_staging_artifact(stage->get(), name, clones.path / name,
+            fs::clone_staging_artifact(stage.value, name, clones.path / name,
                                        budget);
-            fs::move_staging_artifact(clones_handle->get(), name,
+            fs::move_staging_artifact(clones_handle.value, name,
                                       invocation.artifact_directory / name,
                                       budget);
             // Clearing or retiring the worker removes whatever this cannot.
             try {
-              fs::remove_staging_artifact(stage->get(), name);
+              fs::remove_staging_artifact(stage.value, name);
             } catch (const std::system_error&) {
             }
           } else {
-            fs::move_staging_artifact(stage->get(), name,
+            fs::move_staging_artifact(stage.value, name,
                                       invocation.artifact_directory / name,
                                       budget);
           }

@@ -11,7 +11,7 @@
 #include "agent/helpers.hh"
 #include "host/enum_names.hh"
 #include "agent/presentation.hh"
-#include "agent/providers.hh"
+#include "agent/provider.hh"
 #include "agent/dispatch.hh"
 #include "agent/tools.hh"
 #include "agent/turns.hh"
@@ -153,12 +153,11 @@ TEST_F(ConversationStoreTest,
           "VALUES('','agent.fixturePort',?)")
       .bind_blob(1, {reinterpret_cast<const char*>(port.data()), port.size()})
       .run();
-  agent::Providers providers(gate, host::ProviderHostFor(home.db, settings));
-  providers.Configure(
-      "nested",
-      {.profile = "desktop",
-       .provider_id = Tsugumi::Service::ProviderId::fixture,
-       .model = "fixture"});
+  auto providers = host::ProviderHostFor(home.db, settings);
+  host::ConfigureProvider(home.db, "nested",
+                          {.profile = "desktop",
+                           .provider_id = Tsugumi::Service::ProviderId::fixture,
+                           .model = "fixture"});
   bool stopping = false;
   std::stop_source shutdown;
   host::Decisions decisions(gate, home.db, registry, stopping,
@@ -274,12 +273,11 @@ TEST_F(ConversationStoreTest,
           "VALUES('','agent.fixturePort',?)")
       .bind_blob(1, {reinterpret_cast<const char*>(port.data()), port.size()})
       .run();
-  agent::Providers providers(gate, host::ProviderHostFor(home.db, settings));
-  providers.Configure(
-      "failing",
-      {.profile = "desktop",
-       .provider_id = Tsugumi::Service::ProviderId::fixture,
-       .model = "fixture"});
+  auto providers = host::ProviderHostFor(home.db, settings);
+  host::ConfigureProvider(home.db, "failing",
+                          {.profile = "desktop",
+                           .provider_id = Tsugumi::Service::ProviderId::fixture,
+                           .model = "fixture"});
   bool stopping = false;
   std::stop_source shutdown;
   agent::Turns::Dependencies turn_dependencies;
@@ -477,7 +475,7 @@ TEST_F(ConversationStoreTest, TurnPreparationLoadsExclusionsWithoutTheGate) {
       "('b','project','/folder-b','b')");
   host::Credentials credentials{gate, home.db, {}};
   host::Settings settings(directory.path, credentials);
-  agent::Providers providers(gate, host::ProviderHostFor(home.db, settings));
+  auto providers = host::ProviderHostFor(home.db, settings);
   std::stop_source stop;
   bool stopping = false;
   int inspections = 0;

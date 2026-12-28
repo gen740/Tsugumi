@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <string>
 
-#include "fd.hh"
+#include "tsugumi/util/fd.hh"
 #include "journal.hh"
 #include "tsugumi/util/sha256_hex.hh"
 #include "tsugumi/workerd/protocol.hh"

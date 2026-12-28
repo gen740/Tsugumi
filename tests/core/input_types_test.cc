@@ -2,8 +2,6 @@
 
 #include <gtest/gtest.h>
 
-#include <algorithm>
-
 #include "agent/catalog.hh"
 #include "agent/context.hh"
 #include "test_document.hh"
@@ -65,8 +63,8 @@ auto Present(const Resolution& graph, const CardPath& card,
 TEST(InputTypes, PlainWireSchemasAndRouting) {
   const auto graph = Graph(
       R"([{"id":"src"},{"id":"dest"},{"id":"file"}])",
-      R"([{"from":{"card":"src","port":"out"},"to":{"card":"dest","port":"data"}},
-          {"from":{"card":"file","port":"out"},"to":{"card":"dest","port":"file"}}])",
+      R"([{"from":{"card":"file","port":"out"},"to":{"card":"dest","port":"file"}},
+          {"from":{"card":"src","port":"out"},"to":{"card":"dest","port":"data"}}])",
       {{"definitions/src/_card.json", test::card_json(R"({"type":"code"})")},
        {"definitions/src/_outputs.fbs", kSchema},
        {"definitions/file/_card.json", test::card_json(R"({"type":"code"})")},
@@ -117,8 +115,7 @@ TEST(InputTypes, DistinctUnnamedDraftEndsKeepTheirSourceTypes) {
     EXPECT_EQ(end.type->type, end.source->output("out")->type);
     sources.push_back(end.source->path.front());
   }
-  std::ranges::sort(sources);
-  EXPECT_EQ(sources, (CardPath{"other", "src"}));
+  EXPECT_EQ(sources, (CardPath{"src", "other"}));
   EXPECT_EQ(Present(*graph, {"draft"}).inputs.size(), 2u);
 }
 TEST(InputTypes, NestedBoundariesShareTheExecutableEndpointResolution) {

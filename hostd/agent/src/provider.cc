@@ -27,12 +27,12 @@ namespace {
 using json::Encode;
 using json::Quote;
 
-using Json = hosq::json::GenericDom<>;
+using Json = hosq::DomView;
 using Object = std::map<std::string, std::string>;
 constexpr size_t kMaxResponseBytes = 64u << 20;
 constexpr size_t kMaxEventBytes = 16u << 20;
 
-auto Parse(std::string_view text) -> Json { return schema::capture(text); }
+auto Parse(std::string_view text) -> hosq::Dom { return schema::capture(text); }
 
 auto FormEscape(std::string_view value) -> std::string {
   constexpr char hex[] = "0123456789ABCDEF";
@@ -51,61 +51,55 @@ auto FormEscape(std::string_view value) -> std::string {
   return out;
 }
 
-auto String(const Json& json, std::string_view pointer,
-            std::string fallback = {}) -> std::string {
-  if (!json[pointer].exists()) return fallback;
-  schema::v::String value;
-  if (json[pointer].decode_into(value))
-    throw ProviderError("invalid string in model response");
-  return value.value();
+template <class T>
+auto Field(Json json, std::string_view pointer, T fallback,
+           std::string_view type) -> T {
+  const auto field = schema::lookup(json, pointer);
+  if (!field.exists()) return fallback;
+  if (auto value = field.as<T>()) return std::move(*value);
+  throw ProviderError("invalid " + std::string(type) + " in model response");
 }
 
-auto Number(const Json& json, std::string_view pointer, uint64_t fallback = 0)
+auto String(Json json, std::string_view pointer, std::string fallback = {})
+    -> std::string {
+  return Field(json, pointer, std::move(fallback), "string");
+}
+
+auto Number(Json json, std::string_view pointer, uint64_t fallback = 0)
     -> uint64_t {
-  if (!json[pointer].exists()) return fallback;
-  schema::v::Uint64 value;
-  if (json[pointer].decode_into(value))
-    throw ProviderError("invalid number in model response");
-  return value.value();
+  return Field(json, pointer, fallback, "number");
 }
 
-auto Boolean(const Json& json, std::string_view pointer, bool fallback = false)
+auto Boolean(Json json, std::string_view pointer, bool fallback = false)
     -> bool {
-  if (!json[pointer].exists()) return fallback;
-  schema::v::Bool value;
-  if (json[pointer].decode_into(value))
-    throw ProviderError("invalid boolean in model response");
-  return value.value();
+  return Field(json, pointer, fallback, "boolean");
 }
 
-auto Raw(const Json& json, std::string_view pointer,
-         std::string fallback = "null") -> std::string {
-  return json[pointer].exists() ? std::string(json[pointer].source())
-                                : fallback;
+auto Raw(Json json, std::string_view pointer, std::string fallback = "null")
+    -> std::string {
+  const auto field = schema::lookup(json, pointer);
+  return field.exists() ? schema::text(field) : fallback;
 }
 
 // Error fields may be absent or null even when a useful message is present.
-auto ErrorString(const Json& json, std::string_view pointer,
-                 std::string fallback = {}) -> std::string {
-  return Raw(json, pointer).starts_with('"') ? String(json, pointer) : fallback;
+auto ErrorString(Json json, std::string_view pointer, std::string fallback = {})
+    -> std::string {
+  return schema::lookup(json, pointer)
+      .as<std::string>()
+      .value_or(std::move(fallback));
 }
 
-auto Items(const Json& json, std::string_view pointer = "")
-    -> std::vector<Json> {
-  if (!json[pointer].exists()) return {};
-  schema::v::Array<schema::Json> array;
-  if (json[pointer].decode_into(array))
-    throw ProviderError("invalid array in model response");
-  return array.value();
+auto Items(Json json, std::string_view pointer = "") -> hosq::DomArrayView {
+  return Field(json, pointer, hosq::DomArrayView{}, "array");
 }
 
-auto Members(const Json& json) -> Object {
-  schema::v::Mapping<schema::v::String, schema::Json> object;
-  if (json[""].decode_into(object))
+auto Members(Json json) -> Object {
+  if (!json.is<hosq::DomKind::Object>())
     throw ProviderError("invalid object in model response");
   Object result;
-  for (const auto& [key, value] : object.value())
-    result.emplace(key, schema::text(value));
+  json.for_each_pair([&](Json key, Json value) {
+    result.emplace(*key.as<std::string>(), schema::text(value));
+  });
   return result;
 }
 
@@ -118,28 +112,28 @@ auto Strings(const std::vector<std::string>& values) -> std::string {
 
 // Diagnostic text is never a raw response. Remove request strings, including
 // credentials and context that a provider might echo in an error message.
-auto RequestStrings(const Json& value, std::vector<std::string>& strings,
+auto RequestStrings(Json value, std::vector<std::string>& strings,
                     bool content = false, bool payload = false) -> void {
-  const auto raw = value[""].source();
-  if (raw.starts_with('{')) {
-    for (const auto& [key, child] : Members(value)) {
+  if (const auto object = value.as<hosq::DomObjectView>()) {
+    for (const auto& [member, child] : *object) {
+      const auto key = *member.as<std::string_view>();
       // Protocol labels (role, type, model, tool name) are metadata, not
       // context. Redacting them would obscure unrelated diagnostic words.
       if (!payload &&
           (key == "role" || key == "type" || key == "model" || key == "name"))
         continue;
-      RequestStrings(
-          Parse(child), strings,
-          content || key == "text" || key == "instructions" ||
-              key == "system" || key == "content" || key == "input" ||
-              key == "output" || key == "arguments" || key == "description",
-          payload || key == "arguments" ||
-              (key == "input" && Raw(value, "/type") == Quote("tool_use")));
+      RequestStrings(child, strings,
+                     content || key == "text" || key == "instructions" ||
+                         key == "system" || key == "content" ||
+                         key == "input" || key == "output" ||
+                         key == "arguments" || key == "description",
+                     payload || key == "arguments" ||
+                         (key == "input" &&
+                          value["type"].as<std::string_view>() == "tool_use"));
     }
-  } else if (raw.starts_with('[')) {
-    for (const auto& child : Items(value))
-      RequestStrings(child, strings, content, payload);
-  } else if (content && raw.starts_with('"')) {
+  } else if (auto items = value.as<hosq::DomArrayView>()) {
+    for (auto child : *items) RequestStrings(child, strings, content, payload);
+  } else if (content && value.is<hosq::DomKind::String>()) {
     const auto text = String(value, "");
     if (!text.empty()) strings.push_back(text);
     if (payload && (text.starts_with('{') || text.starts_with('['))) {
@@ -263,8 +257,7 @@ auto MessagesBody(const ProviderConfig& config, std::string_view system,
     if (!message.provider_content.empty() &&
         message.provider_api == ProviderAPI::AnthropicMessages) {
       // Preserve signed thinking and server-side tool results verbatim.
-      for (const auto& block : Items(Parse(message.provider_content)))
-        content.push_back(schema::text(block));
+      content = json::Array(message.provider_content);
     } else {
       for (const auto& block : message.content)
         content.push_back(AnthropicBlock(block));
@@ -327,8 +320,7 @@ auto ResponsesInput(const std::vector<Message>& messages, bool plan)
   for (const auto& message : messages) {
     if (message.role == "assistant" && !message.provider_content.empty() &&
         message.provider_api == ProviderAPI::OpenAIResponses) {
-      for (const auto& item : Items(Parse(message.provider_content)))
-        input.push_back(schema::text(item));
+      input.append_range(json::Array(message.provider_content));
       continue;
     }
     std::vector<std::string> text;
@@ -776,8 +768,7 @@ struct ModelStream {
   size_t terminal_output_length = 0;
   bool remote_error = false;
 
-  auto RecordItem(uint32_t index, const Json& item, std::string_view stage)
-      -> void {
+  auto RecordItem(uint32_t index, Json item, std::string_view stage) -> void {
     Object metadata{{"stage", Quote(stage)}, {"index", std::to_string(index)}};
     for (const auto* field : {"type", "name", "namespace", "call_id"}) {
       const auto value = Raw(item, "/" + std::string(field));
@@ -836,7 +827,7 @@ struct ModelStream {
       Responses(json, type);
   }
 
-  auto Anthropic(const Json& json, const std::string& type) -> void {
+  auto Anthropic(Json json, const std::string& type) -> void {
     const auto n = Number(json, "/index");
     if (n > 4096) throw ProviderError("too many model content blocks");
     const auto index = static_cast<uint32_t>(n);
@@ -884,8 +875,7 @@ struct ModelStream {
           block.citations.emplace();
           if (const auto initial = block.value.find("citations");
               initial != block.value.end())
-            for (const auto& item : Items(Parse(initial->second)))
-              block.citations->push_back(schema::text(item));
+            *block.citations = json::Array(initial->second);
         }
         block.citations->push_back(Raw(json, "/delta/citation", "{}"));
         Emit({A::EventKind::citation,
@@ -931,7 +921,7 @@ struct ModelStream {
     }
   }
 
-  auto Responses(const Json& json, const std::string& type) -> void {
+  auto Responses(Json json, const std::string& type) -> void {
     const auto n = Number(json, "/output_index");
     if (n > 4096) throw ProviderError("too many model output items");
     const auto index = static_cast<uint32_t>(n);
@@ -999,7 +989,7 @@ struct ModelStream {
       }
       finished = true;
     } else if (type == "response.failed" || type == "error") {
-      terminal_output = json["/response/output"].exists();
+      terminal_output = json["response"]["output"].exists();
       if (terminal_output) {
         output.clear();
         for (const auto& item : Items(json, "/response/output")) {
@@ -1062,7 +1052,7 @@ struct ModelStream {
           if (found != searches.end()) {
             auto& search = reply.message.content[found->second];
             const auto result = Parse(Raw(value, "/content", "[]"));
-            if (result["/error_code"].exists())
+            if (result["error_code"].exists())
               search.error = String(result, "/error_code");
             else {
               for (const auto& source : Items(result)) {
@@ -1162,27 +1152,24 @@ struct ModelStream {
       }
     }
     if (allocate_call && !reply.message.provider_content.empty()) {
-      auto original_blocks = Items(Parse(reply.message.provider_content));
-      std::vector<std::string> encoded;
+      auto original_blocks = json::Array(reply.message.provider_content);
       size_t next = 0;
       for (auto& block : reply.message.content) {
         if (block.type != "tool_use") continue;
         block.id = allocate_call();
         while (next < original_blocks.size()) {
-          auto item = Members(original_blocks[next]);
-          const auto kind = String(original_blocks[next], "/type");
+          auto item = json::Object(original_blocks[next]);
+          const auto kind = json::Text(item, "type");
           if (kind == "tool_use" || kind == "function_call") {
             item[kind == "tool_use" ? "id" : "call_id"] = Quote(block.id);
             if (kind == "function_call") item.erase("id");
-            original_blocks[next++] = Parse(Encode(item));
+            original_blocks[next++] = Encode(item);
             break;
           }
           ++next;
         }
       }
-      for (const auto& item : original_blocks)
-        encoded.push_back(schema::text(item));
-      reply.message.provider_content = json::Encode(encoded);
+      reply.message.provider_content = json::Encode(original_blocks);
     }
     return std::move(reply);
   }
@@ -1394,7 +1381,7 @@ auto RefreshCredential(const CredentialRefresh& request, std::stop_token stop)
     credential.refresh_token =
         String(json, "/refresh_token", request.refresh_token);
     credential.id_token = String(json, "/id_token");
-    credential.has_scope = json["/scope"].exists();
+    credential.has_scope = json["scope"].exists();
     credential.scope = String(json, "/scope");
     credential.expires_in = Number(json, "/expires_in", 3600);
     auto type = String(json, "/token_type", "Bearer");
@@ -1496,7 +1483,8 @@ auto SerializeMessages(const std::vector<Message>& messages) -> std::string {
 
 auto ParseMessages(std::string_view json) -> std::vector<Message> {
   std::vector<Message> messages;
-  for (const auto& item : Items(Parse(json))) {
+  const auto document = Parse(json);
+  for (auto item : Items(document)) {
     Message message;
     message.role = String(item, "/role");
     if (message.role != "user" && message.role != "assistant")
@@ -1504,7 +1492,7 @@ auto ParseMessages(std::string_view json) -> std::vector<Message> {
     message.display = String(item, "/display");
     message.note = String(item, "/note");
     message.context_summary = Boolean(item, "/contextSummary");
-    if (item["/providerContent"].exists()) {
+    if (item["providerContent"].exists()) {
       (void)Items(item, "/providerContent");
       message.provider_content = Raw(item, "/providerContent");
       message.provider_api = String(item, "/providerApi") == "openAIResponses"

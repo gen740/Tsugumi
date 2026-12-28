@@ -1,4 +1,5 @@
 #include "wire.hh"
+#include "server.hh"
 
 #include <flatbuffers/reflection.h>
 
@@ -10,6 +11,129 @@ extern const unsigned long tsugumi_rpc_bfbs_size;
 
 namespace tsugumi {
 namespace wire {
+
+static Note run_event_note(std::string run_id, auto body) {
+  Note n;
+  n.kind = Note::Kind::Run;
+  n.approx_bytes = 512;
+  n.build = std::make_shared<const Note::Build>(
+      [run_id = std::move(run_id), body = std::move(body)](FBB& b) {
+        const auto run = b.CreateString(run_id);
+        auto [type, value] = body(b, run);
+        auto ev = R::CreateRunEvent(b, run, type, value);
+        return std::make_pair(R::NotificationPayload::RunEvent, ev.Union());
+      });
+  return n;
+}
+
+Note status_note(const RunStatusData& s, bool accepted) {
+  return run_event_note(*s.run_id, [s, accepted](FBB& b, auto) {
+    auto st = run_status(b, s);
+    if (accepted)
+      return std::make_pair(R::RunEventValue::RunAcceptedEvent,
+                            R::CreateRunAcceptedEvent(b, st).Union());
+    return std::make_pair(R::RunEventValue::RunStatusChanged,
+                          R::CreateRunStatusChanged(b, st).Union());
+  });
+}
+
+Note card_note(InvocationSummaryData s) {
+  bool final = s.state == CardState::succeeded ||
+               s.state == CardState::failed ||
+               s.state == CardState::cancelled ||
+               s.state == CardState::skipped || s.state == CardState::blocked;
+  auto id = std::move(s.run_id);
+  std::string key;
+  // Progress may be collapsed to its latest state. Never collapse final states.
+  if (!final)
+    key = "card|" + id + "|" + path_key(s.card) + "|" +
+          std::to_string(s.invocation);
+  Note n = run_event_note(std::move(id), [s = std::move(s)](FBB& b, auto run) {
+    auto inv = invocation(b, s, run);
+    return std::make_pair(R::RunEventValue::RunCardChanged,
+                          R::CreateRunCardChanged(b, inv).Union());
+  });
+  n.coalesce_key = std::move(key);
+  return n;
+}
+
+Note timeline_note(const std::string& run_id, const CardPath& card,
+                   uint64_t inv, Phase phase, uint32_t lane, int64_t start,
+                   std::optional<int64_t> end) {
+  Note n = run_event_note(run_id, [=](FBB& b, auto) {
+    auto cp = path(b, card);
+    R::RunTimelineBuilder tb(b);
+    tb.add_card(cp);
+    tb.add_invocation(inv);
+    tb.add_phase(phase);
+    tb.add_lane(lane);
+    tb.add_start(start);
+    if (end) tb.add_end(*end);
+    return std::make_pair(R::RunEventValue::RunTimeline, tb.Finish().Union());
+  });
+  n.coalesce_key = "timeline|" + run_id + "|" + path_key(card) + "|" +
+                   std::to_string(int(phase));
+  return n;
+}
+
+Note checkpoint_note(const CheckpointData& c) {
+  return run_event_note(c.run_id, [c](FBB& b, auto) {
+    const auto reached = checkpoint(b, c);
+    return std::make_pair(R::RunEventValue::RunCheckpointReached,
+                          R::CreateRunCheckpointReached(b, reached).Union());
+  });
+}
+
+Note finished_note(const RunSummaryData& s) {
+  return run_event_note(*s.status.run_id, [s](FBB& b, auto) {
+    auto sum = run_summary(b, s);
+    return std::make_pair(R::RunEventValue::RunFinished,
+                          R::CreateRunFinished(b, sum).Union());
+  });
+}
+
+Note log_note(const LogEnd& e) {
+  Note n;
+  n.kind = Note::Kind::Log;
+  n.coalesce_key = "log|" + e.run_id + "|" + (e.card ? path_key(*e.card) : "") +
+                   "|" + (e.invocation ? std::to_string(*e.invocation) : "") +
+                   "|" + std::to_string(int(e.stream)) +
+                   (e.live ? "|live" : "");
+  n.approx_bytes = 256;
+  n.build = std::make_shared<const Note::Build>([e](FBB& b) {
+    auto run = b.CreateString(e.run_id);
+    auto card = e.card ? path(b, *e.card) : flatbuffers::Offset<D::CardPath>();
+    R::LogAvailableBuilder lb(b);
+    lb.add_run_id(run);
+    if (e.card) lb.add_card(card);
+    if (e.invocation) lb.add_invocation(*e.invocation);
+    lb.add_stream(e.stream);
+    lb.add_live(e.live);
+    if (e.end_offset) lb.add_end_offset(*e.end_offset);
+    return std::make_pair(R::NotificationPayload::LogAvailable,
+                          lb.Finish().Union());
+  });
+  return n;
+}
+
+Note batch_note(const RunBatchData& batch) {
+  return run_event_note(batch.run_id, [batch](FBB& b, auto) {
+    const auto data = run_batch(b, batch);
+    return std::make_pair(R::RunEventValue::RunBatchChanged,
+                          R::CreateRunBatchChanged(b, data).Union());
+  });
+}
+
+auto run_receipt(const std::string& op_id, const RunStatusData& status)
+    -> std::string {
+  FBB b;
+  const auto operation = b.CreateString(op_id);
+  const auto accepted =
+      R::CreateRunAccepted(b, operation, run_status(b, status), false);
+  b.Finish(R::CreateOperationReceipt(b, operation, R::ReceiptValue::RunAccepted,
+                                     accepted.Union()));
+  return {reinterpret_cast<const char*>(b.GetBufferPointer()), b.GetSize()};
+}
 
 CardPath card_arg(const D::CardPath* p, const char* field) {
   if (!p)
@@ -149,8 +273,10 @@ Off<R::RunStatus> run_status(FBB& b, const RunStatusData& s,
     return static_cast<uint64_t>(std::max<int64_t>(0, now - t));
   };
   std::vector<Off<R::ActiveInvocation>> cards;
+  cards.reserve(active.size());
   for (const auto& inv : active) {
     std::vector<Off<R::BuildActivity>> building;
+    building.reserve(inv.building.size());
     for (const auto& a : inv.building)
       building.push_back(R::CreateBuildActivity(b, b.CreateString(a.derivation),
                                                 since(a.start)));
@@ -211,13 +337,16 @@ auto checkpoint(FBB& b, const CheckpointData& c) -> Off<R::CheckpointReached> {
                                     body, sound);
 }
 
-Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
-  auto run = b.CreateString(s.run_id);
+Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s,
+                                     Off<flatbuffers::String> run) {
+  if (run.IsNull()) run = b.CreateString(s.run_id);
   auto card = path(b, s.card);
   auto f = s.failure ? failure(b, *s.failure) : Off<D::Failure>();
   std::vector<Off<R::WaitingInput>> waits;
+  waits.reserve(s.waiting.size());
   for (const auto& w : s.waiting) {
     std::vector<Off<R::UpstreamPort>> ups;
+    ups.reserve(w.upstream.size());
     for (const auto& u : w.upstream)
       ups.push_back(
           R::CreateUpstreamPort(b, path(b, u.card), b.CreateString(u.port)));
@@ -226,6 +355,7 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
   }
   auto wv = b.CreateVector(waits);
   std::vector<Off<R::StageTime>> stages;
+  stages.reserve(s.stages.size());
   for (const auto& st : s.stages) {
     R::StageTimeBuilder sb(b);
     sb.add_phase(st.phase);
@@ -303,6 +433,7 @@ Off<R::InvocationSummary> invocation(FBB& b, const InvocationSummaryData& s) {
 
 auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch> {
   std::vector<Off<R::RunBatchOutput>> outputs;
+  outputs.reserve(batch.outputs.size());
   for (const auto& output : batch.outputs)
     outputs.push_back(R::CreateRunBatchOutput(
         b, b.CreateString(output.port), output.count, output.execution_list));
@@ -310,6 +441,28 @@ auto run_batch(FBB& b, const RunBatchData& batch) -> Off<R::RunBatch> {
                            batch.invocation_count, batch.execution_list,
                            batch.complete, batch.failed,
                            b.CreateVector(outputs));
+}
+
+auto invocation_page(uint64_t request_id,
+                     const std::vector<InvocationSummaryData>& rows,
+                     const std::vector<RunBatchData>& batches,
+                     const std::string& cursor) -> std::string {
+  FBB b;
+  // A page belongs to one run. Encode its ID once for all records.
+  std::vector<Off<R::InvocationSummary>> records;
+  if (!rows.empty()) {
+    const auto run = b.CreateString(rows.front().run_id);
+    records.reserve(rows.size());
+    for (const auto& row : rows) records.push_back(invocation(b, row, run));
+  }
+  std::vector<Off<R::RunBatch>> groups;
+  groups.reserve(batches.size());
+  for (const auto& batch : batches) groups.push_back(run_batch(b, batch));
+  const auto next =
+      cursor.empty() ? Off<flatbuffers::String>() : b.CreateString(cursor);
+  const auto page = R::CreateInvocationPage(b, b.CreateVector(records), next,
+                                            b.CreateVector(groups));
+  return reply(b, request_id, R::ReplyPayload::InvocationPage, page.Union());
 }
 
 auto finish_reply(FBB& b, uint64_t request_id, R::ReplyPayload type,

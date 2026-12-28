@@ -124,6 +124,47 @@ def test_missing_output_skips_join_and_propagates(core_factory, project, tmp_pat
         assert collected(c, tmp_path / "replayed", replay, "collect") == []
 
 
+def test_failed_input_blocks_a_feedback_loop_and_keeps_each_missing_wire(core_factory, project, tmp_path):
+    c = core_factory(mocked_builds=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    graph.card("back", {"type": "merge", "inputs": [{"name": "in"}]})
+    graph.card("join", {"type": "merge", "inputs": [{"name": "loop"}, {"name": "entry"}]})
+    add_code(graph, tmp_path, "bad", inputs=["go"], outputs=NUMBER, values=[("unknown", b"bad")])
+    graph.connect("back", "out", "join", "loop").connect("join", "out", "back", "in")
+    graph.connect("start", "out", "bad", "go").connect("bad", "out", "join", "entry").save(c)
+
+    run, status = run_and_wait(c, "start")
+    assert status.state == RunState.failed
+    assert status.failure.kind == FailureKind.output_invalid
+    for card, missing in (("join", [("entry", "bad"), ("loop", "back")]), ("back", [("in", "join")])):
+        row, = records(c, run, card)
+        assert row.state == CardState.blocked
+        assert [(text(item.port), text(source.card.segments[0]), text(source.port))
+                for item in row.waitingInputs for source in item.upstream] == [
+                    (port, name, "out") for port, name in missing]
+
+
+def test_draft_wait_only_blocks_merges_without_another_source(core_factory, project):
+    c = core_factory().connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    graph.card("later", {"type": "draft"})
+    for name in ("all_wait", "ready"):
+        graph.card(name, {"type": "merge", "inputs": [{"name": "a"}, {"name": "b"}]})
+    graph.card("collect", {"type": "collect"})
+    graph.connect("start", "out", "later", None)
+    graph.connect("later", None, "all_wait", "a").connect("later", None, "all_wait", "b")
+    graph.connect("later", None, "ready", "a").connect("start", "out", "ready", "b")
+    graph.connect("all_wait", "out", "collect", "in").save(c)
+
+    plan = c.call("RunPlanRequest", card=path("start"))
+    assert [text(p.segments[0]) for p in plan.targets] == ["start", "ready", "collect"]
+    single = c.call("RunPlanRequest", card=path("all_wait"), propagate=False)
+    assert [text(p.segments[0]) for p in single.targets] == ["all_wait"]
+    with pytest.raises(RpcFailure) as failure:
+        c.call("RunPlanRequest", card=path("later"), propagate=False)
+    assert failure.value.kind == "invalid_request"
+
+
 def test_merge_forwards_heterogeneous_arrivals_unchanged(core_factory, project, tmp_path):
     c = core_factory(mocked_builds=True).connect()
     graph = Project(project).card("start", {"type": "trigger"})
@@ -189,6 +230,39 @@ def test_merge_still_enforces_max_runs(core_factory, project):
     assert status.state == RunState.failed
     assert status.failure.kind == FailureKind.execution_limit
     assert [row.state for row in records(c, run, "merge")] == [CardState.succeeded, CardState.failed]
+
+
+@pytest.mark.parametrize("feedback", [False, True])
+def test_full_queue_waits_for_a_skipped_join_or_reports_a_stall(core_factory, project, tmp_path, feedback):
+    c = core_factory(mocked_builds=True).connect()
+    graph = Project(project).card("start", {"type": "trigger"})
+    # With one slot, the earlier Merge fills the join's queue before the
+    # later source gets its turn. It must then resume when the join closes.
+    ports = [f"p{i}" for i in range(24)]
+    graph.card("burst", {"type": "merge", "maxRuns": len(ports),
+                         "inputs": [{"name": p} for p in ports]})
+    for port in ports:
+        graph.connect("start", "out", "burst", port)
+    add_code(graph, tmp_path, "join", inputs=["stream", "other"], outputs=NUMBER)
+    graph.connect("burst", "out", "join", "stream")
+    if feedback:
+        graph.connect("join", "out", "join", "other")
+    else:
+        add_code(graph, tmp_path, "absent", inputs=["go"], outputs=NUMBER)
+        graph.connect("start", "out", "absent", "go").connect("absent", "out", "join", "other")
+    graph.save(c)
+
+    run, status = run_and_wait(c, "start", concurrency=1)
+    burst = records(c, run, "burst")
+    if feedback:
+        assert status.state == RunState.failed
+        assert status.failure.kind == FailureKind.execution_limit
+        assert "join.stream" in text(status.failure.diagnostic)
+        assert 0 < len(burst) < len(ports)
+    else:
+        assert status.state == RunState.succeeded
+        assert len(burst) == len(ports)
+    assert [row.state for row in records(c, run, "join")] == [CardState.skipped]
 
 
 @pytest.mark.parametrize("reuse", [False, True])

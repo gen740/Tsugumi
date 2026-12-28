@@ -14,12 +14,18 @@ def test_history_write_failure_fails_the_run(tmp_path, core_factory):
     """A run cannot succeed when its invocation record could not be saved,
     and the invocation that ran stays in the history as a failure."""
     root = tmp_path / "p"
-    write(root, defs={"start": {"type": "trigger"}}, cards=[card("src", "start")], conns=[])
+    write(root, defs={"start": {"type": "trigger"},
+                      "sink": {"type": "merge", "inputs": [{"name": "x"}]}},
+          cards=[card("src", "start"), card("dst", "sink")],
+          conns=[conn("src", "out", "dst", "x")])
     d = core_factory(project_root=root, fault="invocation_record")
     c = d.connect()
     _, st = run_and_wait(c, "src")
     assert st.state == RunState.failed
     assert st.failure.kind == FailureKind.persistence_failed
+    rows = c.call("RunLatestInvocationsRequest", runId=text(st.runId)).records
+    assert not any(text(row.card.segments[0]) == "dst" and row.startedAt is not None
+                   for row in rows)
     page = c.call("RunInvocationsRequest", runId=text(st.runId), card=path("src"))
     record, = page.records
     assert record.state == CardState.failed

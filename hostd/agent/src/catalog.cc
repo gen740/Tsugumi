@@ -251,15 +251,13 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
 // and byte vectors as UTF-8 strings or base64. The reflected field supplies
 // the exact wire type at this boundary, including inside nested unions.
 namespace F = flatbuffers;
-using Dom = hosq::json::GenericDom<>;
+using Dom = hosq::DomView;
 
-template <class Shape>
-auto Decode(const Dom& value, std::string_view field) {
-  Shape shape;
-  if (const auto error = schema::decode(value, shape))
-    throw host::Failure(FailureCode::invalid_request,
-                        std::string(field) + ": " + error->message);
-  return std::move(shape.value());
+template <class T>
+auto Decode(Dom value, std::string_view field) -> T {
+  if (auto result = value.as<T>()) return std::move(*result);
+  throw host::Failure(FailureCode::invalid_request,
+                      std::string(field) + ": wrong JSON type");
 }
 
 template <class Visit>
@@ -293,16 +291,13 @@ auto Scalar(reflection::BaseType type, Visit visit) -> decltype(auto) {
 }
 
 template <class T>
-auto Number(const Dom& value, reflection::BaseType type, int enum_index,
+auto Number(Dom value, reflection::BaseType type, int enum_index,
             const reflection::Field& field) -> T {
   if (type == reflection::Bool)
-    return static_cast<T>(Decode<schema::v::Bool>(value, field.name()->string_view()));
-  const auto raw = value[""].source();
-  const bool quoted = raw.starts_with('"');
-  const auto text =
-      quoted ? Decode<schema::v::String>(value, field.name()->string_view())
-             : std::string(raw);
-  if (enum_index >= 0 && quoted) {
+    return static_cast<T>(Decode<bool>(value, field.name()->string_view()));
+  const auto string = value.as<std::string>();
+  const auto text = string ? *string : schema::text(value);
+  if (enum_index >= 0 && string) {
     std::string choices;
     for (const auto* entry : *Schema().enums()->Get(enum_index)->values()) {
       if (!entry->value()) continue;
@@ -323,22 +318,20 @@ auto Number(const Dom& value, reflection::BaseType type, int enum_index,
 }
 
 auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
-                const Dom& input, std::string_view input_name)
-    -> F::Offset<void>;
+                Dom input, std::string_view input_name) -> F::Offset<void>;
 
 auto WriteVector(F::FlatBufferBuilder& builder, const reflection::Field& field,
-                 const Dom& input) -> F::Offset<void> {
+                 Dom input) -> F::Offset<void> {
   const auto& type = *field.type();
   const auto name = field.name()->string_view();
   if (IsByteBuffer(type.element(), type.index()) &&
-      !input[""].source().starts_with('[')) {
+      !input.is<hosq::DomKind::Array>()) {
     std::string bytes;
-    if (input[""].source().starts_with('"'))
-      bytes = Decode<schema::v::String>(input, name);
+    if (input.is<hosq::DomKind::String>())
+      bytes = Decode<std::string>(input, name);
     else {
-      schema::v::String encoded;
-      if (input["/base64"].decode_into(encoded) ||
-          !crypto::base64_decode(encoded.value(), bytes))
+      const auto encoded = input["base64"].as<std::string_view>();
+      if (!encoded || !crypto::base64_decode(*encoded, bytes))
         throw host::Failure(FailureCode::invalid_request,
                             field.name()->str() + ": invalid base64");
     }
@@ -347,15 +340,14 @@ auto WriteVector(F::FlatBufferBuilder& builder, const reflection::Field& field,
                       bytes.size())
         .Union();
   }
-  const auto items = Decode<schema::v::Array<schema::Json>>(input, name);
+  const auto items = Decode<hosq::DomArrayView>(input, name);
   if (type.element() == reflection::String ||
       type.element() == reflection::Obj) {
     std::vector<F::Offset<void>> offsets;
     for (const auto& item : items) {
       if (type.element() == reflection::String)
         offsets.push_back(
-            builder.CreateString(Decode<schema::v::String>(item, name))
-                .Union());
+            builder.CreateString(Decode<std::string>(item, name)).Union());
       else
         offsets.push_back(WriteTable(
             builder, *Schema().objects()->Get(type.index()), item, name));
@@ -396,14 +388,12 @@ auto WriteEditorDocument(F::FlatBufferBuilder& builder,
 }
 
 auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
-                const Dom& input, std::string_view input_name)
-    -> F::Offset<void> {
-  const auto fields =
-      Decode<schema::v::Mapping<schema::v::String, schema::Json>>(input,
-                                                                  input_name);
-  std::map<std::string, const Dom*> members;
+                Dom input, std::string_view input_name) -> F::Offset<void> {
+  const auto fields = Decode<hosq::DomObjectView>(input, input_name);
+  std::map<std::string, Dom> members;
   const auto owner = object.name()->string_view();
-  for (const auto& [key, value] : fields) {
+  for (const auto& [member, value] : fields) {
+    const auto key = *member.as<std::string>();
     const auto* field = key.contains('\0')
                             ? nullptr
                             : object.fields()->LookupByKey(key.c_str());
@@ -424,8 +414,9 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
       field = *found;
     }
     // An explicit null must not select an RPC boolean default (e.g. propagate).
-    if (field->type()->base_type() == reflection::Bool || value[""].source() != "null")
-      members.emplace(field->name()->str(), &value);
+    if (field->type()->base_type() == reflection::Bool ||
+        !value.is<hosq::DomKind::Null>())
+      members.emplace(field->name()->str(), value);
   }
   bool keep_comments = false;
   std::vector<std::pair<F::voffset_t, F::Offset<void>>> offsets;
@@ -441,12 +432,11 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
       continue;
     }
     const auto& type = *field->type();
-    const auto& value = *it->second;
+    const auto& value = it->second;
     F::Offset<void> offset;
     switch (type.base_type()) {
       case reflection::String:
-        offset = builder.CreateString(Decode<schema::v::String>(value, name))
-                     .Union();
+        offset = builder.CreateString(Decode<std::string>(value, name)).Union();
         break;
       case reflection::Vector:
         offset = WriteVector(builder, *field, value);
@@ -457,7 +447,7 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
           offset = WriteTable(builder, child, value, name);
           break;
         }
-        const auto text = Decode<schema::v::String>(value, editor);
+        const auto text = Decode<std::string>(value, editor);
         if (name == "comments" && text.empty() &&
             object.fields()->LookupByKey("keep_comments")) {
           keep_comments = true;
@@ -466,8 +456,7 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
         const auto id = members.find("id");
         offset = WriteEditorDocument(
             builder, child, name, text,
-            id == members.end() ? ""
-                                : Decode<schema::v::String>(*id->second, "id"));
+            id == members.end() ? "" : Decode<std::string>(id->second, "id"));
         break;
       }
       case reflection::Union: {
@@ -476,7 +465,7 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
         if (tag == members.end())
           throw host::Failure(FailureCode::invalid_request, "Missing " + key);
         const auto n =
-            Number<uint8_t>(*tag->second, reflection::UType, type.index(),
+            Number<uint8_t>(tag->second, reflection::UType, type.index(),
                             *object.fields()->LookupByKey(key.c_str()));
         const auto* member =
             Schema().enums()->Get(type.index())->values()->LookupByKey(n);
@@ -501,7 +490,7 @@ auto WriteTable(F::FlatBufferBuilder& builder, const reflection::Object& object,
     if (F::IsScalar(type.base_type()))
       Scalar(type.base_type(), [&]<class T> {
         const T number =
-            Number<T>(*value, type.base_type(), type.index(), field);
+            Number<T>(value, type.base_type(), type.index(), field);
         if (type.base_type() == reflection::UType && number != 0 &&
             !members.contains(
                 name.substr(0, name.size() - std::string_view("_type").size())))
@@ -1164,11 +1153,10 @@ auto EncodeProjectRequest(std::string_view name, std::string_view arguments,
   const auto& object =
       *Schema().objects()->Get((*found)->union_type()->index());
   F::FlatBufferBuilder builder;
-  Dom input;
-  if (const auto error = input.assign(arguments))
-    throw host::Failure(
-        FailureCode::invalid_request,
-        std::string(name) + ": " + schema::detail::describe(error));
+  hosq::Dom input;
+  if (const auto error = schema::parse(arguments, input))
+    throw host::Failure(FailureCode::invalid_request,
+                        std::string(name) + ": " + error->message);
   const auto value = WriteTable(builder, object, input, name);
   namespace H = Tsugumi::Host;
   namespace R = Tsugumi::RPC;
@@ -1198,7 +1186,7 @@ auto Catalog::HostReply(std::string_view bytes) const -> std::string {
   SchemaScope scope(true);
   return Reply(bytes);
 }
-auto Catalog::Reply(std::string_view bytes) const -> std::string {
+auto Catalog::Reply(std::string_view bytes) -> std::string {
   namespace H = Tsugumi::Host;
   namespace R = Tsugumi::RPC;
   const auto encode = [&](const auto* reply) {

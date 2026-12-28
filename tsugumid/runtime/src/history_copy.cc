@@ -58,18 +58,6 @@ auto holds(const stdfs::path& database, const std::string& mark) -> bool {
              .step();
 }
 
-auto sync_file(const stdfs::path& path) -> void {
-  const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) throw std::system_error(errno, std::generic_category(), path);
-  int result;
-  do {
-    result = ::fsync(fd);
-  } while (result < 0 && errno == EINTR);
-  const int error = errno;
-  ::close(fd);
-  if (result < 0) throw std::system_error(error, std::generic_category(), path);
-}
-
 // A database file's companions belong to the file they were made for.
 auto remove_companions(const stdfs::path& database) -> void {
   for (const auto* suffix : {"-wal", "-shm", "-journal"})
@@ -86,7 +74,7 @@ auto write(const stdfs::path& database, const stdfs::path& target) -> void {
     sql::Db source(database.string());
     source.prepare("VACUUM INTO ?").bind(1, writing.string()).run();
   }
-  sync_file(writing);
+  fs::fsync_file(writing, O_RDONLY);
   remove_companions(target);
   stdfs::rename(writing, target);
   fs::fsync_dir(target.parent_path());

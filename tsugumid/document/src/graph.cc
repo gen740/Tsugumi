@@ -24,6 +24,13 @@ namespace tsugumi {
 using types::PortType;
 using types::TypeRef;
 
+auto Resolution::input_edge(size_t node, const std::string& port) const
+    -> const Edge* {
+  auto wires = incoming(node);
+  const auto it = std::ranges::lower_bound(wires, port, {}, &Edge::to_port);
+  return it != wires.end() && (*it).to_port == port ? &*it : nullptr;
+}
+
 auto Resolution::endpoint(const CardPath& card, const std::string& port,
                           bool output) const
     -> std::optional<std::pair<size_t, std::string>> {
@@ -157,8 +164,7 @@ auto Resolution::merge_candidates(size_t node, const std::string& port) const
     const auto merge = pending.back();
     pending.pop_back();
     if (!visited.insert(merge).second) continue;
-    for (const auto& edge : edges) {
-      if (edge.to != merge) continue;
+    for (const auto& edge : incoming(merge)) {
       const auto& producer = nodes[edge.from];
       if (passes(producer.kind)) {
         pending.push_back(edge.from);
@@ -222,9 +228,6 @@ class Builder {
       res_->nix_path.push_back({entry->name()->str(), entry->url()->str()});
     scope(doc_.project(), "", {}, 0);
     connect_all();
-    res_->incoming.resize(res_->nodes.size());
-    for (const auto& edge : res_->edges)
-      res_->incoming[edge.to].emplace(edge.to_port, edge.from);
     resolve_types();
     check_checkpoints();
     resolve_boundary_types();
@@ -628,7 +631,19 @@ class Builder {
                                     "to combine arrivals"));
         continue;
       }
+      sn.output_edges.push_back(res_->edges.size());
+      dn.input_edges.push_back(res_->edges.size());
       res_->edges.push_back({src->first, src->second, dst->first, dst->second});
+    }
+    for (auto& node : res_->nodes) {
+      if (node.input_edges.size() > 1)
+        std::ranges::stable_sort(
+            node.input_edges, {},
+            [&](size_t i) -> const auto& { return res_->edges[i].to_port; });
+      if (node.output_edges.size() > 1)
+        std::ranges::stable_sort(
+            node.output_edges, {},
+            [&](size_t i) -> const auto& { return res_->edges[i].from_port; });
     }
     check_trigger_paths(next);
   }
@@ -758,15 +773,12 @@ class Builder {
 
   auto resolve_nix_exports() -> void {
     const size_t count = res_->nodes.size();
-    std::vector<std::vector<size_t>> outgoing(count);
-    for (const auto& edge : res_->edges)
-      outgoing[edge.from].push_back(edge.to);
     std::vector<bool> visited(count);
     std::vector<size_t> order;
     const auto finish = [&](auto&& self, size_t node) -> void {
       if (visited[node]) return;
       visited[node] = true;
-      for (auto next : outgoing[node]) self(self, next);
+      for (const auto& edge : res_->outgoing(node)) self(self, edge.to);
       order.push_back(node);
     };
     for (size_t node = 0; node < count; ++node) finish(finish, node);
@@ -776,8 +788,8 @@ class Builder {
     const auto assign = [&](auto&& self, size_t node, size_t group) -> void {
       if (component[node] != count) return;
       component[node] = group;
-      for (const auto& [_, source] : res_->incoming[node])
-        self(self, source, group);
+      for (const auto& edge : res_->incoming(node))
+        self(self, edge.from, group);
     };
     for (auto node : order | std::views::reverse) assign(assign, node, node);
 
@@ -813,7 +825,8 @@ class Builder {
       auto& node = res_->nodes[index];
       std::vector<Exposed> wires;
       std::vector<std::set<CardPath>> owns;
-      for (const auto& [_, source] : res_->incoming[index]) {
+      for (const auto& edge : res_->incoming(index)) {
+        const auto source = edge.from;
         wires.push_back(carried(index, source));
         owns.push_back(component[index] == component[source]
                            ? std::set<CardPath>{}

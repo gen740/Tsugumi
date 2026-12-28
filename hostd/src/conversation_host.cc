@@ -44,6 +44,16 @@ auto ConversationHostFor(sql::Db& db, ProjectRegistry& registry)
   return out;
 }
 
+auto ConfigureProvider(sql::Db& db, const std::string& id,
+                       const Tsugumi::Service::ProviderSelectionT& selection)
+    -> void {
+  db.prepare("INSERT OR REPLACE INTO providers VALUES(?,?)")
+      .bind(1, id)
+      .bind_blob(2,
+                 flat::encode<Tsugumi::Service::ProviderSelection>(selection))
+      .run();
+}
+
 auto ProviderHostFor(sql::Db& db, Settings& settings) -> agent::ProviderHost {
   namespace S = Tsugumi::Service;
   agent::ProviderHost out;
@@ -52,13 +62,6 @@ auto ProviderHostFor(sql::Db& db, Settings& settings) -> agent::ProviderHost {
     q.bind(1, id);
     if (!q.step()) return {};
     return flat::decode<S::ProviderSelection>(q.blob(0)).value();
-  };
-  out.configure = [&db](const std::string& id,
-                        const S::ProviderSelectionT& selection) {
-    auto q = db.prepare("INSERT OR REPLACE INTO providers VALUES(?,?)");
-    q.bind(1, id)
-        .bind_blob(2, flat::encode<S::ProviderSelection>(selection))
-        .run();
   };
   out.resolve = [&settings](const S::ProviderSelectionT& selection) {
     return settings.Resolve(selection);
