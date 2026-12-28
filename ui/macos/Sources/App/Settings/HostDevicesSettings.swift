@@ -13,6 +13,10 @@ struct HostDevicesSettings: View {
   @State private var devices: Tsugumi_Host_HostDevicesT?
   private var edit = HostBindingEdit()
 
+  init(session: ProjectSession) {
+    self.session = session
+  }
+
   private var declarations: [JSONValue] {
     session.hostDeclarations("devices", scope: scope)
   }

@@ -29,6 +29,10 @@ struct HostPathsSettings: View {
   @State private var bindings: Tsugumi_Host_HostPathBindingsT?
   private var edit = HostBindingEdit()
 
+  init(session: ProjectSession) {
+    self.session = session
+  }
+
   private var declarations: [JSONValue] {
     session.hostDeclarations("hostPaths", scope: scope)
   }
