@@ -233,7 +233,7 @@ struct WindowReader: NSViewRepresentable {
   func updateNSView(_ v: Probe, context: Context) { v.onWindow = onWindow }
 }
 
-/// A project's other windows (a Card's settings, a child workflow, the chat)
+/// A project's other windows (a Card's settings, a child workflow)
 /// close when it closes: what they show is gone with its connection.
 struct ClosesWithProject: ViewModifier {
   let session: ProjectSession?

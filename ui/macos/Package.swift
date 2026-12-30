@@ -35,7 +35,7 @@ let package = Package(
     // Terminal emulator of the project terminal (UI only). 1.11.2: later
     // versions need the Metal Toolchain (an Xcode download) for their shaders.
     .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.11.2"),
-    // Markdown and TeX math in chat replies, notes and Cards (UI only, native drawing).
+    // Markdown and TeX math in notes and Cards (UI only, native drawing).
     .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.7.3"),
     .package(url: "https://github.com/mgriebling/SwiftMath.git", exact: "1.7.3"),
   ],

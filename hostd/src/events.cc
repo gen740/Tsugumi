@@ -18,8 +18,6 @@ auto HostEvents::Publish(const std::string& bytes) -> void {
 auto HostEvents::Disconnected(ConnId connection) -> void {
   std::lock_guard lock(mutex);
   principals.erase(connection);
-
-  // Connection lifetime never cancels a core-owned conversation.
 }
 
 auto HostEvents::HostDisconnected(ConnId connection) -> void {

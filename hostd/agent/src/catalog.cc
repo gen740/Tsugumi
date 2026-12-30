@@ -10,7 +10,7 @@
 #include <optional>
 #include <set>
 
-#include "agent/runtime.hh"
+#include "agent/tool_types.hh"
 #include "agent/shared_catalog.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
@@ -58,8 +58,7 @@ auto Name(std::string name) -> std::string {
   return out;
 }
 
-// Shared JSON keeps readable indentation on disk. Provider request builders
-// embed schemas verbatim, so remove formatting outside JSON strings once here.
+// MCP embeds schemas verbatim. Strip indentation once when loading them.
 auto CompactSchema(std::string_view raw) -> std::string {
   std::string out;
   bool quoted = false, escaped = false;
@@ -233,7 +232,7 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   // How much of the snapshot a model reads (tool_views.hh).
   if (object.name()->str() == "Tsugumi.RPC.ProjectInspectRequest")
     properties["sections"] =
-        R"({"type":"array","items":{"type":"string","enum":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]},"description":"Default: first seven."})";
+        R"({"type":"array","items":{"type":"string","enum":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]},"description":"Defaults to all except layout and definitions."})";
   if (object.name()->str() == "Tsugumi.RPC.CardIdRequest") {
     properties.erase("stem");
     properties["name"] =
@@ -715,17 +714,17 @@ Catalog::Catalog() {
         }
       if (tool.spec.name == "project_shell")
         tool.spec.description =
-            "Run bash in the project VM (staged copy; exit 0 saves atomically; "
-            "trackedPaths files are read-only and not saved). "
-            "Attached: attached/<sha256[:16]>/; scratch/ persists. "
-            "Extra tools: `nix shell nixpkgs#<pkg> -c <cmd>`.";
+            "Bash in a staged project VM. Exit 0 saves edits atomically. "
+            "trackedPaths are read-only. scratch/ persists. "
+            "See attached/<sha256[:16]>/. Use nix shell nixpkgs#<pkg> -c <cmd> "
+            "for extra tools, runs/probe for saved inputs.";
       if (tool.spec.name == "card_id")
         tool.spec.description =
             "Reserve a new permanent Card id derived from name; returns id. "
             "project_path: externals/<id>; omitted means the root.";
       if (tool.spec.name == "project_inspect")
         tool.spec.description =
-            "Read project revision and selected sections.";
+            "Read selected sections and current rev for base_rev.";
       if (tool.spec.name == "run_record")
         tool.spec.description +=
             " Values are decoded to JSON.";
@@ -746,12 +745,19 @@ Catalog::Catalog() {
       if (tool.spec.name == "project_save")
         tool.spec.description +=
             " " + (settings.saveNote() ? settings.saveNote()->str() : "");
-      if (tool.spec.name == "probe") {
+      if (tool.spec.name == "probe" || tool.spec.name == "run_plan") {
         auto schema = json::Object(tool.spec.input_schema);
         auto fields = json::Object(schema.at("properties"));
         fields["card"] = R"({"type":"string"})";
         schema["properties"] = json::Encode(fields);
-        schema["required"] = R"(["base_rev","card","run_id","script"])";
+        if (tool.spec.name == "probe") {
+          schema["required"] = R"(["base_rev","card","run_id","script"])";
+          tool.spec.description +=
+              " parameter_changes compares saved_json with current_json.";
+        } else {
+          tool.spec.description +=
+              " With from_run, propagation defaults to false. Otherwise true.";
+        }
         tool.spec.input_schema = json::Encode(schema);
       }
       if (tool.spec.name == "run" || tool.spec.name == "run_status") {
@@ -772,11 +778,11 @@ Catalog::Catalog() {
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "workflow runs fresh from the root trigger. experiment "
-                   "reuses matching outputs, or runs card fresh. Only connected "
-                   "inputs need history (from_run defaults to latest, invocation to last). "
-                   "Only propagate:true continues downstream."
-                 : "Get status of run_id, active run, or latest run.") +
+                 ? "Start at the root with workflow (fresh) or experiment "
+                   "(allow reuse). In experiment, card starts one Code Card "
+                   "fresh. Only wired inputs need history (from_run defaults to latest)."
+                 : "Follow a Run by full run_id. Omit for the active or latest "
+                   "Run. uses_partial_result indicates actual reuse.") +
             std::string(" ") + settings.runWait()->description()->str();
       }
       tool.mutating = OwnOperationId(object);
@@ -789,7 +795,7 @@ Catalog::Catalog() {
       const auto name = tool->name()->str();
       if (Find(name)) throw std::runtime_error("duplicate host tool: " + name);
       tools_.push_back({{name, tool->description()->str(),
-                         CompactSchema(SharedToolSchema(name))},
+                         SharedToolSchema(name)},
                         name,
                         false,
                         tool->mutating(),
@@ -797,53 +803,6 @@ Catalog::Catalog() {
     }
   for (auto& tool : tools_)
     tool.spec.input_schema = CompactSchema(tool.spec.input_schema);
-  const std::vector<std::string> editing{
-      "project_edit",         "project_connect", "project_make_subgraph",
-      "project_layout",       "project_delete_cards", "project_copy",
-      "project_save"};
-  auto rank = [&](const CatalogTool& tool) {
-    return std::find(editing.begin(), editing.end(), tool.spec.name) -
-           editing.begin();
-  };
-  std::stable_sort(tools_.begin(), tools_.end(),
-                   [&](const auto& a, const auto& b) {
-                     const auto ar = rank(a), br = rank(b);
-                     if (ar == static_cast<decltype(ar)>(editing.size()))
-                       return br != static_cast<decltype(br)>(editing.size());
-                     if (br == static_cast<decltype(br)>(editing.size()))
-                       return false;
-                     return ar < br;
-                   });
-}
-
-auto Catalog::AllSpecs() const -> std::vector<ToolSpec> {
-  std::vector<ToolSpec> specs;
-  for (const auto& tool : tools()) specs.push_back(tool.spec);
-  specs.push_back(
-      {"demo_list",
-       "List bundled demos with their paths, names and descriptions.",
-       R"({"type":"object","properties":{},"additionalProperties":false})"});
-  specs.push_back(
-      {"demo_read",
-       "Read a bundled demo file by its path relative to the demos folder.",
-       R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
-  specs.push_back(
-      {"reference_read",
-       "Read a bundled reference by file name.",
-       R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
-  {
-    const auto* definition = SharedCatalog().guide()->showTool();
-    specs.push_back({definition->name()->str(),
-                     definition->description()->str(),
-                     SharedToolSchema(definition->name()->str())});
-  }
-  {
-    const auto* definition = SharedCatalog().delegateTool();
-    specs.push_back({"delegate", definition->description()->str(),
-                     SharedToolSchema(definition->name()->str())});
-  }
-  for (auto& spec : specs) spec.input_schema = CompactSchema(spec.input_schema);
-  return specs;
 }
 
 namespace {
@@ -857,26 +816,23 @@ auto ContainsName(
 }
 // The families by name, as the model sees them: sorted, with their actions
 // sorted.
-auto Families() -> std::map<std::string, std::map<std::string, std::string>> {
-  std::map<std::string, std::map<std::string, std::string>> out;
-  if (const auto* families = SharedCatalog().modelTools()->families())
-    for (const auto* family : *families) {
-      auto& actions = out[family->name()->str()];
-      if (family->actions())
-        for (const auto* action : *family->actions())
-          actions[action->name()->str()] = action->tool()->str();
-    }
-  return out;
+auto Families() -> const auto& {
+  static const auto index = [] {
+    std::map<std::string, std::map<std::string, std::string>> out;
+    if (const auto* families = SharedCatalog().modelTools()->families())
+      for (const auto* family : *families) {
+        auto& actions = out[family->name()->str()];
+        if (family->actions())
+          for (const auto* action : *family->actions())
+            actions[action->name()->str()] = action->tool()->str();
+      }
+    return out;
+  }();
+  return index;
 }
 }  // namespace
 
 auto Catalog::Allows(std::string_view name, ModelRole role) const -> bool {
-  if (role == ModelRole::Guide) {
-    return name == "guide_show" || name == "demo_list" || name == "demo_read" ||
-           name == "reference_read" || name == "tool_result_read" ||
-           ContainsName(SharedCatalog().guide()->tools(), name);
-  }
-  if (name == "guide_show") return false;
   if (role == ModelRole::ScopedHelper)
     return ContainsName(SharedCatalog().modelTools()->scoped(), name);
   return true;
@@ -884,27 +840,23 @@ auto Catalog::Allows(std::string_view name, ModelRole role) const -> bool {
 
 auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
     -> std::vector<ToolSpec> {
-  const auto families = Families();
+  const auto& families = Families();
   const auto found = families.find(std::string(family));
   if (found == families.end())
     throw host::Failure(FailureCode::invalid_request, "Unknown tool family");
-  const auto all = AllSpecs();
   std::vector<ToolSpec> result;
   for (const auto& [action, name] : found->second) {
     if (!Allows(name, role)) continue;
-    const auto spec =
-        std::find_if(all.begin(), all.end(),
-                     [&](const auto& tool) { return tool.name == name; });
-    if (spec == all.end())
-      throw std::runtime_error("Unknown family tool: " + name);
-    result.push_back({action, spec->description, spec->input_schema});
+    const auto* tool = Find(name);
+    if (!tool) throw std::runtime_error("Unknown family tool: " + name);
+    result.push_back({action, tool->spec.description, tool->spec.input_schema});
   }
   return result;
 }
 
 auto Catalog::FamilyTool(std::string_view family, std::string_view action,
                          ModelRole role) const -> std::string {
-  const auto families = Families();
+  const auto& families = Families();
   const auto actions = families.find(std::string(family));
   if (actions == families.end())
     throw host::Failure(FailureCode::invalid_request,
@@ -1049,34 +1001,36 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
   return resolved;
 }
 
-auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
+auto Catalog::ModelSpecs(ModelRole role) const
     -> std::vector<ToolSpec> {
-  const auto all = AllSpecs();
   std::vector<ToolSpec> result;
   for (const auto* entry : *SharedCatalog().modelTools()->core()) {
     const auto name = entry->str();
-    if (!Allows(name, role) || (name == "delegate" && !can_delegate)) continue;
-    const auto found =
-        std::find_if(all.begin(), all.end(),
-                     [&](const auto& tool) { return tool.name == name; });
-    if (found == all.end())
-      throw std::runtime_error("Unknown core tool: " + name);
-    result.push_back(*found);
+    if (!Allows(name, role)) continue;
+    const auto* tool = Find(name);
+    if (!tool) throw std::runtime_error("Unknown core tool: " + name);
+    auto& spec = result.emplace_back(tool->spec);
+    if (role == ModelRole::ScopedHelper && name == "read") {
+      spec.description = "Read an assigned Card file, its run record or log, "
+                         "a demo or a bundled reference.";
+      auto schema = json::Object(spec.input_schema);
+      auto properties = json::Object(schema.at("properties"));
+      properties["path"] =
+          R"({"type":"string","description":"Relative Card file, run:<id>/<card>[#<n>][.log|.build], demo:[<path>] or reference:<name>.md."})";
+      schema["properties"] = json::Encode(properties);
+      spec.input_schema = json::Encode(schema);
+    }
   }
   std::vector<std::string> families;
   std::string family_index;
   for (const auto& [family, actions] : Families()) {
-    (void)actions;
-    const auto specs = FamilySpecs(family, role);
-    if (specs.empty()) continue;
+    std::string names;
+    for (const auto& [action, target] : actions)
+      if (Allows(target, role)) names += (names.empty() ? "" : ",") + action;
+    if (names.empty()) continue;
     families.push_back(json::Quote(family));
     if (!family_index.empty()) family_index += ' ';
-    family_index += family + "(";
-    for (size_t i = 0; i < specs.size(); ++i) {
-      if (i) family_index += ',';
-      family_index += specs[i].name;
-    }
-    family_index += ")";
+    family_index += family + "(" + names + ")";
   }
   const auto schema = json::Encode(json::Members{
       {"type", json::Quote("object")},
@@ -1095,16 +1049,7 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
       "Call grouped actions (omit action for schemas): " + family_index,
       schema};
   if (!families.empty()) result.push_back(index);
-  if (role == ModelRole::Guide)
-    for (const auto& tool : all)
-      if (tool.name == "guide_show") result.push_back(tool);
   return result;
-}
-
-auto Catalog::Offered(std::string_view name, ModelRole role) const -> bool {
-  return std::ranges::any_of(ModelSpecs(role, true), [&](const ToolSpec& spec) {
-    return spec.name == name;
-  });
 }
 
 auto Catalog::Find(std::string_view name) const -> const CatalogTool* {

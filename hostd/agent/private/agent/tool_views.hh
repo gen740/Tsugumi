@@ -1,5 +1,4 @@
-// What a model reads of a tool reply. Receipts and the UI keep the complete
-// reply; these views shape it for a model's context.
+// Shape tool replies for MCP after the host has recorded durable operations.
 #pragma once
 
 #include <expected>
@@ -9,15 +8,14 @@
 #include <string_view>
 #include <utility>
 
-#include "agent/runtime.hh"
+#include "agent/tool_types.hh"
 #include "host/failure.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::agent {
 
 auto ToolFailure(FailureCode kind, const std::string& message) -> std::string;
-auto ToolOutput(std::string_view raw, bool error,
-                std::vector<std::string> resources) -> ToolResult;
+auto ToolOutput(std::string_view raw, bool error) -> ToolResult;
 
 /** Recorded values decoded from their FlatBuffers schema into JSON (value),
  *  with binary schemas and byte hashes omitted from ports. */

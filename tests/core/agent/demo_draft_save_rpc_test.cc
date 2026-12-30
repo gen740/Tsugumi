@@ -23,7 +23,7 @@ TEST_F(AgentProjectFixture,
   const auto document = Read(root / "tsugumi.json");
   StartProject(false, document, "{}");
   const auto saved_layout = Read(root / "layout.bin");
-  const auto conversation = Conversation("gw150914-generate-cards");
+  const auto conversation = Session();
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
@@ -104,28 +104,10 @@ TEST_F(AgentProjectFixture,
   }
   // The bundled Japanese text exercises multibyte clipping in tool events.
   const auto read_arguments = R"({"path":"definitions/load/README.md"})";
-  ModelServer model;
-  Configure(model);
-  model.Queue(AnthropicTool("inspect", "project_inspect", "{}"));
-  model.Queue(AnthropicTool("read-draft", "read", read_arguments));
-  // The whole-document save is the project family's save action.
-  model.Queue(AnthropicTool(
-      "implement", "tools",
-      json::Encode(json::Members{
-          {"family", Quote("project")},
-          {"action", Quote("save")},
-          {"arguments",
-           json::Encode(json::Members{{"base_rev", json::Get(snapshot, "rev")},
-                                      {"changes", json::Encode(changes)}})}})));
-  model.Queue(AnthropicText("Generated Cards."));
-  ASSERT_TRUE(Send(conversation, "Generate Cards: implement the Draft Cards.")
-                  .Code()
-                  .empty());
-  const auto state = WaitUntilIdle(conversation);
-  const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 4u) << state << Events(conversation).View();
-  ASSERT_FALSE(JsonBool(requests.back(), "/messages/6/content/0/is_error"))
-      << JsonString(requests.back(), "/messages/6/content/0/content");
+  ASSERT_TRUE(Tool(conversation, "read", read_arguments).Code().empty());
+  const auto reply = Tool(conversation, "project_save", json::Encode(json::Members{
+      {"base_rev", json::Get(snapshot, "rev")}, {"changes", json::Encode(changes)}}));
+  ASSERT_TRUE(reply.Code().empty()) << reply.Code();
   const auto after = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));

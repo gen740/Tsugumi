@@ -62,7 +62,7 @@ auto RunTool(const f::path& executable, const std::vector<std::string>& args)
       args[2] == "-" ? std::string(std::istreambuf_iterator<char>(std::cin), {})
                      : args[2];
   json::Object(input);
-  if (!name.starts_with("agent_"))
+  if (name != kDecisionList)
     tools.Show(ProjectFolder(project ? args[4] : ""), false,
                AgentTools::Display::Hold);
   const auto result = tools.Call(name, input);

@@ -399,7 +399,7 @@ function GeneralProjectSettings({ session }: { session: ProjectSession }) {
           <Section info={L('Agent が参照できないパスを 1 行に 1 つ指定します。プロジェクトからの相対パス、または絶対パスで、ファイルと配下の全体を対象にします。人の画面には表示されます。')}>
             <Row label={L('Agent から除外するパス')}><TextField value={agentExclude} onChange={setAgentExclude} multiline rows={5} style={{ width: 320 }} /></Row>
           </Section>
-          <Section info={L('信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。')}>
+          <Section info={L('信頼すると、MCP でこのプロジェクトの Skill を自動で参照してよいことを伝えます。使うかどうかは外部クライアントが決めます。')}>
             <Row label={L('このプロジェクトを信頼する')}><Toggle checked={session.projectTrust === 1} disabled={!!session.trustedFolder} onChange={(trusted) => void session.setProjectTrust(trusted)} /></Row>
           </Section>
           <Section title={L('実行と記録の設定')}>

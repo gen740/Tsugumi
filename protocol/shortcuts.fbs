@@ -11,7 +11,7 @@ enum ShortcutAction:ubyte {
   openSettings, openArtifacts, openLog, duplicate, fitAll, actualSize, zoomIn, zoomOut, arrange, group,
   addDraft, generateDrafts,
   // Panels and the rest
-  toggleChat, toggleLog, toggleTimeline, toggleTerminal, showDetails, addNote, formatSource, toggleGuide,
+  toggleMcpActivity, toggleLog, toggleTimeline, toggleTerminal, showDetails, addNote, formatSource, toggleGuide,
 }
 
 table Shortcut {

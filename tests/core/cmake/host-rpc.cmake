@@ -5,7 +5,7 @@ if(NOT TSUGUMI_NATIVE_DARWIN_TESTS)
   include(${CMAKE_CURRENT_LIST_DIR}/host-rpc-versions-sources.cmake)
 endif()
 
-# Product client -> real Agent/core sockets -> controlled external model.
+# Product client -> real Agent/core sockets -> isolated project.
 # Only the production result-budget constants need owned Host headers; these
 # scenarios do not link the Host implementation.
 if(TSUGUMI_INSTALLED_CORE)

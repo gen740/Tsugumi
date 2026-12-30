@@ -1,88 +1,65 @@
 import assert from 'node:assert/strict'
-import { chatRoutes, type ChatContext } from '../src/host/chat'
+import { pageRoutes } from '../src/host/routes'
 import { CoreHost } from '../src/host/coreHost'
-import { ProviderId } from '../shared/gen/tsugumi/service/provider-id'
+import { SkillStatus } from '../shared/gen/tsugumi/host'
 
-// The Web adapter forwards one patch for the current surface and consumes
-// the returned snapshot. Host RPC tests cover the ownership of each key.
-const original = { settings: CoreHost.prototype.getSettings }
-try {
-  for (const desktop of [false, true]) {
-    let reads = 0, current = 0
-    let store = "first"
-    const revision = (sequence = current) => `${store}:${sequence}`
-    let host: CoreHost
-    let reconnected: () => void
-    const reloaded = new Promise<void>(resolve => { reconnected = resolve })
-    const writes: any[] = []
-    const values: Record<string, unknown> = { 'agent.model': 'old', 'app.language': 'ja' }
-    const snapshot = () => ({ revision: revision(), values: Object.entries(values).map(([key, v]) => ({ key, value: v })) })
-    CoreHost.prototype.getSettings = async function (surface: string) {
-      host = this
-      reads++
-      assert.equal(surface, 'desktop')
-      this.user.call = async <T = any>(method: string, fields: any = {}): Promise<T> => {
-        if (method === 'ModelSelectionRequest') return { provider: { providerId: ProviderId.anthropic, model: 'host-summary-model' } } as T
-        if (method === 'ModelsListRequest') return [] as T
-        if (method === 'ProviderSetRequest' || method === 'ProviderStatusRequest') return {} as T
-        assert.equal(method, 'SettingsUpdateRequest')
-        if (fields.revision !== revision()) throw new Error('conflict')
-        writes.push(fields)
-        for (const change of fields.changes) values[change.key] = change.value
-        current++
-        return snapshot() as T
-      }
-      return snapshot()
-    }
-    const routes = chatRoutes({
-      envs: {} as never, projectDir: String, broadcast: (event: any) => {
-        // The page's own reconnect notice comes from main.ts; chat routes
-        // report the settings they read again.
-        if (event.type === 'settingsChanged') reconnected()
-      }, httpError: (_status, message) => new Error(message),
-    } as ChatContext)
-    const url = new URL('http://fixture')
-    const skillFolders = [{ path: '/skills', enabled: true }]
-    const result: any = await routes['POST /api/settings']({ revision: revision(0), model: 'new', skillFolders, vmCpus: 2 }, url)
-    assert.equal(reads, 1)
-    assert.equal(writes.length, 1)
-    assert.equal(writes[0].profile, 'desktop')
-    assert.deepEqual(Object.fromEntries(writes[0].changes.map((s: any) => [s.key, s.value])),
-      { 'agent.model': 'new', 'agent.skillFolders': skillFolders, 'vm.cpus': 2 })
-    assert.equal(result.model, 'new')
-    assert.deepEqual(result.skillFolders, skillFolders)
-    assert.equal(result.vmCpus, 2)
-    assert.equal(result.revision, revision(1))
-    await assert.rejects(routes['POST /api/settings']({ revision: revision(0), model: 'stale' }, url) as Promise<unknown>, /conflict/)
-    assert.equal(values['agent.model'], 'new')
-    // The folder editor still displays revision 1. Another tab removes the
-    // folder, and this tab's unrelated settings request sees the second revision.
-    await routes['POST /api/settings']({ revision: revision(1), skillFolders: [] }, url)
-    assert.equal((await routes['GET /api/settings']({}, url) as any).revision, revision(2))
-    await assert.rejects(routes['POST /api/settings']({
-      revision: result.revision, skillFolders,
-    }, url) as Promise<unknown>, /conflict/)
-    assert.deepEqual(values['agent.skillFolders'], [])
-
-    const stale = revision()
-    // The RPC reconnects to a different store at the same sequence, before
-    // the browser has refreshed the settings it is editing.
-    store = "second"
-    await assert.rejects(routes['POST /api/settings']({
-      revision: stale, skillFolders,
-    }, url) as Promise<unknown>, /conflict/)
-    assert.deepEqual(values['agent.skillFolders'], [])
-    values['agent.model'] = 'after-host-restart'
-    host!.event({ type: 'Connected', value: {} })
-    await reloaded
-    const refreshed = await routes['GET /api/settings']({}, url) as any
-    assert.equal(refreshed.model, 'after-host-restart')
-    assert.equal(refreshed.revision, revision())
+// An explicit revision needs no extra read. Unrelated writes preserve values
+// held by the host, including those changed in another browser.
+const host = new CoreHost()
+let reads = 0, current = 0
+let store = 'first'
+const revision = (seq = current) => `${store}:${seq}`
+const values: Record<string, unknown> = { 'agent.animateWork': true, 'app.language': 'ja' }
+const snapshot = () => ({ revision: revision(), values: Object.entries(values).map(([key, value]) => ({ key, value })) })
+const writes: any[] = []
+const notices: unknown[] = []
+host.user.call = async <T>(method: string, fields: any = {}): Promise<T> => {
+  if (method === 'SkillsListRequest') {
+    return { skills: [{ name: 'example', status: SkillStatus.ready }, { status: SkillStatus.unreadable }],
+      folders: fields.folders.map((path: string) => ({ path, status: path === '/skills' ? SkillStatus.ready : SkillStatus.unreadable })) } as T
   }
-} finally {
-  CoreHost.prototype.getSettings = original.settings
+  assert.equal(fields.profile, 'desktop')
+  if (method === 'SettingsGetRequest') {
+    reads++
+    return snapshot() as T
+  }
+  assert.equal(method, 'SettingsUpdateRequest')
+  if (fields.revision !== revision()) throw new Error('conflict')
+  writes.push(fields)
+  for (const change of fields.changes) values[change.key] = change.value
+  current++
+  return snapshot() as T
 }
-console.log('Host settings: combined patches and stale revisions passed')
+const { call } = pageRoutes(event => notices.push(event), host)
+const update = (changes: unknown) => call('POST', '/api/settings', changes)
+const skillFolders = [{ path: '/skills', enabled: true }]
+const result: any = await update({ revision: revision(), trustedFolders: ['/project'], skillFolders, vmCpus: 2 })
+assert.equal(reads, 0)
+assert.equal(writes.length, 1)
+assert.deepEqual(Object.fromEntries(writes[0].changes.map((s: any) => [s.key, s.value])),
+  { 'agent.trustedFolders': ['/project'], 'agent.skillFolders': skillFolders, 'vm.cpus': 2 })
+assert.deepEqual(result.skillFolders, skillFolders)
+assert.equal(result.vmCpus, 2)
+assert.equal(result.revision, revision(1))
+await assert.rejects(update({ revision: revision(0), trustedFolders: [] }), /conflict/)
+assert.deepEqual(values['agent.trustedFolders'], ['/project'])
+await update({ revision: revision(1), skillFolders: [] })
+assert.equal((await call('GET', '/api/settings', {}) as any).revision, revision(2))
+await assert.rejects(update({ revision: result.revision, skillFolders }), /conflict/)
+assert.deepEqual(values['agent.skillFolders'], [])
+
+// A restart can replace the settings store at the same sequence.
+const stale = revision()
+store = 'second'
+await assert.rejects(update({ revision: stale, skillFolders }), /conflict/)
+host.event({ type: 'Connected', value: {} })
+assert.deepEqual(notices, [{ type: 'reconnected' }, { type: 'settingsChanged' }])
+assert.deepEqual(await call('POST', '/api/agent/appearance', { animateWork: false }), { animateWork: false })
+assert.equal(writes.at(-1).revision, revision(2))
+assert.equal(values['app.language'], 'ja')
+assert.deepEqual(await call('GET', '/api/agent/appearance', {}), { animateWork: false })
+assert.deepEqual(await call('POST', '/api/skills', { folders: skillFolders }), [{ name: 'example', status: SkillStatus.ready }])
+assert.deepEqual(await call('POST', '/api/settings/skillFolderStatus', { paths: ['/skills', '/gone'] }), { '/skills': true, '/gone': false })
 
 // An editor may carry an older list than another settings panel. Preserve its
 // explicit revision so hostd can reject it instead of resurrecting removed roots.
@@ -100,7 +77,7 @@ console.log('Host settings: combined patches and stale revisions passed')
   }) as typeof fetch
   try {
     await api('/api/settings')
-    await api('/api/settings', { model: 'from-revision-zero' })
+    await api('/api/settings', { language: 'ja' })
     await api('/api/settings', { trustedFolders: ['/stale'], revision: 'host:3' })
     await api('/api/settings', { skillFolders: [], revision: 'host:2' })
     assert.equal(reads, 1)

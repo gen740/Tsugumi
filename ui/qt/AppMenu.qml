@@ -149,17 +149,11 @@ MenuBar {
         Command { label: "グループ操作"; keys: "G"; available: bar.canvasFocus && bar.host.editable && !!bar.host.chosen; onInvoke: bar.host.canvas.groups.toggleGroup() }
         MenuSeparator {}
         Command { label: "Draft Card を追加"; keys: "E"; available: bar.canvasFocus && bar.host.editable; onInvoke: bar.host.actions.draft() }
-        Command { label: "Draft から Card を生成"; keys: "Shift+D"; available: bar.host.canvas.canGenerate; onInvoke: bar.host.canvas.generate(true) }
+        Command { label: "Draft の実装を依頼…"; keys: "Shift+D"; available: bar.host.canvas.canRequestDrafts; onInvoke: bar.host.canvas.requestDrafts(true) }
         MenuSeparator {}
         Command { label: "付箋を追加"; keys: "Ctrl+Alt+N"; available: bar.host.editable && !!bar.host.chosen; onInvoke: bar.host.actions.note() }
-        Command { label: "チャットの表示切替"; keys: "Ctrl+Alt+J"; available: bar.project; onInvoke: bar.host.showChat = !bar.host.showChat }
-        Command {
-            label: "ガイドのツグミに聞く"; keys: "Ctrl+Alt+G"
-            onInvoke: {
-                if (bar.project) bar.host.showChat = !bar.host.showChat
-                else bar.host.chooser.guideOpen = !bar.host.chooser.guideOpen
-            }
-        }
+        Command { label: "MCP の操作履歴"; keys: "Ctrl+Alt+J"; available: bar.project && bar.session.canConnect; onInvoke: bar.host.toggleMcpActivity() }
+        Command { label: "デモガイドを表示"; keys: "Ctrl+Alt+G"; available: !bar.project; onInvoke: bar.host.chooser.guideOpen = !bar.host.chooser.guideOpen }
         Command { label: "ログの表示切替"; keys: "Ctrl+Alt+L"; available: bar.project; onInvoke: bar.host.togglePanel("log") }
         Command { label: "タイムラインの表示切替"; keys: "Ctrl+Alt+T"; available: bar.project; onInvoke: bar.host.togglePanel("timeline") }
         Command { label: "ターミナルの表示切替"; keys: bar.host.mac ? "Meta+`" : "Ctrl+`"; available: bar.project; onInvoke: bar.host.togglePanel("terminal") }

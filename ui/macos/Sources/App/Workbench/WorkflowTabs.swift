@@ -8,7 +8,6 @@ import TsugumiRPC
 struct WorkspaceSplit<Home: View>: View {
   @Bindable var workspace: Workspace
   let onSwitchProject: (() -> Void)?
-  @Environment(AppModel.self) private var model
   @ViewBuilder let home: () -> Home
   @State private var safeTop: CGFloat = 0
   @State private var sidebarWidth: CGFloat = 250
@@ -24,7 +23,7 @@ struct WorkspaceSplit<Home: View>: View {
             }
             .windowTopStrip(height: safeTop) { WindowDragArea() }
         }
-        WorkflowTabs(chat: model.chat(for: session), workspace: workspace, session: session,
+        WorkflowTabs(workspace: workspace, session: session,
                      safeTop: $safeTop, onSwitchProject: onSwitchProject)
           .id(ObjectIdentifier(session))
       }
@@ -43,50 +42,33 @@ struct WorkspaceSplit<Home: View>: View {
 /// Tabs of one project (the root workflow and opened child workflows) and the
 /// workbench of the active tab.
 struct WorkflowTabs: View {
-  let chat: ChatController
   @Bindable var workspace: Workspace
-  @AppStorage("chat.width") private var chatWidth = 480.0
   let session: ProjectSession
   @State private var trustAnswered = false
-  @State private var showChatList = false
   /// The window's top safe-area inset over the detail (title bar and toolbar).
   @Binding var safeTop: CGFloat
   @State private var windowID: ObjectIdentifier?
   @State private var isFullScreen = false
   let onSwitchProject: (() -> Void)?
   @Environment(\.guideWindow) private var guideWindow
-  @Environment(\.controlActiveState) private var activeState
-
-  /// What changes in the project that a demo tour follows.
-  private var runKey: String {
-    "\(session.connected)|\(session.currentRunId ?? "")|\(session.runStatus.map { String(describing: $0.state) } ?? "")"
-  }
 
   @ViewBuilder private var projectContent: some View {
     if EnvironmentOverlay.hasProblem(session) {
       // Nothing of the canvas stays behind the problem: it replaces the content.
       EnvironmentProblemView(session: session, onSwitchProject: onSwitchProject)
     } else {
-      ChatSplit(width: chatWidth) {
-        VStack(spacing: 0) {
-          if workspace.tabs.count > 1 { tabBar }
-          if let tab = workspace.active {
-            Workbench(workspace: workspace, session: session, tab: tab, showsCardViews: onSwitchProject != nil)
-              .id(tab.id)
-              .onChange(of: tab.scope) { session.saveViewSoon(scope: tab.scope, selection: tab.selection) }
-              .onChange(of: tab.selection) { session.saveViewSoon(scope: tab.scope, selection: tab.selection) }
-          }
+      VStack(spacing: 0) {
+        if workspace.tabs.count > 1 { tabBar }
+        if let tab = workspace.active {
+          Workbench(workspace: workspace, session: session, tab: tab, showsCardViews: onSwitchProject != nil)
+            .id(tab.id)
+            .onChange(of: tab.scope) { session.saveViewSoon(scope: tab.scope, selection: tab.selection) }
+            .onChange(of: tab.selection) { session.saveViewSoon(scope: tab.scope, selection: tab.selection) }
         }
-        if workspace.showChat {
-          ChatColumn(width: $chatWidth) {
-            ChatPanel(session: session, chat: chat, detached: false, tab: workspace.active,
-                      shown: workspace.showChat, showList: $showChatList)
-          }
-          // A load that failed while the project could not start (for example
-          // before its old state was moved aside) is retried once it connects.
-          .onChange(of: session.connected) { _, connected in
-            if connected { chat.hostConnected() }
-          }
+      }
+      .overlay(alignment: .bottomTrailing) {
+        if guideWindow != nil {
+          GuideCorner(session: session, tab: workspace.active).padding(16)
         }
       }
     }
@@ -102,33 +84,25 @@ struct WorkflowTabs: View {
       Button("信頼する") { trustAnswered = true; Task { await session.setProjectTrust(true) } }
       Button("信頼しない", role: .cancel) { trustAnswered = true; Task { await session.setProjectTrust(false) } }
     } message: {
-      Text("信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。")
+      Text("信頼すると、MCP でこのプロジェクトの Skill を自動で参照してよいことを伝えます。使うかどうかは外部クライアントが決めます。")
     }
-    .sheet(item: Binding(get: { chat.permissionPrompt }, set: { _ in })) { prompt in
-      PermissionPromptView(prompt: prompt) { allow, selected in
-        chat.answerPermissions(id: prompt.id, allow: allow, selected: selected)
+    .sheet(item: $workspace.handoff) { request in McpHandoffView(request: request, session: session) }
+    .sheet(item: Binding(get: { workspace.handoff == nil ? session.mcp.permissionPrompt : nil }, set: { _ in })) { prompt in
+      PermissionPromptView(prompt: prompt, problem: session.mcp.answerError) { allow, _ in
+        Task { await session.mcp.answer(id: prompt.id, allow: allow) }
       }
+      .disabled(session.mcp.answering)
     }
-    // A demo tour: Tsugumi of this chat leads it, following the real runs.
-    .onChange(of: runKey, initial: true) { if guideWindow != nil { GuideController.shared.observe(session, tab: workspace.active) } }
-    .onChange(of: workspace.active?.id, initial: true) {
-      if guideWindow != nil { GuideController.shared.setContext(.project, session: session, tab: workspace.active) }
-    }
-    // The window the user looks at now is the one a tapped choice is asked from.
-    .onChange(of: activeState) {
-      if guideWindow != nil, activeState == .key { GuideController.shared.setContext(.project, session: session, tab: workspace.active) }
-    }
-    .onAppear { if guideWindow != nil, GuideController.shared.touring(session) { workspace.showChat = true } }
     // Tsugumi points into a Card in Card (or back at a root Card): the canvas shows that workflow.
     .onChange(of: GuideController.shared.scopeRequest) { _, s in
       // Only the window of the project being talked about (the next, of another, has nothing to show).
-      guard guideWindow != nil, let s, let tab = workspace.active, GuideController.shared.speakingChat?.session === session else { return }
+      guard guideWindow != nil, let s, let tab = workspace.active, GuideController.shared.flyerSession === session else { return }
       GuideController.shared.scopeRequest = nil
       if session.kind(key(s)) == .subgraph || s.isEmpty { tab.enter(s) }
     }
     .onChange(of: GuideController.shared.highlight) { _, h in
       guard guideWindow != nil, let h, let tab = workspace.active,
-            !tab.scope.isEmpty, GuideController.shared.speakingChat?.session === session else { return }
+            !tab.scope.isEmpty, GuideController.shared.flyerSession === session else { return }
       // Run and stop are the root start Card's button.
       if h == "run" || h == "stop" { tab.enter([]); return }
       guard h.hasPrefix("card:"), !h.dropFirst(5).contains("/") else { return }
@@ -164,7 +138,7 @@ struct WorkflowTabs: View {
   @ToolbarContentBuilder private var workbenchToolbar: some ToolbarContent {
     if let tab = workspace.active, showsWorkbench {
       ToolbarItem {
-        CanvasBreadcrumbs(session: session, tab: tab)
+        CanvasBreadcrumbs(workspace: workspace, session: session, tab: tab)
       }
       .sharedBackgroundVisibility(.hidden)
       ToolbarSpacer(.flexible)
@@ -172,21 +146,35 @@ struct WorkflowTabs: View {
   }
 
   /// The top strip over the detail: its empty space moves the window, and the
-  /// run and chat capsules float in it at `TopStrip`'s insets.
+  /// run and MCP controls float in it at `TopStrip`'s insets.
   private var topStrip: some View {
     ZStack {
       if !isFullScreen { WindowDragArea() }
       if workspace.active != nil, showsWorkbench {
-        TopStripLayout(chatWidth: chatWidth, chatOpen: workspace.showChat) {
-          CanvasRunControl(session: session).fixedSize()
-          if workspace.showChat {
-            ChatHeader(chat: chat, showList: $showChatList, detached: false,
-                       onClose: { workspace.showChat = false })
-              .workbenchToolbarCapsule()
-          } else {
-            ChatToggle(open: false) { workspace.showChat = true }
-              .buttonStyle(TopStripButtonStyle())
+        TopStripLayout() {
+          CanvasRunControl(session: session) {
+            if workspace.showBottom {
+              workspace.showBottom = false
+              return
+            }
+            let failed = session.cardStates.lazy.compactMap { $0.value.state == .failed ? $0.key : nil }.min()
+            if failed != nil || session.runStatus?.state == .failed {
+              workspace.showLog(for: failed, runId: session.currentRunId)
+            } else {
+              workspace.logCard = workspace.active.flatMap { $0.selection.count == 1 ? $0.selection.first : nil }
+              workspace.logStage = nil
+              workspace.logInvocation = nil
+              workspace.logRunId = session.currentRunId
+              workspace.togglePanel(.timeline)
+            }
+          }.fixedSize()
+          Button { workspace.showMcpActivity.toggle() } label: {
+            Image(systemName: session.mcp.problem == nil ? "list.bullet.rectangle" : "exclamationmark.triangle")
           }
+          .buttonStyle(TopStripButtonStyle())
+          .help(tip(String(localized: "MCP の操作履歴"), .toggleMcpActivity))
+          .accessibilityLabel("MCP の操作履歴")
+          .popover(isPresented: $workspace.showMcpActivity) { McpActivityView(activity: session.mcp) }
         }
       }
     }
@@ -221,8 +209,7 @@ struct WorkflowTabs: View {
   }
 }
 
-/// Canvas and the status/log area of one tab (the sidebar and the chat
-/// belong to the window's split view).
+/// Canvas and the status/log area of one tab.
 struct Workbench: View {
   @Bindable var workspace: Workspace
   let session: ProjectSession
@@ -250,82 +237,16 @@ struct Workbench: View {
   }
 }
 
-/// The workbench with the chat at its right. Not `.inspector`: on macOS 27.0 a
-/// NavigationSplitView with an inspector can end the app with AppKit's "more
-/// Update Constraints in Window passes than there are views" (it did on opening
-/// a project on 27.0.1; https://developer.apple.com/forums/thread/836901). So
-/// the window's split view only ever sees the workbench's size: the chat takes
-/// its width from what is there and asks for nothing.
-struct ChatSplit: Layout {
-  static let minChat = 320.0, maxChat = 900.0, minWorkbench = 360.0
-  var width: Double
-
-  /// The chat's width in `available`: the workbench keeps its minimum.
-  static func chatWidth(_ wanted: Double, in available: Double) -> Double {
-    min(max(wanted, minChat), maxChat, max(0, available - minWorkbench))
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    subviews.first?.sizeThatFits(proposal) ?? .zero
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    let chat = subviews.count > 1 ? Self.chatWidth(width, in: bounds.width) : 0
-    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width - chat, height: bounds.height))
-    if subviews.count > 1 {
-      subviews[1].place(at: CGPoint(x: bounds.maxX - chat, y: bounds.minY), proposal: ProposedViewSize(width: chat, height: bounds.height))
-    }
-  }
-}
-
-/// The chat's column: its left edge is dragged to set the width.
-private struct ChatColumn<Content: View>: View {
-  @Binding var width: Double
-  @ViewBuilder var content: Content
-  @State private var shown = 0.0
-  @State private var dragStart: Double?
-
-  var body: some View {
-    content
-      .clipped()
-      // The column reaches the window's top edge as the canvas beside it does:
-      // its header floats in the top strip over the chat's own background.
-      .background(alignment: .leading) {
-        Color(nsColor: .windowBackgroundColor)
-          .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
-          .ignoresSafeArea(.container, edges: .top)
-      }
-      .onGeometryChange(for: Double.self) { $0.size.width } action: { shown = $0 }
-      .overlay(alignment: .leading) {
-        Color.clear
-          .frame(width: 9)
-          .overlay { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
-          .contentShape(Rectangle())
-          .pointerStyle(.columnResize)
-          .offset(x: -4)
-          .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-            .onChanged { v in
-              let start = dragStart ?? shown
-              dragStart = start
-              width = min(max((start - v.translation.width).rounded(), ChatSplit.minChat), ChatSplit.maxChat)
-            }
-            .onEnded { _ in dragStart = nil })
-      }
-  }
-}
-
 /// What the window shows instead of the workbench while the environment is
 /// not usable: the loading screen while it starts and connects (`loading(_:)`),
-/// the problem page when it stopped or failed (`hasProblem(_:)`). A restart
-/// for attached folders is neither: the window keeps the project and the chat,
-/// and the status bar shows the restart.
+/// the problem page when it stopped or failed (`hasProblem(_:)`).
 @MainActor
 enum EnvironmentOverlay {
 
   /// What the loading screen says while the environment starts or the project
   /// opens; nil once connected or when there is a problem to show instead.
   static func loading(_ session: ProjectSession) -> LoadingContent? {
-    guard !session.connected, !session.restartingEnvironment else { return nil }
+    guard !session.connected else { return nil }
     let dirty = session.dirty
     switch session.environment {
     case .failed, .stopped, .invalidDocument, .missingRunSettings, .staleProjectState:
@@ -383,7 +304,7 @@ enum EnvironmentOverlay {
   /// Whether the environment or the project cannot be used now (a problem
   /// is shown instead of the canvas).
   static func hasProblem(_ s: ProjectSession) -> Bool {
-    guard !s.connected, !s.restartingEnvironment else { return false }
+    guard !s.connected else { return false }
     switch s.environment {
     case .failed, .stopped, .invalidDocument, .missingRunSettings, .staleProjectState: return true
     case .ready: return s.connectionMessage != nil

@@ -1,45 +1,34 @@
 /* The guide bird in the bottom-right corner, its panel and the rings it draws. */
 .guide-corner { position: absolute; right: 16px; bottom: 16px; z-index: 60; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
 .guide-corner > * { pointer-events: auto; }
-.guide-bubble { font-size: 12px; padding: 4px 9px; border-radius: 999px; max-width: 220px; }
 .guide-avatar { width: 52px; height: 52px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--tsugumi-rufous) 70%, transparent);
   background: var(--tsugumi-cream); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22); padding: 6px 5px 4px; cursor: pointer; display: inline-flex; flex: none; }
 .guide-avatar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.guide-avatar.worried { border-color: var(--orange); }
 .guide-bird { width: 100%; height: 100%; overflow: visible; }
 .guide-avatar:not(.still) .guide-bird { animation: guide-breathe 3.2s ease-in-out infinite; transform-origin: 50% 90%; }
-.guide-avatar.thinking:not(.still) .guide-bird { animation: guide-tilt 0.9s ease-in-out infinite; }
-.guide-avatar.worried .guide-bird { transform: rotate(6deg) scaleY(0.95); animation: none; }
 @keyframes guide-breathe { 50% { transform: scaleY(0.97); } }
-@keyframes guide-tilt { 0%, 100% { transform: rotate(-5deg); } 50% { transform: rotate(5deg); } }
 @keyframes guide-hop { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
 @keyframes guide-ring { 50% { outline-color: color-mix(in srgb, var(--tsugumi-rufous) 45%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .guide-bird, [data-guide] { animation: none !important; } }
 span[data-guide] { display: inline-flex; }
 
-.guide-panel { width: 340px; height: 440px; max-height: calc(100vh - 120px); border-radius: 14px; box-shadow: var(--shadow-strong); display: flex; flex-direction: column; overflow: hidden; }
+.guide-panel { width: 340px; max-height: calc(100vh - 120px); border-radius: 14px; box-shadow: var(--shadow-strong); display: flex; flex-direction: column; overflow: hidden; }
 .guide-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 12px; border-bottom: 0.5px solid var(--separator); }
 .guide-tour { display: flex; align-items: center; gap: 6px; padding: 5px 12px; background: color-mix(in srgb, var(--tsugumi-rufous) 12%, transparent); color: var(--tsugumi-rufous); }
 .guide-tour .caption { color: var(--label); }
 .guide-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.guide-offer { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: color-mix(in srgb, var(--tsugumi-cream) 40%, transparent); }
-.guide-user { align-self: flex-end; max-width: 85%; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 15%, transparent); white-space: pre-wrap; }
-.guide-note { align-self: center; text-align: center; }
-.guide-reply { display: flex; flex-direction: column; gap: 8px; }
 .guide-error { color: var(--orange); }
-.guide-input { display: flex; align-items: flex-end; gap: 6px; padding: 8px 10px; border-top: 0.5px solid var(--separator); }
-.guide-input textarea { flex: 1; resize: none; border: 0; background: transparent; font: inherit; font-size: 13px; max-height: 80px; outline: none; color: inherit; }
-.guide-setup { display: flex; flex-direction: column; gap: 12px; }
-.guide-setup .guide-avatar { cursor: default; }
 .link-button { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; font-size: 13px; }
 .link-button:hover { text-decoration: underline; }
 .home-window { position: relative; }
 
-/* Tsugumi's home in a project: the top left of the chat, or the chat button. */
-.guide-nest { display: inline-flex; width: 32px; height: 24px; flex: none; transition: opacity 0.15s; }
-.guide-nest.small { width: 22px; height: 16px; }
+/* The project toolbar and its guide panel. */
+.project-guide { top: 56px; bottom: auto; max-width: calc(100% - 32px); max-height: calc(100% - 72px); }
+.project-guide > * { min-height: 0; max-width: 100%; }
+.project-guide > .guide-speech { overflow-y: auto; }
+.guide-scroll .guide-speech { width: auto; border: 0; padding: 0; box-shadow: none; background: none; }
+.guide-nest { display: inline-flex; width: 22px; height: 16px; flex: none; transition: opacity 0.15s; }
 .guide-nest .guide-bird { animation: guide-breathe 3.2s ease-in-out infinite; transform-origin: 50% 90%; }
-.guide-nest.thinking .guide-bird { animation: guide-tilt 0.9s ease-in-out infinite; }
 .guide-nest.still .guide-bird { animation: none; }
 .guide-nest.away, .guide-avatar.away { opacity: 0; }
 .guide-nest-button { padding: 2px 4px; }
@@ -52,7 +41,6 @@ span[data-guide] { display: inline-flex; }
 .guide-choice:hover:not(:disabled) { background: color-mix(in srgb, var(--tsugumi-rufous) 26%, transparent); }
 .guide-choice:disabled { opacity: 0.5; cursor: default; }
 .guide-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.chat-choices { padding: 6px 12px; border-top: 0.5px solid var(--separator); }
 
 /* The flight over the whole page. */
 .guide-flyer { position: fixed; inset: 0; pointer-events: none; z-index: 1500; }
@@ -63,38 +51,17 @@ span[data-guide] { display: inline-flex; }
 /* In flight the wing beats around the shoulder, as the app's GuideAvatar does
    (flap = (sin(22t) + 1) / 2, the wing turned up to -0.45 rad), and the body bobs with it. */
 .guide-bird .guide-wing { transform-box: view-box; transform-origin: 545px 402px; }
-.guide-flying-bird.moving:not(.still) .guide-wing, .helper-bird.flying:not(.still) .guide-wing { animation: guide-wing 0.286s ease-in-out infinite; }
+.guide-flying-bird.moving:not(.still) .guide-wing { animation: guide-wing 0.286s ease-in-out infinite; }
 @keyframes guide-flap { 50% { transform: translateY(-2px); } }
 @keyframes guide-wing { 50% { transform: rotate(-26deg); } }
 .guide-flyer-bubble { position: fixed; pointer-events: auto; animation: guide-pop 0.2s ease-out; }
 @keyframes guide-pop { from { opacity: 0; transform: scale(0.92); } }
 @media (prefers-reduced-motion: reduce) { .guide-flying-bird, .guide-flyer-bubble, .guide-wing { transition: none !important; animation: none !important; } }
-.guide-reply-field { display: flex; align-items: center; gap: 4px; }
-.guide-reply-field .field { flex: 1; min-width: 0; font-size: 12.5px; padding: 3px 7px; }
+.guide-demo-search { display: flex; align-items: center; gap: 4px; }
+.guide-demo-search .field { flex: 1; min-width: 0; font-size: 12.5px; padding: 3px 7px; }
 
 .guide-more { border: 0; background: none; padding: 0; text-align: left; color: var(--tsugumi-rufous); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
 .guide-more:hover { text-decoration: underline; }
 .guide-flying-bird.draggable { pointer-events: auto; cursor: grab; }
 .guide-flying-bird.draggable:active { cursor: grabbing; }
-.guide-flash { border-radius: 6px; box-shadow: inset 3px 0 0 var(--tsugumi-rufous); background: color-mix(in srgb, var(--tsugumi-rufous) 12%, transparent); transition: background 0.6s; }
 .guide-work-line { position: fixed; font-size: 12px; padding: 4px 10px; border-radius: 999px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2); }
-
-/* The helpers' birds on the canvas (ui/helperBirds), in the colour `--bird`, and
-   the Agent's among them. */
-.helper-bird { position: absolute; pointer-events: none; z-index: 41; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3)); }
-.helper-bird.right .guide-bird { transform: scaleX(-1); }
-.helper-bird.flying:not(.still) { animation: guide-flap 0.286s ease-in-out infinite; }
-.helper-bird:not(.flying):not(.still) { animation: guide-hop 2.6s ease-in-out infinite; }
-.helper-trail { z-index: 41; }
-.helper-halo { position: absolute; pointer-events: none; z-index: 41; border-radius: 50%; background: color-mix(in srgb, var(--bird) 32%, transparent); }
-.helper-name { position: absolute; pointer-events: none; z-index: 42; padding: 1px 5px; border-radius: 999px; font-size: 10px; font-weight: 600; line-height: 14px; white-space: nowrap;
-  color: var(--bird); background: var(--material); backdrop-filter: blur(16px) saturate(1.4); transform: translateY(-50%); }
-.helper-line { position: absolute; pointer-events: none; z-index: 43; box-sizing: border-box; padding: 6px 10px; border-radius: 9px; font-size: 11.5px; line-height: 14px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid color-mix(in srgb, var(--bird) 45%, transparent); }
-.helper-edge { position: absolute; pointer-events: none; z-index: 43; display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px; border-radius: 999px; color: var(--bird);
-  background: var(--material); transform: translate(-50%, -50%); }
-.helper-edge-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--bird); }
-@media (prefers-reduced-motion: reduce) { .helper-bird { animation: none !important; } }
-.guide-flying-bird.lead .helper-halo { left: 9%; right: 9%; bottom: -9%; height: 25%; background: color-mix(in srgb, var(--bird) 45%, transparent); z-index: auto; }
-.guide-flying-bird.lead .helper-name { left: calc(100% + 4px); top: 36%; font-size: 11px; font-weight: 700; z-index: auto; }
-.guide-work-line.lead { border: 1px solid color-mix(in srgb, var(--bird) 55%, transparent); }

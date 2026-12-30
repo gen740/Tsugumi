@@ -43,7 +43,16 @@ export function mountSidebar(root: HTMLElement, session: ProjectSession, tab: Wo
   }
   const scopes = section(L('Workflow 階層')).body
   const add = section(L('Card を追加'))
-  const visible = section(L('表示中の Card')).body
+  const cards = section(L('表示中の Card')).body
+  const find = html('input', 'field field-small')
+  find.placeholder = L('検索')
+  attr(find, 'aria-label', L('表示中の Card'))
+  find.type = 'search'
+  find.oninput = () => { drawCards(); rows.forEach(update => update()) }
+  const findPad = html('div', 'sidebar-pad')
+  findPad.append(find)
+  const visible = html('div')
+  cards.append(findPad, visible)
   const picker = html('button', 'btn btn-borderless btn-small btn-icon')
   picker.type = 'button'
   picker.title = L('他のプロジェクトを取り込む（externals にコピーして Card in Card として置きます）')
@@ -162,6 +171,10 @@ export function mountSidebar(root: HTMLElement, session: ProjectSession, tab: Wo
     rows.length = 0
     visible.replaceChildren()
     const ungrouped = new Set(session.cards(tab.scope).flatMap(c => str(get(c, 'id')) ?? []))
+    const query = find.value.trim().toLowerCase()
+    if (query) for (const id of ungrouped) {
+      if (!id.toLowerCase().includes(query) && !session.displayName(key([...tab.scope, id])).toLowerCase().includes(query)) ungrouped.delete(id)
+    }
     if (!ungrouped.size) visible.append(html('div', 'sidebar-row secondary', L('Card はありません')))
     const groups = session.groups(tab.scope)
     const add = (id: string) => rows.push(cardRow(visible, session, tab, key([...tab.scope, id]), !!groups.length))

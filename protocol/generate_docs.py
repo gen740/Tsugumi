@@ -143,8 +143,8 @@ def render() -> str:
     for n in union_members(text, "RunEventValue"):
         out.append(f"- `{n}`")
     out += ["", "## Host and Agent service contracts", "",
-            "Both services include [service_common.fbs](../../protocol/service_common.fbs): Hello, Failure, Acknowledgement, ProviderSelection, Access, PermissionKind, Usage and TextResult have one definition. Secret ProviderInput belongs only to Host.", "",
-            "Agent keeps conversations, turns, tools and conversation access prompts. Host keeps shared operations, including reference demos and version notes; model use does not decide the contract. External Agents read demos through ToolCall (demo_list/demo_read), not direct Host RPC.", ""]
+            "Both services include [service_common.fbs](../../protocol/service_common.fbs) for the authenticated connection, error, acknowledgement, text and permission types.", "",
+            "Agent RPC carries MCP calls, activity, handoffs and permission decisions. Host RPC carries shared operations, including reference demos and version notes. External Agents read demos through ToolCall (demo_list/demo_read), not direct Host RPC.", ""]
     common = tables((ROOT / "protocol/service_common.fbs").read_text())
     for service, identifier, principals in [("agent", "TSA0", "user and external"), ("host", "TSH0", "user only")]:
         schema = (ROOT / f"protocol/{service}.fbs").read_text()

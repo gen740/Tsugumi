@@ -6,13 +6,33 @@ namespace tsugumi::host {
 namespace {
 auto HostSchema(sql::Db& db) -> void {
   db.exec(
-      "CREATE TABLE IF NOT EXISTS mcp_clients(id TEXT PRIMARY KEY, resource TEXT NOT NULL,"
-      "redirects TEXT NOT NULL, method TEXT NOT NULL, secret TEXT NOT NULL, used INTEGER NOT NULL);"
-      "CREATE TABLE IF NOT EXISTS mcp_grants(id TEXT PRIMARY KEY, client TEXT NOT NULL,"
-      "redirect TEXT NOT NULL, match_code TEXT UNIQUE, handle TEXT UNIQUE, state TEXT, challenge TEXT,"
-      "status TEXT NOT NULL, code TEXT UNIQUE, access TEXT UNIQUE, refresh TEXT UNIQUE,"
+      "CREATE TABLE IF NOT EXISTS mcp_clients(id TEXT PRIMARY KEY, resource "
+      "TEXT NOT NULL,"
+      "redirects TEXT NOT NULL, method TEXT NOT NULL, secret TEXT NOT NULL, "
+      "used INTEGER NOT NULL);"
+      "CREATE TABLE IF NOT EXISTS mcp_grants(id TEXT PRIMARY KEY, client TEXT "
+      "NOT NULL,"
+      "redirect TEXT NOT NULL, match_code TEXT UNIQUE, handle TEXT UNIQUE, "
+      "state TEXT, challenge TEXT,"
+      "status TEXT NOT NULL, code TEXT UNIQUE, access TEXT UNIQUE, refresh "
+      "TEXT UNIQUE,"
       "access_until INTEGER, expires INTEGER NOT NULL);"
-      "CREATE TABLE IF NOT EXISTS mcp_spent(token TEXT PRIMARY KEY, grant_id TEXT NOT NULL);");
+      "CREATE TABLE IF NOT EXISTS mcp_spent(token TEXT PRIMARY KEY, grant_id "
+      "TEXT NOT NULL);");
+  db.exec(
+      "CREATE TABLE IF NOT EXISTS mcp_handoffs(project TEXT NOT NULL, seq "
+      "INTEGER NOT NULL, "
+      "id TEXT NOT NULL, created INTEGER NOT NULL, kind TEXT NOT NULL, cards "
+      "TEXT NOT NULL, "
+      "PRIMARY KEY(project,seq));"
+      "CREATE TABLE IF NOT EXISTS mcp_calls(session TEXT NOT NULL, id TEXT NOT "
+      "NULL, "
+      "digest TEXT NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL, "
+      "error INTEGER NOT NULL, project TEXT NOT NULL, tool TEXT NOT NULL, "
+      "operation TEXT NOT NULL, "
+      "PRIMARY KEY(session,id));"
+      "CREATE INDEX IF NOT EXISTS mcp_pending ON mcp_calls(session,digest) "
+      "WHERE state='sent';");
   db.exec(
       "CREATE TABLE IF NOT EXISTS identifiers(scope TEXT NOT NULL, id TEXT "
       "NOT NULL, PRIMARY KEY(scope,id))");
@@ -30,9 +50,7 @@ auto HostSchema(sql::Db& db) -> void {
       "CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY, "
       "project TEXT NOT NULL, conversation TEXT NOT NULL, call TEXT NOT "
       "NULL, digest TEXT NOT NULL, approval BLOB NOT NULL, state TEXT NOT "
-      "NULL, UNIQUE(conversation,call));"
-      "CREATE TABLE IF NOT EXISTS providers(conversation TEXT PRIMARY KEY, "
-      "record BLOB NOT NULL);");
+      "NULL, UNIQUE(conversation,call));");
   db.exec(
       "CREATE TABLE IF NOT EXISTS host_path_bindings(project TEXT NOT NULL, "
       "scope TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, "
@@ -48,12 +66,6 @@ auto HostSchema(sql::Db& db) -> void {
       "INSERT INTO settings_revision SELECT 0,lower(hex(randomblob(16))) "
       "WHERE NOT EXISTS "
       "(SELECT 1 FROM settings_revision);"
-      "CREATE TABLE IF NOT EXISTS accounts(profile TEXT,id TEXT,record BLOB "
-      "NOT NULL,PRIMARY KEY(profile,id));"
-      "CREATE TABLE IF NOT EXISTS oauth_hosts(profile TEXT PRIMARY KEY,id "
-      "TEXT NOT NULL);"
-      "CREATE TABLE IF NOT EXISTS credentials(id TEXT PRIMARY KEY, record "
-      "BLOB NOT NULL);"
       "CREATE TABLE IF NOT EXISTS secrets(id TEXT PRIMARY KEY, value TEXT "
       "NOT NULL)");
   db.exec(
@@ -64,12 +76,7 @@ auto HostSchema(sql::Db& db) -> void {
       "path TEXT NOT NULL, execution_path TEXT NOT NULL, PRIMARY "
       "KEY(project,path));"
       "CREATE TABLE IF NOT EXISTS project_paths(id TEXT PRIMARY KEY, path "
-      "TEXT NOT NULL);"
-      "CREATE TABLE IF NOT EXISTS skill_catalogs(conversation TEXT PRIMARY "
-      "KEY, path TEXT NOT NULL, folders BLOB NOT NULL);"
-      "CREATE TABLE IF NOT EXISTS model_lists(id TEXT NOT NULL, profile TEXT "
-      "NOT NULL, account_profile TEXT NOT NULL, models BLOB NOT NULL, "
-      "PRIMARY KEY(id,profile,account_profile));");
+      "TEXT NOT NULL);");
 }
 }  // namespace
 HostStore::HostStore(const std::filesystem::path& directory, Open mode)

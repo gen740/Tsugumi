@@ -1,5 +1,4 @@
 set(_tsugumi_host_rpc_host_sources
-  agent/conversation_store_rpc_test.cc
   agent/rpc_test.cc
   agent/host_rpc_test.cc
   agent/view_rpc_test.cc
@@ -10,7 +9,6 @@ set(_tsugumi_host_rpc_host_sources
 )
 if(NOT TSUGUMI_NATIVE_DARWIN_TESTS)
   list(APPEND _tsugumi_host_rpc_host_sources
-    agent/models_rpc_test.cc
     agent/guide_rpc_test.cc
     agent/run_wait_rpc_test.cc
     agent/save_rpc_test.cc

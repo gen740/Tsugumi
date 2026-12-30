@@ -5,7 +5,7 @@ endif()
 include(${CMAKE_CURRENT_LIST_DIR}/host-settings-sources.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/host-environment-sources.cmake)
 
-# Storage, Skill reads, environment adapters and thought timing need no sockets.
+# Storage, Skill reads and environment adapters need no sockets.
 add_executable(tsugumi_host_settings_tests
   ${_tsugumi_host_policy_sources}
   ${_tsugumi_host_versions_sources}

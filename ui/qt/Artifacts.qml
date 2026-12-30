@@ -39,13 +39,17 @@ Dialog {
     closePolicy: Popup.CloseOnEscape
     background: Rectangle { color: browser.host.paper; radius: 12; border.color: browser.host.stroke }
     function l(key) { return host.l(key) }
-    function present(item) {
+    function present(item, selectedRun = null) {
         onlyCard.checked = true
         card = item ? (session.scope ? session.scope + "/" : "") + item.key : ""
         runs = []
         search.clear()
         open()
-        history("")
+        if (selectedRun) {
+            runs = [selectedRun]
+            run.currentIndex = 0
+            load("")
+        } else history("")
     }
     function clearFile() {
         session.cancelMember()

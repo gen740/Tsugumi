@@ -12,9 +12,8 @@ ColumnLayout {
     readonly property var session: host.session
     readonly property string page: controller.section
     readonly property bool services: page === "services"
-    readonly property bool api: page === "api"
     readonly property bool caches: page === "binaryCaches"
-    readonly property bool modal: edit.visible || removal.visible || auth.modal
+    readonly property bool modal: edit.visible || removal.visible
     property var entries: []
     property string publicKey: ""
     property string message: ""
@@ -31,7 +30,7 @@ ColumnLayout {
         loaded = pending = false
         edit.close()
         removal.close()
-        if (visible && controller.visible && (api || caches || services)) refresh()
+        if (visible && controller.visible && (caches || services)) refresh()
     }
     onPageChanged: Qt.callLater(reset)
     onVisibleChanged: Qt.callLater(reset)
@@ -53,17 +52,9 @@ ColumnLayout {
     }
     function refresh() {
         loaded = false
-        if (api) {
-            request("providerStatus",{id:"openai"},first => {
-                request("providerStatus",{id:"anthropic"},second => {
-                    entries = [first,second]
-                    loaded = true
-                })
-            })
-        } else request(page,{},adopt)
+        request(page,{},adopt)
     }
     function identify(entry) {
-        if (api) return entry.id === "openai" ? "OpenAI" : "Anthropic"
         return entry.name || entry.id
     }
     function measure(id) {
@@ -77,10 +68,7 @@ ColumnLayout {
         const id = current?.id ?? (services ? identity.text.trim() : session.newId())
         const local = id === "local"
         let operation, data
-        if (api) {
-            operation = "putProvider"
-            data = remove ? {id:id,remove:true} : {id:id,api_key:password.text}
-        } else if (services) {
+        if (services) {
             operation = remove ? "removeService" : "putService"
             data = remove ? {id:id} : {id:id,name:nameField.text.trim(),endpoint:endpoint.text.trim(),
                 worker_public_key:keyField.text.trim(),verify:!!current && !local}
@@ -99,8 +87,7 @@ ColumnLayout {
             data = {caches:list}
         }
         request(operation,data,result => {
-            if (api) entries = entries.map(e => e.id === id ? result : e)
-            else adopt(result)
+            adopt(result)
             edit.close()
             message = services && !remove && !local ?
                 (current ? l("接続を確認しました。") : l("公開鍵を登録しました。authorized_keys にホストの公開鍵を追加してから接続を確認してください。"))
@@ -115,7 +102,7 @@ ColumnLayout {
     RowLayout {
         Label {
             Layout.fillWidth: true; font.weight: Font.DemiBold
-            text: pane.l(pane.api ? "API キー" : pane.services ? "このホストの公開鍵" : "キャッシュ接続")
+            text: pane.l(pane.services ? "このホストの公開鍵" : "キャッシュ接続")
         }
         BusyIndicator { visible: pane.pending; running: visible; implicitWidth: 24; implicitHeight: 24 }
         ActionButton { text: pane.l("再読み込み"); enabled: !pane.pending; onClicked: pane.refresh() }
@@ -148,7 +135,7 @@ ColumnLayout {
                         text: pane.identify(row.modelData)
                     }
                     Label {
-                        text: pane.api ? pane.l(row.modelData.configured ? "設定済み" : "未設定") : row.caps.native_system ?? ""
+                        text: row.caps.native_system ?? ""
                         objectName: "hostStatus:" + row.modelData.id
                     }
                     ActionButton {
@@ -181,14 +168,13 @@ ColumnLayout {
         }
     }
     RowLayout {
-        visible: !pane.api; enabled: pane.loaded && !pane.pending
+        enabled: pane.loaded && !pane.pending
         ActionButton {
             objectName: "addHostEntry"; text: pane.l(pane.services ? "実行サービスを追加" : "キャッシュ接続を追加"); symbol: "add"
             onClicked: edit.present(null)
         }
         ActionButton { visible: pane.services; text: pane.l("すべて測り直す"); onClicked: pane.measure("") }
     }
-    ChatGPTConnection { id: auth; Layout.fillWidth: true; pane: parent; visible: parent.api && parent.visible }
     Note { text: pane.failure || pane.message }
     Dialog {
         id: edit
@@ -198,7 +184,7 @@ ColumnLayout {
                                             !pane.entries.some(e => e.id === identity.text.trim()))
         parent: Overlay.overlay; modal: true; anchors.centerIn: parent
         width: Math.min(parent.width-40,560); padding: 18
-        title: pane.api && entry ? pane.identify(entry) : pane.l(pane.services ? "実行サービス" : "キャッシュ接続")
+        title: pane.l(pane.services ? "実行サービス" : "キャッシュ接続")
         background: Rectangle { radius: 12; color: pane.host.paper; border.color: pane.host.stroke }
         closePolicy: pane.pending ? Popup.NoAutoClose : Popup.CloseOnEscape
         function present(value) {
@@ -223,42 +209,42 @@ ColumnLayout {
         ColumnLayout {
             width: parent.width; spacing: 10
             enabled: !pane.pending
-            Input { id: nameField; visible: !pane.api; label: pane.l("名前"); field.objectName: "hostName" }
+            Input { id: nameField; label: pane.l("名前"); field.objectName: "hostName" }
             Input {
                 id: identity; visible: pane.services; enabled: !edit.entry
                 label: pane.l("サービス ID"); field.objectName: "serviceId"
             }
             Input {
-                id: endpoint; visible: !pane.api; enabled: !edit.local
+                id: endpoint; enabled: !edit.local
                 label: pane.l(pane.services ? "実行デーモンの接続先" : "キャッシュ URL")
                 field.placeholderText: pane.services ? "tls://worker.example:8765" : "https://cache.example.org/team"
                 field.objectName: "hostEndpoint"
             }
             Input {
-                id: keyField; visible: !pane.api; enabled: !edit.local
+                id: keyField; enabled: !edit.local
                 label: pane.l(pane.services ? "実行デーモンの公開鍵" : "署名の公開鍵")
                 field.placeholderText: pane.services ? "ed25519:…" : "cache-name:base64"
                 field.objectName: "publicKey"
             }
             Input { id: username; visible: pane.caches; label: pane.l("ユーザー名") }
             Input {
-                id: secret; visible: !pane.services; label: pane.l(pane.api ? "API キー" : "パスワード・token")
+                id: secret; visible: pane.caches; label: pane.l("パスワード・token")
                 field.echoMode: TextInput.Password; field.passwordMaskDelay: 0
                 field.objectName: "credentialInput"
-                field.placeholderText: edit.entry?.has_password || edit.entry?.configured ? pane.l("設定済み") : ""
+                field.placeholderText: edit.entry?.has_password ? pane.l("設定済み") : ""
             }
             Note { text: pane.failure }
             BusyIndicator { visible: pane.pending; running: visible; implicitWidth: 22; implicitHeight: 22 }
             RowLayout {
                 ActionButton {
-                    text: pane.l("削除"); visible: !!edit.entry && !edit.local && (!pane.api || !!edit.entry.configured)
+                    text: pane.l("削除"); visible: !!edit.entry && !edit.local
                     onClicked: removal.open()
                 }
                 Item { Layout.fillWidth: true }
                 ActionButton { text: pane.l("キャンセル"); objectName: "cancelHostEntry"; onClicked: edit.close() }
                 ActionButton {
                     primary: true; objectName: "saveHostEntry"
-                    enabled: pane.api ? !!password.text.trim() : !!nameField.text.trim() && (!pane.services || edit.validId)
+                    enabled: !!nameField.text.trim() && (!pane.services || edit.validId)
                         && (edit.local || (!!endpoint.text.trim() && !!keyField.text.trim()))
                     text: pane.services && !edit.local ? pane.l(edit.entry ? "接続を確認して更新" : "登録") : pane.l("保存")
                     onClicked: pane.save(false)

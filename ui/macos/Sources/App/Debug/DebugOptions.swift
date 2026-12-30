@@ -9,9 +9,6 @@ final class DebugOptions {
   /// The canvas outlines what takes a click: each Card's hit shape, the band
   /// around each wire that selects it, and the canvas's solid rectangles.
   var showHitAreas: Bool { didSet { d.set(showHitAreas, forKey: "debug.showHitAreas") } }
-  /// A failed Agent tool call shows its arguments and the whole result as
-  /// returned, not only the short reason.
-  var fullErrorDetail: Bool { didSet { d.set(fullErrorDetail, forKey: "debug.fullErrorDetail") } }
   /// The details over a Card or a wire add their keys (Card key, connection
   /// index and ports), as they appear in tsugumi.json and the logs.
   var showKeys: Bool { didSet { d.set(showKeys, forKey: "debug.showKeys") } }
@@ -21,15 +18,13 @@ final class DebugOptions {
 
   private init() {
     showHitAreas = d.bool(forKey: "debug.showHitAreas")
-    fullErrorDetail = d.bool(forKey: "debug.fullErrorDetail")
     showKeys = d.bool(forKey: "debug.showKeys")
   }
 
-  var anyOn: Bool { showHitAreas || fullErrorDetail || showKeys || showCanvasStats }
+  var anyOn: Bool { showHitAreas || showKeys || showCanvasStats }
 
   func reset() {
     showHitAreas = false
-    fullErrorDetail = false
     showKeys = false
     showCanvasStats = false
   }
@@ -59,11 +54,6 @@ struct DebugPanel: View {
           .font(.caption).foregroundStyle(.secondary)
         Toggle("Canvas の状態を表示", isOn: $options.showCanvasStats)
         Text("カメラ、Card と配線の数、最後の配線ルーティングにかかった時間を Canvas の隅に出します。")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-      Section("チャット") {
-        Toggle("ツールのエラーを詳しく表示", isOn: $options.fullErrorDetail)
-        Text("失敗したツール呼び出しに、短い理由に加えて引数と返ってきた結果の全文を出します。")
           .font(.caption).foregroundStyle(.secondary)
       }
       Section {

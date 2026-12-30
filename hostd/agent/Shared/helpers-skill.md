@@ -1,17 +1,15 @@
 ---
 name: helpers
-description: When to delegate work to helper Agents, how to scope it, and what helpers return
+description: Split independent Card work across scoped MCP sessions.
 ---
-Use `delegate` when independent tasks benefit from running in parallel or a task benefits from a separate context. Otherwise, do the work yourself.
+Use a separate MCP connection for each helper if your client supports delegation and the person authorizes it. Keep shared wiring, permission decisions and the final whole trial with the coordinator.
 
-Tasks in one `delegate` call run in parallel. Each returns its final reply (≤8 KiB). The full trace stays in chat. Give each helper the question, required inputs, limits and expected evidence in its instruction. It does not inherit the conversation.
+On the helper's first `tsugumi_open`, pass the project folder and a `scope` with all three lists. For example:
 
-Card paths are exact permanent paths (`[a-z][a-z0-9_]{0,63}` per segment; containers do not include inner Cards). Empty arrays permit none; omit sets only when unscoped helpers are enabled.
+```json
+{"folder":"/work/project","scope":{"read_cards":["events"],"write_cards":["fit"],"run_cards":["fit"]}}
+```
 
-`read_cards` also allows reading upstream wired Cards. `run_cards` must cover the requested plan. A scoped helper can run one assigned Code Card without propagation or use a saved-input Bash probe with both read and run access. See `reference:run-trial.md`. Leave Worker downloads and full verification outside the assigned scope to the parent.
+Use full Card paths. Give helpers disjoint writes. A helper can read upstream dependencies. Its project and scope stay bound for that connection. Never reconnect without the scope to get around a refusal.
 
-Wire edits require both ends in scope and at least one writable. A helper implements a Draft only if all incident ends are in scope; otherwise it leaves `type: "draft"` and returns the definition/rebindings.
-
-Cards reserved via `project.card_id` belong to the helper. Project-wide settings, layout, and subgraph definitions stay with the parent (`externals/<id>/` for nested projects).
-
-`depth` and `count` (default 0) cap nested helper spawning; the main Agent has no limit.
+Read the current revision before saving. If another save intervenes, re-read and reconcile it. Test the assigned Card with `run`, `mode: "experiment"`, `card` and `propagate: false`. Report the changed paths, revision, Run ID, evidence and any untested assumptions. Close the project when done.

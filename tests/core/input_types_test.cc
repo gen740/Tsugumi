@@ -3,7 +3,7 @@
 #include <gtest/gtest.h>
 
 #include "agent/catalog.hh"
-#include "agent/context.hh"
+#include "agent/tool_types.hh"
 #include "test_document.hh"
 #include "tsugumi/document/input_schema.hh"
 #include "tsugumi/document/input_types.hh"
@@ -342,7 +342,7 @@ root_type Outputs;)",
       rendered.contains("nested_flatbuffer: \"inputs.first.Sample.Inner\""));
 }
 
-TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
+TEST(InputTypes, LargeDefinitionIsNeverClipped) {
   std::string schema = "table Large {\n";
   for (int i = 0; i < 5000; ++i)
     schema += "  field_" + std::to_string(i) + ":double;\n";
@@ -359,19 +359,7 @@ TEST(InputTypes, LargeDefinitionAndModelResultAreNeverClipped) {
   ASSERT_GT(definition.size(), agent::kResultBytes);
   EXPECT_TRUE(definition.contains("field_4999:double"));
   EXPECT_TRUE(definition.contains("root_type Large;"));
-  agent::ContentBlock call;
-  call.type = "tool_use";
-  call.name = "input_types";
-  call.id = "types";
-  agent::ContentBlock result;
-  result.type = "tool_result";
-  result.id = call.id;
-  result.text = definition;
-  const std::vector<agent::Message> messages{
-      {"assistant", {call}, {}, {}, agent::ProviderAPI::AnthropicMessages},
-      {"user", {result}, {}, {}, agent::ProviderAPI::AnthropicMessages}};
-  const auto view = agent::RequestMessages(messages, 100);
-  EXPECT_EQ(view.back().content[0].text, definition);
+
 }
 }  // namespace
 }  // namespace tsugumi

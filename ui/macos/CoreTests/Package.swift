@@ -1,6 +1,6 @@
 // swift-tools-version:6.2
 // Platform adapters and launcher tests, built without the app's renderer.
-// Core Agent behavior is tested through public RPC in tests/core.
+// MCP behavior is tested through public RPC in tests/core.
 //
 //   cd ui/macos/CoreTests && swift test
 import PackageDescription

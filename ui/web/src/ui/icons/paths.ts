@@ -1,9 +1,11 @@
 import { ICONS as CANVAS } from './canvas'
-import { ICONS as CHAT } from './chat'
 import { ICONS as DETAIL } from './detail'
 import { ICONS as SHELL } from './shell'
 
 const BASE: Record<string, string> = {
+  lock: 'M4 7.2h8v6.6H4zM5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9',
+  'folder.badge.questionmark': 'M1.8 3.5h4.4l1.4 1.6h6.6v7.9H1.8zM6.6 7.6a1.4 1.4 0 1 1 2 1.3c-.5.2-.6.6-.6 1M8 11.4v.1',
+  'folder.badge.gearshape': 'M1.8 3.5h4.4l1.4 1.6h6.6v7.9H1.8zM10.5 8.2a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8zM10.5 6.9v.6M10.5 11.7v.6M8.6 9.6h.6M11.8 9.6h.6',
   circle: 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8z',
   'circle.dotted': 'M8 1.8v.01M12.4 3.6v.01M14.2 8v.01M12.4 12.4v.01M8 14.2v.01M3.6 12.4v.01M1.8 8v.01M3.6 3.6v.01',
   'play.circle': 'M8 1.8a6.2 6.2 0 1 0 0 12.4A6.2 6.2 0 0 0 8 1.8zM6.5 5.4v5.2L10.6 8z',
@@ -110,7 +112,7 @@ const BASE: Record<string, string> = {
   'rectangle.portrait.and.arrow.right': 'M9.5 3V2H2.5v12h7v-1M6.5 8h7.5M11.8 5.7 14 8l-2.2 2.3',
 }
 
-const paths: Record<string, string> = { ...BASE, ...CANVAS, ...DETAIL, ...SHELL, ...CHAT }
+const paths: Record<string, string> = { ...BASE, ...CANVAS, ...DETAIL, ...SHELL }
 
 /** Symbols drawn as a filled disc with the glyph knocked out. */
 const FILLED: Record<string, string> = {

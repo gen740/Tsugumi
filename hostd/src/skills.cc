@@ -10,7 +10,6 @@
 #include <set>
 #include <sstream>
 
-#include "agent/helper_scope.hh"
 #include "tsugumi/util/fs.hh"
 #include "tsugumi/util/text.hh"
 
@@ -354,56 +353,6 @@ auto SkillScope(std::string_view text)
   throw std::runtime_error("Unclosed Skill front matter");
 }
 
-auto ScopedSkillTask(std::string_view text, const std::string& name,
-                     const std::vector<std::string>& cards,
-                     const std::string& instruction)
-    -> Tsugumi::Agent::HelperTaskT {
-  const auto scope = SkillScope(text);
-  if (!scope || cards.empty())
-    throw std::runtime_error(
-        "A scoped helper requires a declared Skill and selected Cards");
-  Tsugumi::Agent::HelperTaskT task;
-  task.name = name;
-  task.instruction = instruction + "\n" + std::string(text);
-  auto access = [&](const char* mode) {
-    auto list = std::make_unique<Tsugumi::Agent::HelperCardsT>();
-    if (std::ranges::find(*scope, mode) != scope->end()) list->cards = cards;
-    return list;
-  };
-  task.read_cards = access("read");
-  task.write_cards = access("write");
-  task.run_cards = access("run");
-  agent::HelperScope::Validate(task, false);
-  return task;
-}
-
-auto SelectScopedSkill(const H::SkillsListT& catalog,
-                       const std::vector<std::string>& names,
-                       const std::string& explicit_name,
-                       const std::vector<std::string>& cards,
-                       const std::string& instruction)
-    -> std::optional<Tsugumi::Agent::HelperTaskT> {
-  std::set<std::string> selected;
-  for (const auto& name : names) selected.insert(SkillNameKey(name));
-  std::vector<const H::SkillT*> matches;
-  for (const auto& skill : catalog.skills)
-    if ((!explicit_name.empty() && skill->name == explicit_name) ||
-        (selected.contains(skill->name) && skill->scoped))
-      matches.push_back(skill.get());
-  if (matches.empty() && explicit_name.empty()) return std::nullopt;
-  if (matches.size() != 1 || selected.size() > 1 ||
-      matches.front()->status != H::SkillStatus::ready || !matches.front()->scoped)
-    throw std::runtime_error(
-        "Select exactly one unambiguous Skill with a valid scope declaration");
-  const auto& skill = *matches.front();
-  const auto bytes = skill.path.starts_with("builtin:")
-                         ? BundledSkill(skill.path)
-                         : ReadSkill(skill.source_folder, skill.path);
-  auto task = ScopedSkillTask(bytes, skill.name, cards, instruction);
-  task.skill_path = skill.path;
-  return task;
-}
-
 auto BundledSkill(const std::string& path) -> std::string {
   const auto& skills = BundledSkills();
   const auto found = skills.find(path);
@@ -424,10 +373,6 @@ auto ReadSkill(const fs::path& root, const fs::path& file) -> std::string {
   if (bytes.size() >= kSkillLimit)
     throw std::runtime_error("The selected skill must be smaller than 512 KiB");
   return bytes;
-}
-
-auto SkillNameKey(std::string_view name) -> std::string {
-  return Normalize(RepairUTF8(name));
 }
 
 namespace {

@@ -11,7 +11,7 @@ import TsugumiAgentClient
 /// to TSUGUMI_UI_LOG, pausing so an outside tool can take the picture.
 ///
 ///   wait <seconds>                  sidebar hide|show
-///   size <width> <height>           chat show|hide
+///   size <width> <height>           mcp show|hide
 ///   select <card path>              open card <card path> <category>
 ///   open definitions | workflow-settings
 ///   settings <category>             close settings
@@ -28,9 +28,10 @@ import TsugumiAgentClient
 ///   winsize <w> <h> <window title>  home | demos (Home's demo list)
 ///   open versions
 ///   hoverversion <row>              (what the pointer on that row of the version tree opens)
-///   add <template> <x> <y>          wire <index>   chatsample
-///   chatsend <text>                 waitchat
-///   chatstate | chatstop            reopen <project folder> (from Home)
+///   add <template> <x> <y>          wire <index>
+///   generate | generate-comments    (opens the MCP request preview only)
+///   comment <card path> <text>      (adds a Card comment)
+///   reopen <project folder> (from Home)
 ///   explainer (Help > Learn about Tsugumi)   scroll <x> <y> <dy> [window title]
 ///   marquee <x1> <y1> <x2> <y2>     (world units: what Shift + drag over them selects)
 ///   menu <item title>               (presses the menu bar's item)
@@ -47,11 +48,8 @@ import TsugumiAgentClient
 ///   views                           (a line per open Card view: panel or window, and where its panel is)
 ///   offlineedit <card> <param> <v>  (every open project loses its environment and gets an edit; then the app quits, with them unsaved)
 ///   answer <n>                      (presses the n-th button of the next alert: a quit's question)
-///   modelmenu [capture name]        (lists the chat's model menu; with a name, a picture of the window)
-///   modelpick <item title>          (presses that item of the chat's model menu)
-///   guideshow <json>                (the bird does what a guide_show with these arguments asks)
+///   guide                           (the scripted guide for the current demo)
 ///   guideclose                      (its bubble is closed; it flies home)
-///   guidesetup [close]              (Home shows the first start's key sheet, which scripts otherwise never see)
 ///   retryhost                      (the setup screen’s Restart Host Service action)
 ///   stopenv                         (stops the project's environment: without it, it keeps its place in the shared VM)
 ///   (points from the window's top-left; sent to the window like a real
@@ -85,15 +83,11 @@ final class UIScript {
   }()
 
   var request: Request?
-  /// Home shows the first start's sheet (`guidesetup`), quiet as scripts are.
-  var guideSetup = false
   /// Whether a canvas has the keyboard focus (reported by `state`).
   @ObservationIgnored var canvasFocused = false
   /// The main window steps act on (`window <n>`; the first one there is until then).
   @ObservationIgnored private weak var chosen: Workspace?
   var workspace: Workspace? { chosen ?? AppModel.shared.mainWindows.first }
-  /// The model menu of the open chat (`modelmenu`, `modelpick`).
-  @ObservationIgnored weak var modelMenu: ModelMenu?
   /// Card settings windows that are open (scripts edit their working copies).
   @ObservationIgnored var editors: [CardKey: CardEditorModel] = [:]
   @ObservationIgnored private var log: FileHandle?
@@ -150,7 +144,6 @@ final class UIScript {
     }
     let seenSessions = NSHashTable<ProjectSession>.weakObjects()
     let seenTabs = NSHashTable<WorkflowTab>.weakObjects()
-    let seenChats = NSHashTable<ChatController>.weakObjects()
     for line in lines {
       let w = line.split(separator: " ").map(String.init)
       guard let cmd = w.first, !cmd.hasPrefix("#"), cmd != "nowait" else { continue }
@@ -162,7 +155,7 @@ final class UIScript {
       case "waitconnect":
         for _ in 0..<900 where !(workspace?.session?.connected ?? false) { try? await Task.sleep(for: .milliseconds(100)) }
       case "sidebar": workspace?.showSidebar = w[1] != "hide"
-      case "chat": workspace?.showChat = w[1] == "show"
+      case "mcp": workspace?.showMcpActivity = w[1] == "show"
       case "size":
         if let win = mainWindow, let width = Double(w[1]), let height = Double(w[2]) {
           var f = win.frame
@@ -228,12 +221,11 @@ final class UIScript {
         if let w = workspace, let session {
           seenSessions.add(session)
           for tab in w.tabs { seenTabs.add(tab) }
-          for chat in AppModel.shared.openChats where chat.session === session { seenChats.add(chat) }
           AppModel.shared.leaveProject(in: w)
         }
       case "lifetime":
         say("live sessions=\(seenSessions.allObjects.count) tabs=\(seenTabs.allObjects.count) "
-          + "chats=\(seenChats.allObjects.count) registered=\(AppModel.shared.sessions.count)")
+          + "registered=\(AppModel.shared.sessions.count)")
       case "newproject": request = .newProject
       case "openproject": request = .project(URL(fileURLWithPath: w.dropFirst().joined(separator: " ")))
       case "openexternal": request = .openExternal(URL(fileURLWithPath: w.dropFirst().joined(separator: " ")))
@@ -320,23 +312,10 @@ final class UIScript {
           AppModel.shared.hold(s)
           workspace?.open(s)
         }
-      case "chatstop":
-        // The chat's stop button.
-        if let s = session { AppModel.shared.chat(for: s).cancel() }
-      case "chatstate":
-        if let s = session {
-          let chat = AppModel.shared.chat(for: s)
-          let last = chat.items.last.map { "\($0.role): \($0.text.prefix(60))" } ?? "-"
-          say("chatstate bound=\(chat.session === s) busy=\(chat.busy) items=\(chat.items.count) status=\(chat.status?.message ?? "-") last=\(last.replacingOccurrences(of: "\n", with: " "))")
-        }
       case "demos": NotificationCenter.default.post(name: .appShowDemos, object: nil)
       case "generate":
-        // The canvas's "Generate Cards": the Drafts of the shown scope go to the Agent.
         if let s = session, let t = workspace?.active {
-          let drafts = s.cards(in: t.scope).compactMap { $0["id"]?.string }.map { key(t.scope + [$0]) }.filter { s.kind($0) == .draft }
-          workspace?.showChat = true
-          AppModel.shared.chat(for: s).generateDrafts(scope: t.scope, cards: drafts)
-          say("generate \(drafts)")
+          workspace?.handoff = McpHandoff(.draft, session: s, tab: t)
         }
       case "comment":
         // comment <card> <text>: a comment written on a Card, as in its settings window
@@ -345,16 +324,11 @@ final class UIScript {
           catch { say("comment failed: \(error)") }
         }
       case "generate-comments":
-        // The canvas's "Generate from comments": the open comments of the shown scope go to the Agent.
         if let s = session, let t = workspace?.active {
-          let cards = s.cardsWithOpenComments(in: t.scope)
-          workspace?.showChat = true
-          AppModel.shared.chat(for: s).generateFromComments(scope: t.scope, cards: cards)
-          say("generate-comments \(cards)")
+          workspace?.handoff = McpHandoff(.comments, session: s, tab: t)
         }
       case "presence":
-        // presence [thought]: one save cue over the shown scope, with all
-        // changed Cards and wires together; `thought` adds a sample line.
+        // One save cue for the Cards and wires of the shown scope.
         if let s = session, let t = workspace?.active {
           let ids = s.cards(in: t.scope).compactMap { $0["id"]?.string }
           let order = ids.sorted { s.position(key(t.scope + [$0])).y < s.position(key(t.scope + [$1])).y }
@@ -368,7 +342,6 @@ final class UIScript {
                                       to: key(t.scope + [wire.to]), toPort: wire.toPort)
           }
           p.saved(written: written, wires: wires)
-          if w.count > 1 && w[1] == "thought" { p.think(String(localized: "変更を保存しています")) }
           let end = p.beats.last?.end ?? Date()
           Task { @MainActor in
             try? await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow)))
@@ -376,46 +349,6 @@ final class UIScript {
           }
           say("presence \(p.beats.count) scenes, \(String(format: "%.1f", end.timeIntervalSinceNow)) s")
         }
-      case "presencelog":
-        // Writes `bubble <seconds> <scene> | <line>` whenever the tsugumi's
-        // bubble changes, for the rest of the script.
-        if let s = session {
-          let t0 = Date()
-          Task { @MainActor [weak self] in
-            var last: [String: String] = [:], lastError = ""
-            while self?.log != nil {
-              let now = Date()
-              // The main bird and each helper's (named).
-              for p in s.presences {
-                let scene = p.current(at: now).map { "\($0.beat.beat)" } ?? "-"
-                let text = (p.visible(at: now) ? p.line(at: now)?.text : nil) ?? "(none)"
-                let who = p.label ?? "main"
-                let entry = scene.prefix(60) + " | " + text
-                if entry != last[who] {
-                  self?.say(String(format: "bubble %.1f ", now.timeIntervalSince(t0)) + "[\(who)] " + entry)
-                  last[who] = entry
-                }
-              }
-              let err = AppModel.shared.chat(for: s).thoughts.lastError ?? ""
-              if err != lastError {
-                self?.say("thought-error " + err.prefix(300))
-                lastError = err
-              }
-              try? await Task.sleep(for: .milliseconds(250))
-            }
-          }
-        }
-      case "waitchat":
-        // waitchat <minutes>: until the Agent's turn ends
-        if let s = session {
-          let chat = AppModel.shared.chat(for: s)
-          let deadline = Date().addingTimeInterval((Double(w.count > 1 ? w[1] : "30") ?? 30) * 60)
-          try? await Task.sleep(for: .seconds(2))
-          while chat.busy && Date() < deadline { try? await Task.sleep(for: .seconds(2)) }
-          say("chat busy=\(chat.busy) continuable=\(chat.canContinue) status=\(chat.status?.message ?? "-")")
-        }
-      case "continue":
-        if let s = session { AppModel.shared.chat(for: s).continueWork() }
       case "add":
         // add <template> <x> <y>: a built-in Card at a canvas (world) point
         if let s = session, let t = workspace?.active, let tmpl = DefinitionTemplate(rawValue: w[1]) {
@@ -426,35 +359,12 @@ final class UIScript {
       case "wire":
         // wire <index>: selects a connection of the shown scope
         workspace?.active?.selectedConnection = Int(w[1])
-      case "chatsample":
-        if let s = session {
-          AppModel.shared.chat(for: s).showSample(question: "コラッツの漸化式を説明して", answer: """
-          ## コラッツの漸化式
-          $a_0 = n$ から始めて、次の規則で数列を作ります。
-
-          $$
-          a_{k+1} = \\begin{cases} a_k / 2 & a_k \\equiv 0 \\pmod 2 \\\\ 3a_k + 1 & a_k \\equiv 1 \\pmod 2 \\end{cases}
-          $$
-
-          - $n = 27$ では **111 手**で $1$ に着きます
-          - 途中の最大値は $9232$ です
-
-          | $n$ | 停止時間 |
-          | ---: | ---: |
-          | 6 | 8 |
-          | 27 | 111 |
-
-          `compare` Card の出力 `sequence` を `record` が CSV に書きます。
-          """)
-        }
-      case "guideshow":
-        // guideshow <json>: the chat's Tsugumi calls guide_show with these arguments, as a model would.
-        if let s = session { GuideController.shared.chatShow(AppModel.shared.chat(for: s), arguments: w.dropFirst().joined(separator: " ")) }
+      case "guide":
+        if let session { GuideController.shared.startHere(session, tab: workspace?.active) }
       case "guideclose": GuideController.shared.dismissBubble()
-      case "guidesetup": guideSetup = w.count < 2 || w[1] != "close"
       case "setting":
         // setting <key> <json>: a host setting (the settings live in the host service, not in
-        // UserDefaults, so a launch argument cannot set them), e.g. `setting agent.model.chatgpt "gpt-6.1-terra"`.
+        // UserDefaults, so a launch argument cannot set them), e.g. `setting agent.animateWork true`.
         let raw = w.dropFirst(2).joined(separator: " ")
         if w.count > 2, let data = raw.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) {
           CorePreferences.shared.set(value, forKey: w[1])
@@ -468,22 +378,16 @@ final class UIScript {
         // permission allow|deny [minutes]: answers the next decision the Agent waits for
         // (waiting for it to come up) and writes what was asked.
         if let s = session {
-          let chat = AppModel.shared.chat(for: s)
+          let mcp = s.mcp
           let deadline = Date().addingTimeInterval((Double(w.count > 2 ? w[2] : "5") ?? 5) * 60)
-          while chat.permissionPrompt == nil && chat.busy && Date() < deadline { try? await Task.sleep(for: .milliseconds(500)) }
-          if let p = chat.permissionPrompt {
+          while mcp.permissionPrompt == nil && Date() < deadline { try? await Task.sleep(for: .milliseconds(500)) }
+          if let p = mcp.permissionPrompt {
             say("permission \(w[1]): " + p.raw.joined(separator: " | ").replacingOccurrences(of: "\n", with: " "))
-            chat.answerPermissions(id: p.id, allow: w[1] == "allow")
+            await mcp.answer(id: p.id, allow: w[1] == "allow")
           } else {
             say("permission: none asked")
           }
         }
-      case "chatdraft":
-        // chatdraft <text>: puts text in the chat input without sending it (`\n` is a new line).
-        NotificationCenter.default.post(name: .chatDraft, object: w.dropFirst().joined(separator: " ").replacingOccurrences(of: "\\n", with: "\n"))
-      case "chatsend":
-        // chatsend <text>: sends to the configured model (real provider)
-        if let s = session { AppModel.shared.chat(for: s).send(w.dropFirst().joined(separator: " ")) }
       case "focus":
         // Gives the canvas the keyboard focus (as a click on it does).
         if let win = mainWindow { win.makeFirstResponder(win.contentView) }
@@ -525,23 +429,6 @@ final class UIScript {
         }
       case "windows":
         for win in NSApp.windows where win.isVisible { say("window \(win.windowNumber) \(win.identifier?.rawValue ?? "-") \(win.title)") }
-      case "modelmenu":
-        guard let m = modelMenu else { say("modelmenu: no chat open"); break }
-        for item in m.menu.items where !item.isSeparatorItem {
-          say("modelmenu \(item.state == .on ? "[x]" : "[ ]") \(item.isEnabled ? "" : "(off) ")\(item.title)")
-        }
-        if w.count > 1 {
-          // The window with its label, without activating the app as `capture` does.
-          say("capture \(w[1]) \(mainWindow?.windowNumber ?? -1)")
-          try? await Task.sleep(for: .milliseconds(1500))
-        }
-      case "modelpick":
-        let title = w.dropFirst().joined(separator: " ")
-        if let at = modelMenu?.menu.items.firstIndex(where: { $0.title == title }) {
-          modelMenu?.menu.performActionForItem(at: at)
-        } else {
-          say("modelpick: no item \(title)")
-        }
       case "capture":
         let windows = NSApp.windows.filter { $0.isVisible && $0.frame.height > 120 }
         let wanted = w.dropFirst(2).joined(separator: " ")
@@ -654,7 +541,6 @@ final class UIScript {
         // What a click picked: the selected Cards and wire, and the windows open.
         let t = workspace?.active
         say("selection key \(workspace?.window?.isKeyWindow ?? false) active \(NSApp.isActive) cards \(t?.selection.sorted().joined(separator: ",") ?? "-") wire \(t?.selectedConnection.map(String.init) ?? "-") windows \(NSApp.windows.filter(\.isVisible).map(\.title).joined(separator: "|"))")
-      case "chatfailure": if let s = session { AppModel.shared.chat(for: s).showFailureSample() }
       case "projecttrust":
         // projecttrust yes|no: answers the project's trust question (saved for that project)
         if let s = session { await s.setProjectTrust(w.count > 1 && w[1] == "yes") }
@@ -663,7 +549,6 @@ final class UIScript {
         let on = w.count > 2 && w[2] == "on", o = DebugOptions.shared
         switch w[1] {
         case "hit": o.showHitAreas = on
-        case "errors": o.fullErrorDetail = on
         case "keys": o.showKeys = on
         case "stats": o.showCanvasStats = on
         default: say("unknown " + line)

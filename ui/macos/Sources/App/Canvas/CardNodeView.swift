@@ -11,9 +11,13 @@ struct DraftEdit {
 /// A Card as drawn on every canvas, at the screen scale `zoom`.
 struct CardNodeView: View {
   @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.colorSchemeContrast) private var contrast
   let data: CardNodeData
   var zoom: Double = 1
   var selected = false
+  @State private var hovering = false
+  private var detailed: Bool { selected || hovering }
+  private var stagesVisible: Bool { detailed || data.showsStages }
   var portsEditable = true
   var onPortDrag: ((String, CGPoint) -> Void)?
   var onPortDrop: ((String, CGPoint) -> Void)?
@@ -72,8 +76,10 @@ struct CardNodeView: View {
       case .checkpoint: checkpointBody(outline: outline)
       default: routingBody(g, outline: outline)
       }
-      path.stroke(borderColor, style: StrokeStyle(lineWidth: s(selected ? 2.4 : 1), dash: data.isDraft ? [5 * z, 3 * z] : []))
-        .allowsHitTesting(false)
+      if let borderColor {
+        path.stroke(borderColor, style: StrokeStyle(lineWidth: s(selected ? 2.4 : 1), dash: data.isDraft ? [5 * z, 3 * z] : []))
+          .allowsHitTesting(false)
+      }
       portLabels(g)
       portMarks(g)
       if data.openComments > 0 { commentsBadge(outline: outline) }
@@ -82,6 +88,7 @@ struct CardNodeView: View {
     // The outline and the ports: a port sits on the edge, and the half of it
     // outside the outline must still start a wire.
     .contentShape(Self.hitShape(data, zoom: zoom, newPorts: onPortDrag != nil && portsEditable))
+    .onHover { hovering = $0 }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(accessibilityText)
   }
@@ -137,6 +144,7 @@ struct CardNodeView: View {
 
   private var accessibilityText: String {
     var parts = ["Card \(data.title)", data.kind.label, data.runText ?? data.idleText]
+    if data.reusedOutput { parts.append(String(localized: "出力を再利用")) }
     if let s = data.summary { parts.append(s) }
     if !data.errors.isEmpty { parts.append(data.errors.joined(separator: " ")) }
     return parts.joined(separator: ", ")
@@ -145,7 +153,7 @@ struct CardNodeView: View {
   private var fillColor: Color {
     let dark = colorScheme == .dark
     let rgb: Int = switch data.recording {
-    case .off: dark ? 0x2B2B2B : 0xFFFFFF
+    case .off: dark ? 0x2B2B2B : 0xEFEFF1
     case .savedSources: dark ? 0x344049 : 0xE0EAF0
     case .liveSources, .residentWorker: dark ? 0x393531 : 0xEEE6E1
     }
@@ -244,35 +252,39 @@ struct CardNodeView: View {
     .padding(.horizontal, s(9))
   }
 
-  /// An ordinary Card: its name (two lines at most) and its status line, with
-  /// the stage circles on the right. The marks sit beside the name's first line.
+  /// The face changes inside a fixed outline. Keep the stage hit targets
+  /// and the ports in place as the pointer moves onto the Card.
   private func face(_ g: CardGeometry) -> some View {
-    HStack(alignment: .center, spacing: s(8)) {
-      VStack(alignment: .leading, spacing: s(1)) {
-        HStack(alignment: .firstTextBaseline, spacing: s(4)) {
-          Text(verbatim: data.title).font(font(12, .semibold)).lineLimit(2).truncationMode(.tail)
-            .fixedSize(horizontal: false, vertical: true)
-          Spacer(minLength: 0)
-          marks
-        }
-        TimelineView(.periodic(from: .now, by: 30)) { t in
-          let line = data.statusLine(now: t.date)
-          // Too small to read, it keeps its room (the name stays where it is).
+    let line = data.statusLine()
+    let showLine = (detailed || !data.compactStatus) && (zoom >= 0.65 || detailed || data.showsStages)
+    return HStack(spacing: s(4)) {
+      VStack(spacing: s(1)) {
+        Text(verbatim: data.title).font(font(12, .semibold)).lineLimit(2)
+          .multilineTextAlignment(.center).truncationMode(.tail)
+        if showLine {
           Text(verbatim: line.text).font(font(10)).foregroundStyle(line.color)
-            .lineLimit(1).truncationMode(.tail)
-            .opacity(readable(10) ? 1 : 0)
-            .help(line.hover ?? "")
+            .lineLimit(1).truncationMode(.tail).help(line.hover ?? "")
         }
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      if g.stages {
+      .frame(maxWidth: .infinity)
+      if !data.permissions.isEmpty || !data.warnings.isEmpty { marks }
+      if g.stages && stagesVisible {
         StageDots(progress: (data.stage ?? .notRun(code: true)).marked(data.state),
                   zoom: zoom, onTap: data.invocation > 0 ? onStageTap : nil)
-      } else if data.kind == .subgraph {
-        Image(systemName: data.symbol ?? "link").font(font(10)).foregroundStyle(.secondary)
+          .frame(width: s(13))
+      } else {
+        let st: Tsugumi_Data_CardState = data.errors.isEmpty ? data.state ?? .notStarted : .failed
+        let symbol = data.kind == .subgraph && detailed ? data.symbol ?? "link"
+          : data.reusedOutput && st == .succeeded ? "arrow.counterclockwise"
+          : st == .succeeded ? "checkmark" : st == .notStarted ? "circle" : st.symbol
+        Image(systemName: symbol).font(font(11, .semibold))
+          .foregroundStyle(st == .blocked ? .secondary : st.color)
+          .frame(width: s(13))
+          .help(line.text)
       }
     }
-    .padding(.leading, s(10)).padding(.trailing, s(9))
+    .padding(.leading, s(22)).padding(.trailing, s(9))
+    .help(line.hover.map { line.text + " · " + $0 } ?? line.text)
   }
 
   /// Permissions and warnings.
@@ -337,7 +349,7 @@ struct CardNodeView: View {
     .buttonStyle(.plain)
     .disabled(!enabled)
     .accessibilityLabel(stop ? "停止" : "実行")
-    .help(stop ? tip(String(localized: "Workflow の実行を停止（チャットの回答停止とは別の操作です）"), .stop)
+    .help(stop ? tip(String(localized: "ワークフローの実行を停止"), .stop)
                : rootStart ? tip(run, .run) : run)
     if rootStart { button.guideTarget("run", radius: s(10), zoom: zoom) } else { button }
   }
@@ -382,8 +394,8 @@ struct CardNodeView: View {
   /// Port names centred on their ports; hidden when there is no room or they
   /// would be too small to read (the whole name and type then show on hover).
   @ViewBuilder private func portLabels(_ g: CardGeometry) -> some View {
-    if readable(9.5), g.showLabels(input: true) { ForEach(data.inputs, id: \.name) { p in label(p, g, output: false) } }
-    if readable(9.5), g.showLabels(input: false) { ForEach(data.outputs, id: \.name) { p in label(p, g, output: true) } }
+    if readable(9.5), detailed || (zoom >= 0.65 && (!g.face || data.inputs.count > 1)), g.showLabels(input: true) { ForEach(data.inputs, id: \.name) { p in label(p, g, output: false) } }
+    if readable(9.5), detailed || (zoom >= 0.65 && (!g.face || data.outputs.count > 1)), g.showLabels(input: false) { ForEach(data.outputs, id: \.name) { p in label(p, g, output: true) } }
   }
 
   private func label(_ p: PortData, _ g: CardGeometry, output: Bool) -> some View {
@@ -459,12 +471,14 @@ struct CardNodeView: View {
     return s
   }
 
-  private var borderColor: Color {
+  private var borderColor: Color? {
     if selected { return .accentColor }
-    // A Card whose definition cannot be read is drawn as a failure.
-    if data.kind == .invalid { return Tsugumi_Data_CardState.failed.color.opacity(0.7) }
-    if let s = data.state, s != .notStarted { return s.color.opacity(0.7) }
-    return .secondary.opacity(data.isDraft ? 0.7 : 0.4)
+    let state = data.kind == .invalid ? .failed : data.state
+    if let state, state == .preparing || state == .running || state == .failed {
+      return state.color.opacity(0.7)
+    }
+    if data.isDraft || contrast == .increased { return .secondary.opacity(0.7) }
+    return nil
   }
 }
 

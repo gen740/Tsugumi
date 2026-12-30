@@ -9,6 +9,7 @@ ColumnLayout {
     readonly property string path: (host.session.scope ? host.session.scope + "/" : "") + (editor.card?.key ?? "")
     property int sequence: 0
     property var runs: []
+    readonly property var selectedRun: runs[run.currentIndex] ?? null
     property var records: []
     property string nextRun: ""
     property string nextCall: ""

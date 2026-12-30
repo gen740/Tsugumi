@@ -5,7 +5,6 @@ import { addCodeCard, cardIds } from './cardIds'
 // what is kept; the canvas shows how many are open and the Agent is asked about those only.
 import assert from 'node:assert/strict'
 import { get, parse, serialize, str } from '../shared/json'
-import { savedComments } from '../shared/agentShared'
 
 // The session's module reads the page when it loads, and listens to the server.
 const page = globalThis as Record<string, unknown>

@@ -29,8 +29,7 @@ auto Endpoint(ServerOptions& options, const char* subprotocol, Read read,
                 (!hello || hello->client() != Tsugumi::Trace::Client::Trace);
     bool control = false;
     if constexpr (requires { Tag::ToolCallCancelRequest; })
-      control = r->value_type() == Tag::ToolCallCancelRequest ||
-                r->value_type() == Tag::ConversationCancelRequest;
+      control = r->value_type() == Tag::ToolCallCancelRequest;
     if constexpr (requires { Tag::HostRuntimeRequest; }) {
       const auto* runtime = r->value_as_HostRuntimeRequest();
       control = runtime &&

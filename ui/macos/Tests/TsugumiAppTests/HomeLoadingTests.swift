@@ -77,12 +77,3 @@ import TsugumiRPC
   #expect(model.demosLoaded && model.agentExcludeDefaults == ["private"])
   #expect(!model.setupNeeded)
 }
-
-@Test func conversationIdentityFailureExplainsHowToPreserveHistory() {
-  #expect(!HostProjectError(code: .folderNotEmpty).description.isEmpty)
-  let failure = CoreHostFailure(code: .conversationIdentityMismatch, message: "internal diagnostic")
-  #expect(failure.description.contains(".tsugumi"))
-  #expect(failure.description.contains("sessions"))
-  #expect(failure.errorDescription == failure.description)
-  #expect(!failure.description.contains("internal diagnostic"))
-}

@@ -38,8 +38,6 @@ lib.fileset.toSource {
       ../protocol/trace_codec.cc
       (lib.fileset.fileFilter (file: file.hasExt "fbs") ../protocol)
       ../hostd/agent/Shared/system-prompt.md
-      ../hostd/agent/Shared/guide-prompt.md
-      ../hostd/agent/Shared/compaction-prompt.md
       ../hostd/agent/Shared/demo-skill.md
       ../hostd/agent/Shared/helpers-skill.md
       ../hostd/agent/Shared/research-skills

@@ -5,9 +5,7 @@
 #include "agent/wire.hh"
 #include "host/failure.hh"
 #include "host/skills.hh"
-#include "host/state_file.hh"
 #include "host/wire_helpers.hh"
-#include "tsugumi/protocol/host_state_generated.h"
 
 namespace tsugumi::host {
 namespace H = Tsugumi::Host;
@@ -43,16 +41,6 @@ auto SkillsService::Handle(const RequestIn& request, bool human,
                         : std::filesystem::path(p->project_path()->str())
                               .lexically_normal()
                               .string();
-  if (!Text(p->conversation_id()).empty()) {
-    Tsugumi::HostState::SkillFoldersT stored;
-    stored.folders = folders;
-    auto q = db.prepare("INSERT OR REPLACE INTO skill_catalogs VALUES(?,?,?)");
-    q.bind(1, p->conversation_id()->str())
-        .bind(2, path)
-        .bind_blob(3,
-                   state_file::Pack<Tsugumi::HostState::SkillFolders>(stored))
-        .run();
-  }
   const auto trusted = ProjectTrusted(db, path);
   lock.unlock();
   return wire::HostReply(request.request_id,

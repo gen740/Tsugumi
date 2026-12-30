@@ -10,6 +10,7 @@ struct WorkbenchSidebar: View {
   let session: ProjectSession
   let tab: WorkflowTab
   let onSwitchProject: (() -> Void)?
+  @State private var search = ""
   @State private var defSearch = ""
   /// Expanded tree nodes; kept across searches and reloads.
   @State private var expanded: Set<String> = ["origin:"]
@@ -26,6 +27,10 @@ struct WorkbenchSidebar: View {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 5) {
             ScopeRow(workspace: workspace, session: session, tab: tab, scope: [])
+            TextField("Card を検索（名前・説明）", text: $search)
+              .textFieldStyle(.roundedBorder)
+            VisibleCards(session: session, tab: tab, proxy: proxy, search: search)
+              .id(tab.id)
             HStack {
               Text("Card を追加")
               Spacer()
@@ -37,9 +42,6 @@ struct WorkbenchSidebar: View {
             }
             .sidebarHeading()
             definitions
-            Text("表示中の Card").sidebarHeading()
-            VisibleCards(session: session, tab: tab, proxy: proxy)
-              .id(tab.id)
           }
           .padding(.horizontal, 12).padding(.vertical, 6)
         }
@@ -60,6 +62,7 @@ struct WorkbenchSidebar: View {
             .accessibilityLabel("プロジェクトの設定")
             .guideTarget("project_settings")
           Spacer()
+          StatusBar(workspace: workspace, session: session, tab: tab, projectInfo: true)
         }
         .padding(.leading, 6).padding(.trailing, 8).padding(.vertical, 4)
       }
@@ -274,11 +277,18 @@ struct VisibleCards: View {
   let tab: WorkflowTab
 
   let proxy: ScrollViewProxy
+  var search = ""
   @State private var navigation = SidebarSelection()
   @FocusState private var focused: Bool
 
   var body: some View {
-    let ids = session.cards(in: tab.scope).compactMap { $0["id"]?.string }
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+    let ids = session.cards(in: tab.scope).compactMap { $0["id"]?.string }.filter { id in
+      let k = key(tab.scope + [id])
+      return query.isEmpty || id.localizedCaseInsensitiveContains(query) ||
+        session.displayName(k).localizedCaseInsensitiveContains(query) ||
+        session.cardDescription(k)?.localizedCaseInsensitiveContains(query) == true
+    }
     let available = Set(ids)
     let groups = session.groups(in: tab.scope).compactMap { g -> (id: String, title: String, members: [String])? in
       guard let id = g["id"]?.string else { return nil }

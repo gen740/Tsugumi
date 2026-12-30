@@ -51,19 +51,12 @@ import Testing
 }
 
 @MainActor @Test func builtInSkillsHaveTheirOwnDescriptions() {
-  for path in ["builtin:helpers", "builtin:review", "builtin:rerun-compare"] {
-    let description = ChatController.builtinSkillDescription(path)
+  for path in ["builtin:review", "builtin:rerun-compare"] {
+    let description = Skill.builtinSkillDescription(path)
     #expect(description?.isEmpty == false, "\(path)")
     #expect(description != path.replacingOccurrences(of: "builtin:", with: ""))
   }
-  #expect(ChatController.builtinSkillDescription("/skills/custom.md") == nil)
-}
-
-@Test func theChosenConnectionIsInUseOnlyWhenItCanBeUsed() {
-  #expect(ConnectionChoiceBadge.kind(selected: true, ready: true) == .inUse)
-  #expect(ConnectionChoiceBadge.kind(selected: true, ready: false) == .notSetUp)
-  #expect(ConnectionChoiceBadge.kind(selected: true, ready: nil) == nil)
-  #expect(ConnectionChoiceBadge.kind(selected: false, ready: false) == nil)
+  #expect(Skill.builtinSkillDescription("/skills/custom.md") == nil)
 }
 
 @Test func anUnsupportedMacSaysWhy() {

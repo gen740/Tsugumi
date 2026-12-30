@@ -15,12 +15,47 @@ Rectangle {
     property string output: ""
     property string logTitle: ""
     property int logGeneration: 0
-    function openLog(record,build) {
+    // Finished cards in RunStatus are abbreviated. Keep the latest summaries
+    // for the canvas separate from the historical run selected below.
+    property var summaries: ({})
+    property string trackedId: ""
+    property bool trackingActive: false
+    property int summaryTicket: 0
+    function indexRecords(list) {
+        const index = Object.create(null)
+        for (const item of list) {
+            index[item.card.segments.join("/")] = {
+                state: item.state, invocation: item.invocation, reused_run: item.reused_run,
+                duration_ms: item.duration_ms, stages: item.stages,
+                diagnostic: item.failure?.diagnostic?.trim().split("\n")[0]
+            }
+        }
+        summaries = index
+    }
+    function followCurrent() { run = null }
+    function track() {
+        const id = session.runId
+        if (trackedId === id && trackingActive === session.active) return
+        if (trackedId !== id) {
+            summaries = ({})
+            followCurrent()
+        }
+        trackedId = id
+        trackingActive = session.active
+        const token = ++summaryTicket
+        if (!id) return
+        if (visible && !terminal && (!run || run.run_id === id)) { refresh(); return }
+        if (!session.active) session.query("latest",{run_id:id},(err,reply) => {
+            if (token === summaryTicket && !err) indexRecords(reply.value.records ?? [])
+        })
+    }
+    function openLog(record,build,id = run?.run_id) {
+        if (!id || !record?.invocation) return
         const ticket = ++logGeneration
         logTitle = record.card.segments.join("/") + "#" + record.invocation
         output = l("読み込み中…")
         logDialog.open()
-        session.query("read",{path:"run:" + run.run_id + "/" + logTitle + (build ? ".build" : ".log")},(err,result) => {
+        session.query("read",{path:"run:" + id + "/" + logTitle + (build ? ".build" : ".log")},(err,result) => {
             if (ticket !== logGeneration) return
             output = err || result.content
         })
@@ -35,6 +70,7 @@ Rectangle {
     color: host.dark ? "#212122" : "#fff"; clip: true
     function l(text) { return host.l(text) }
     function read(status) {
+        if (run?.run_id !== status.run_id) records = []
         run = status
         const current = ++sequence
         querying = true
@@ -42,12 +78,20 @@ Rectangle {
             if (current !== sequence) return
             querying = false
             error = err
-            if (!err) records = result.value.records ?? []
+            if (!err) {
+                records = result.value.records ?? []
+                if (status.run_id === session.runId) indexRecords(records)
+                if (kind === "log") {
+                    const failed = records.findIndex(r => r.state === "failed")
+                    if (failed >= 0) items.positionViewAtIndex(failed,ListView.Beginning)
+                }
+            }
         })
     }
     function refresh() {
         ++sequence
         records = []
+        querying = false
         error = ""
         if (!kind || !directory || terminal || !session.canConnect) return
         const current = sequence
@@ -58,18 +102,20 @@ Rectangle {
             error = err
             if (err) return
             runs = (result.value.runs ?? []).map(item => item.status)
-            history.currentIndex = 0
-            if (runs.length) read(runs[0])
+            const selected = runs.findIndex(r => r.run_id === (run?.run_id || session.runId))
+            history.currentIndex = Math.max(0,selected)
+            if (runs.length) read(runs[history.currentIndex])
+            else run = null
         })
     }
     onKindChanged: Qt.callLater(refresh)
-    onDirectoryChanged: { ++logGeneration; logDialog.close(); transcript = ""; working = false; runs = []; run = null; ++sequence }
+    onDirectoryChanged: {
+        ++logGeneration; logDialog.close(); transcript = ""; working = false; runs = []; run = null; ++sequence
+        ++summaryTicket; summaries = ({}); trackedId = ""
+    }
     Connections {
         target: pane.session
-        function onRunChanged() {
-            if (pane.visible && !pane.terminal && !pane.session.busy && pane.session.runId && pane.session.runId !== pane.run?.run_id)
-                pane.refresh()
-        }
+        function onRunChanged() { pane.track() }
     }
     Timer {
         interval: 1200; repeat: true
@@ -80,14 +126,34 @@ Rectangle {
     RowLayout {
         id: toolbar
         x: 8; y: 5; height: 26; width: parent.width-16; spacing: 8
-        KindIcon { kind: pane.kind; size: 14; ink: pane.host.muted }
-        Label { text: pane.l(pane.timeline ? "タイムライン" : pane.terminal ? "ターミナル" : "ログ"); font.pixelSize: 12; font.bold: true }
-        Label { visible: !pane.terminal; text: pane.l("実行"); font.pixelSize: 12 }
+        Repeater {
+            model: ["timeline","log","artifacts","terminal"]
+            delegate: ActionButton {
+                required property string modelData
+                required property int index
+                objectName: "panel:" + modelData
+                symbol: modelData === "artifacts" ? "box" : modelData
+                implicitWidth: 26; rounding: 5
+                hint: pane.l(["タイムライン","ログ","成果物","ターミナル"][index])
+                primary: pane.kind === modelData
+                quiet: !primary
+                enabled: modelData !== "artifacts" || (!!pane.run && !pane.querying)
+                onClicked: {
+                    if (modelData === "artifacts") pane.host.artifacts(pane.host.chosen,pane.run)
+                    else pane.host.bottom = modelData
+                }
+            }
+        }
+        Label {
+            visible: pane.width > 500
+            text: pane.l(pane.timeline ? "タイムライン" : pane.terminal ? "ターミナル" : "ログ")
+            font.pixelSize: 12; font.bold: true
+        }
         ComboBox {
             id: history
             visible: !pane.terminal
             model: pane.runs.map(r => pane.host.runTitle(r))
-            Layout.preferredWidth: Math.min(260,pane.width-210); Layout.preferredHeight: 24
+            Layout.preferredWidth: Math.min(260,pane.width-235); Layout.preferredHeight: 24
             font.pixelSize: 12
             displayText: pane.run ? Qt.formatDateTime(new Date(Number(pane.run.accepted_at)), "yyyy/MM/dd hh:mm:ss") + " · " + pane.host.runLabel(pane.run.state) : ""
             onActivated: index => pane.read(pane.runs[index])
@@ -152,6 +218,7 @@ Rectangle {
                         x: (modelData.start - record.start)/record.span * parent.width
                         width: Math.max(1,((modelData.end || Date.now())-modelData.start)/record.span*parent.width)
                         height: 12; y: 3; color: ({execute:"#27becf",validate:"#37ba66",build:"#6572e5"})[modelData.phase] || "#828ac7"
+                        TapHandler { onTapped: pane.openLog(record.modelData, ["prepare","evaluate","build"].includes(parent.modelData.phase)) }
                         HoverHandler { id: hover }
                         ToolTip.visible: hover.hovered
                         ToolTip.text: (pane.host.states[modelData.phase] || modelData.phase) + " · " + ((modelData.end || Date.now()) - modelData.start) + " ms"

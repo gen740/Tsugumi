@@ -5,8 +5,7 @@ import TsugumiAgentClient
 import TsugumiRPC
 import TsugumiTestSupport
 
-// The auth fixture temporarily selects a host through TSUGUMI_HOST_STATE.
-extension AuthenticationTests {
+@Suite struct StaleHostTests {
   /// A machine stopped without quitting the app leaves the host's publication
   /// behind. Nobody holds host.lock any more, so the files describe no host:
   /// quitting finds no activity and the next connection starts a new hostd.

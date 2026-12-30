@@ -20,15 +20,6 @@ inline auto FailureName(FailureCode code) -> std::string {
   return Tsugumi::Service::EnumNameFailureCode(code);
 }
 
-/** A code read back by name from JSON text; unknown is internal_error. */
-inline auto FailureCodeNamed(std::string_view name) -> FailureCode {
-  for (const auto code : Tsugumi::Service::EnumValuesFailureCode())
-    if (code != FailureCode::unspecified &&
-        name == Tsugumi::Service::EnumNameFailureCode(code))
-      return code;
-  return FailureCode::internal_error;
-}
-
 /** A Failure reply: the service's code and message. */
 struct RpcFailure : std::runtime_error {
   RpcFailure(FailureCode c, const std::string& message, std::string request)

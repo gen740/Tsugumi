@@ -1,6 +1,6 @@
 import { midPoint, type Camera, type Scene, type RoutedWire } from '../../model/canvas'
 import { connectionKey } from '../../model/presence'
-import { path } from '../../model/documentValues'
+import { type CardKey, path } from '../../model/documentValues'
 import { attr, svg, text } from './elements'
 import { wireStrokes, WIRE_DOT, WIRE_DOT_MIN, WIRE_DOT_SELECTED } from './cardVisuals'
 
@@ -18,17 +18,19 @@ export class WireLayer {
   private readonly highlights = svg('g', { fill: 'none', stroke: 'var(--green)', 'stroke-width': 3 })
   private nodes: WireNodes[] = []
   private routes?: RoutedWire[]
+  private selected?: ReadonlySet<CardKey>
   private zoom?: number
   private saving = false
   constructor() {
     this.el.append(this.world, this.highlights)
   }
 
-  draw(scene: Scene, camera: Camera, animate: boolean, progress?: number) {
+  draw(scene: Scene, camera: Camera, animate: boolean, selected: ReadonlySet<CardKey>, progress?: number) {
     const { x, y, zoom } = camera
     const { wires, session } = scene
     attr(this.world, 'transform', `translate(${x} ${y}) scale(${zoom})`)
-    if (wires === this.routes && zoom === this.zoom && !this.saving && progress === undefined) return
+    if (this.selected === selected && wires === this.routes && zoom === this.zoom && !this.saving && progress === undefined) return
+    this.selected = selected
     this.routes = wires
     this.zoom = zoom
     this.saving = progress !== undefined
@@ -43,7 +45,11 @@ export class WireLayer {
         this.nodes.push(node)
       }
       const st = stroke[wire.style]
-      const thick = st.width + (wire.executionList ? 2.8 : 0)
+      const adjacent = selected.size > 0 && (selected.has(wire.from ?? '') || selected.has(wire.to ?? '') ||
+        wire.branches?.some(index => selected.has(wires[index].to ?? '')))
+      const opacity = selected.size && !adjacent && wire.style !== 'active' && wire.style !== 'selected' ? 0.28 : 1
+      attr(node.path, 'opacity', opacity)
+      const thick = st.width + (adjacent ? 0.9 : 0) + (wire.executionList ? 2.8 : 0)
       const connection = wire.connection === undefined ? undefined : saved?.[wire.connection]
       const drawing = connection && step?.wires.has(connectionKey(connection))
       attr(node.path, 'd', wire.d)
@@ -55,6 +61,7 @@ export class WireLayer {
       node.path.classList.toggle('cv-wire-moving', !!st.dash && !drawing)
       if (wire.fork) {
         if (!node.fork) this.world.append(node.fork = svg('circle'))
+        attr(node.fork, 'opacity', opacity)
         attr(node.fork, 'cx', wire.fork.x)
         attr(node.fork, 'cy', wire.fork.y)
         attr(node.fork, 'r', Math.max(2, w * 1.6) / zoom)
@@ -69,6 +76,7 @@ export class WireLayer {
         if (!node.count) this.world.append(node.count = svg('text', {
           'text-anchor': 'middle', fill: 'var(--label)', stroke: 'var(--window-bg)', 'paint-order': 'stroke', class: 'mono',
         }))
+        attr(node.count, 'opacity', opacity)
         attr(node.count, 'x', at.x)
         attr(node.count, 'y', at.y - 7 / zoom)
         attr(node.count, 'stroke-width', 3 / zoom)

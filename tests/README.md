@@ -10,12 +10,7 @@ Every test command must run through `build-ci/bin/tsugumi-test-env` (already use
 
 ### Secret isolation
 
-API keys live only in hostd's state folder (`host.sqlite`); no client
-uses an OS secret store. `run-isolated.py` still gives every run a private HOME
-(including Foundation's `CFFIXED_USER_HOME`), private support and state roots,
-and removes inherited Anthropic/OpenAI API keys from the environment, so a test
-host never sees the developer's own keys or settings. Tests store fixture keys
-through Host RPC (`ProviderSetRequest`) or inject `MemorySecrets` in C++.
+`run-isolated.py` gives every run a private home, support directory and state roots. It also drops inherited model API keys. Exercise MCP through `tests/python/test_claude_code_plugin.py` and `tests/python/test_mcp_http.py`. They cover task acceptance, cancellation, reconnect, event replay, handoffs and the client permission boundary. The scripted `tests/prompt/trial_probe.py` runs a report demo, edits a single Card and inspects its evidence without a model.
 
 Hosts can select storage with `TSUGUMI_SOCKET_DIR` (a short existing directory for local sockets; a socket whose path does not fit in `sun_path`, 104 bytes on macOS and 108 on Linux, is reached through a link to its folder in `$TSUGUMI_SOCKET_DIR/tsugumi-<uid>/`, else `/tmp/tsugumi-<uid>/`) and `TSUGUMI_RUN_SCRATCH_DIR` (an absolute disk-backed path without symlink parents). `tsugumi-hostd --socket-dir` selects its stable broker/environment socket directory, and `--run-scratch-root` selects the shared run scratch root. Direct project services accept `--scratch-dir` for evaluator work and `--run-scratch-dir` for invocation scratch, which is erased when each invocation ends. Run data is retained until explicitly deleted; opening a never-run project does not create its run scratch folder.
 
@@ -83,7 +78,7 @@ Shared inputs such as `protocol/`, `flake.nix`, other `flake.lock` changes, `nix
 | `tests/remote/` | C++ remote worker admission, scoping, transfers, same-core reconnects, core-lifetime expiry and the `tsugumi-workerd jobs` command on Linux |
 | `ui/macos/CoreTests/`, `ui/macos/Tests/` | Agent, RPC and app behavior |
 | `ui/web/` | Browser UI type checks and behavior contracts |
-| `tests/prompt/` | Offline prompt probe scoring |
+| `tests/prompt/` | Offline prompt scoring and an [opt-in trial on a fresh project](prompt/scoring.md#live-edit-and-experiment) |
 
 The build generates C++/Python/Swift/TypeScript bindings and BFBS with `flatc`; these stay in build outputs and are not committed.
 
@@ -114,7 +109,7 @@ The VM support directory and its store are disposable and removed at session end
 
 `tests/core/agent/environment_rpc_test.cc` exercises Host environment requests against hostd and an external fake `tsugumid` with authenticated project RPC. It covers readiness/registration, concurrent starts and aliases, process death and retry, resident-process adoption, folder withdrawal, stop and broker capability revocation. `environment_adapter_test.cc` supplies a narrow helper double to the same lifecycle service. The RPC scenarios use Unix sockets; the helper-double scenarios run without sockets. Neither launches a VM or invokes Nix. Build `tsugumi_agent_rpc_tests` and `tsugumi_host_settings_tests`; run them with `--gtest_filter='EnvironmentFixture.*'` and `--gtest_filter='EnvironmentAdapterTest.*'`, respectively. The CLI start/origins/failure scenarios in `tests/python/test_cli.py` run the Web host through hostd against `vm_helper_double.py`, a private FlatBuffers adapter with a native project daemon. `test_web_server.py` verifies environment residency and stop/restart through the same Host requests. The Web tests cover typed readiness and progress presentation without sockets. The adapter suite drives the cookie-authenticated Host WebSocket, including environment start/stop and PTY input/output. Mount selection and folder withdrawal are tested with the C++ helper double; Swift keeps no second mount-selection implementation.
 
-`tests/core/agent/guide_rpc_test.cc` checks both embedded guide languages, script completeness and demo targets, interests and choices, fallback replies, failure/retry/change/farewell without confirmations, unchanged reruns, late and duplicate run observations, two windows sharing a guide, progress scope and restart/resume. Text is evaluated with real models rather than phrase assertions. Build `tsugumi_agent_rpc_tests`; run `--gtest_filter='GuideScript.*:GuideFixture.*'`. `GuideScript.*` needs neither sockets nor a model; `GuideFixture.*` needs sockets but no model or Nix daemon. Native bird geometry stays in `ui/macos/Tests/TsugumiAppTests/GuideTests.swift`; Web and Swift wire tests cover omitted guide vectors and presentation adapters.
+`tests/core/agent/guide_rpc_test.cc` checks both embedded guide languages, script completeness and demo targets, interests and choices, fallback replies, failure/retry/change/farewell without confirmations, unchanged reruns, late and duplicate run observations, two windows sharing a guide, progress scope and restart/resume. The scripted tour runs without a model. Build `tsugumi_agent_rpc_tests`; run `--gtest_filter='GuideScript.*:GuideFixture.*'`. `GuideScript.*` needs neither sockets nor a model; `GuideFixture.*` needs sockets but no model or Nix daemon. Native bird geometry stays in `ui/macos/Tests/TsugumiAppTests/GuideTests.swift`; Web and Swift wire tests cover omitted guide vectors and presentation adapters.
 
 Version notes have socket-free tree and localization tests in `tests/core/agent/version_text_test.cc` (`tsugumi_host_settings_tests --gtest_filter='VersionNote.*:VersionText.*'`). `tests/core/agent/version_note_rpc_test.cc` exercises the human-only Host note request in both languages and the Agent's `version_diff` (`tsugumi_agent_rpc_tests --gtest_filter='AgentProjectFixture.VersionNote*'`); it needs Unix sockets. `ui/web/tests/versions.ts` checks the presentation request, retries and late responses without a browser. `test_read_trial_results_from_version_history` in `tests/python/test_claude_code_plugin.py` reads a definition change and individual invocation outputs through external MCP. It covers identical bytes with different schemas, repeated Runs of one version and a deleted value.
 
@@ -134,24 +129,24 @@ TSUGUMI_UI_TRUSTED_FOLDER=/absolute/trials ui/macos/tools/run-ui.sh dist/Tsugumi
 
 Like the script's `setting` command, this registers a host setting, which remains until removed in Settings. Supply `TSUGUMI_HOST_STATE` to select an isolated host for a trial when needed. A direct scripted launch can use: `open -g -n --env TSUGUMI_UI_SCRIPT=/absolute/trial.script --env TSUGUMI_UI_TRUSTED_FOLDER=/absolute/trials --env TSUGUMI_HOST_STATE=/absolute/output/host-core dist/Tsugumi.app`. The trust input is ignored without a readable UI script and is never read from a project. Scripts and smoke runs leave the app in the background, including when an existing project window is selected.
 
-To check project teardown, open an idle, saved project in a single main window and use this UI script. Repeat the block from `openproject` with the sidebar and chat both shown and hidden. Replace `PROJECT_PATH` with the same absolute path.
+To check project teardown, open an idle, saved project in a single main window and use this UI script. Repeat the block from `openproject` with the sidebar and MCP activity both shown and hidden. Replace `PROJECT_PATH` with the same absolute path.
 
 ```text
 waitconnect
 sidebar hide
-chat hide
+mcp hide
 home
 wait 1
 openproject PROJECT_PATH
 waitconnect
 sidebar show
-chat show
+mcp show
 home
 wait 2
 lifetime
 ```
 
-Expect `live sessions=0 tabs=0 chats=0 registered=0` in `ui.log` and no `reentrant operation in its NSTableView delegate` in `app.out`. The first three counts track weak references captured on each `home`. The last counts all registered project sessions. Another window or an unsaved edit can legitimately keep a session open.
+Expect `live sessions=0 tabs=0 registered=0` in `ui.log` and no `reentrant operation in its NSTableView delegate` in `app.out`. The first two counts track weak references captured on each `home`. The last counts all registered project sessions. Another window or an unsaved edit can legitimately keep a session open.
 
 To show the RPC Trace tab in the Mac debug panel and permit recording in newly launched host and native project cores, use:
 

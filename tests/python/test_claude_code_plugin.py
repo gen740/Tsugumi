@@ -1,7 +1,7 @@
 """The Claude Code plugin's MCP server (`tsugumi mcp`): it starts the host
 when none runs (the same `tsugumi-hostd --ensure` as `tsugumi web`), shows a
 project through hostd's ShowRequest as the external principal, and runs the
-chat Agent's core tools there; a page is told what to show, and only the
+project tools there; a page is told what to show, and only the
 user answers decisions. Needs build/cli/tsugumi, hostd and tsugumid."""
 
 from __future__ import annotations
@@ -155,15 +155,28 @@ def allow_pending_decision(mcp, name: str, arguments: dict, user: UserAgent):
     request = json.loads(text)
     assert request["code"] == "decision_required", request
     assert "approval in Tsugumi" in request["message"] and "stop here" in request["message"], request
+    repeated, error = mcp.call(name, arguments)
+    assert error and json.loads(repeated)["request_id"] == request["request_id"]
     # The status call it names tells whether the person has answered.
     status = request["status"]
     assert status["arguments"]["request_id"] == request["request_id"]
     listed, failed = mcp.call(status["tool"], status["arguments"])
     assert not failed, listed
-    assert [d["state"] for d in json.loads(listed)["decisions"]] == ["pending"]
+    page = json.loads(listed)
+    assert page["next_cursor"] == 0
+    pending, = page["decisions"]
+    assert pending["state"] == "pending" and pending["id"] == request["request_id"]
+    assert pending["conversation_id"] == status["arguments"]["conversation_id"]
+    assert pending["asked"] and pending["call_id"]
+    for args in ({"cursor": "abc"}, {"pending_only": "true"}, {"allow": True}):
+        assert mcp.call(status["tool"], {**status["arguments"], **args})[1]
     result, denied = mcp.call("agent_decision_resolve", {"request_id": request["request_id"], "allow": True})
     assert denied, result
     user.call("DecisionResolveRequest", request_id=request["request_id"], allow=True)
+    listed, failed = mcp.call(status["tool"], {**status["arguments"], "cursor": "0", "pending_only": True})
+    assert not failed and json.loads(listed)["decisions"] == []
+    listed, failed = mcp.call(status["tool"], status["arguments"])
+    assert not failed and json.loads(listed)["decisions"][0]["state"] == "allowed"
     return request["request_id"]
 
 
@@ -297,13 +310,6 @@ def test_inspect_card_dependencies_without_running_it(waiting_plugin):
     assert value["derivation"].endswith(".drv") and not Path(value["output"]).exists()
 
 
-def external_conversation(user: UserAgent) -> str:
-    listed = user.call("ConversationListRequest")
-    ids = [c["id"] for c in listed.get("conversations", []) if c["id"].startswith("external-")]
-    assert len(ids) == 1, ids
-    return ids[0]
-
-
 def poll_events(events, what, match, *, timeout):
     """The conversation events that match, polled until timeout seconds pass."""
     deadline = time.monotonic() + timeout
@@ -315,6 +321,206 @@ def poll_events(events, what, match, *, timeout):
         if time.monotonic() > deadline:
             raise TimeoutError(f"no {what} within {timeout}s; events: {[(e['kind'], e.get('id')) for e in listed]}")
         time.sleep(0.01)
+
+
+def start_task(mcp, modern=False):
+    version = "2026-07-28" if modern else "2025-11-25"
+    meta = {"io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {"extensions": {"io.modelcontextprotocol/tasks": {},
+                                                                        "io.modelcontextprotocol/events": {}}}}
+    if modern:
+        capabilities = mcp.request("server/discover", {"_meta": meta})["result"]["capabilities"]
+        assert "io.modelcontextprotocol/tasks" in capabilities["extensions"]
+    else:
+        caps = mcp.request("initialize", {"protocolVersion": version})["result"]["capabilities"]
+        assert "call" in caps["tasks"]["requests"]["tools"]
+        tools = mcp.request("tools/list")["result"]["tools"]
+        assert [t["name"] for t in tools if t.get("execution", {}).get("taskSupport") == "optional"] == ["run"]
+    assert not mcp.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
+    revision = json.loads(mcp.call("project_inspect", {})[0])["value"]["rev"]
+    options = {"_meta": meta} if modern else {"task": {}}
+    reply = mcp.request("tools/call", {**options, "name": "run",
+                        "arguments": {"base_rev": str(revision), "mode": "workflow"}})
+    result = reply["result"]
+    if modern:
+        assert result["resultType"] == "task", result
+    assert result["_meta"]["io.tsugumi/runId"]
+    task = result if modern else result["task"]
+    assert task["status"] == "working"
+    return {"taskId": task["taskId"], **({"_meta": meta} if modern else {})}
+
+
+def test_mcp_task_event_reconnect_and_replay(waiting_plugin):
+    mcp, root = waiting_plugin
+    task = start_task(mcp)
+    try:
+        wait_for_file(root / "mock/web-wait.started", timeout=TIMEOUT)
+        assert mcp.request("tasks/get", task)["result"]["status"] == "working"
+        run = json.loads(mcp.call("run_status", {})[0])["value"]["run_id"]
+        subscription = {"name": "tsugumi.run.finished", "arguments": {"run_id": run}, "cursor": None}
+        page = mcp.request("events/poll", subscription)["result"]
+        assert page["events"] == [] and page["cursor"]
+        subscription["cursor"] = page["cursor"]
+        mcp.close()
+        client = MCPServer(root, TSUGUMID=str(root / "mock-core"))
+        try:
+            client.request("initialize", {"protocolVersion": "2025-11-25"})
+            assert "error" in client.request("tasks/get", task)
+            assert not client.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
+            assert client.request("tasks/get", task)["result"]["status"] == "working"
+            assert "error" in client.request("events/poll", {**subscription, "cursor": "wrong"})
+            stream = client.send("events/stream", {**subscription, "maxAgeMs": 0})
+            active = client.replies.get(timeout=10)
+            assert active["method"] == "notifications/events/active", active
+            assert active["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == stream
+            (root / "mock/web-wait.release").touch()
+            event = client.replies.get(timeout=20)
+            assert event["method"] == "notifications/events/event", event
+            assert event["params"]["data"]["state"] == "failed"
+            assert event["params"]["data"]["run_id"] == run
+            assert "result" in client.receive(stream)
+            page = client.request("events/poll", subscription)["result"]
+            assert "cursor" not in page["events"][0]
+            assert not client.request("events/poll", {**subscription, "maxAgeMs": 0})["result"]["events"]
+            assert [e["eventId"] for e in page["events"]] == [event["params"]["eventId"]]
+            subscription["cursor"] = page["cursor"]
+            assert not client.request("events/poll", subscription)["result"]["events"]
+            assert client.request("tasks/get", task)["result"]["status"] == "completed"
+            result = client.request("tasks/result", task)["result"]
+            assert json.loads(result["content"][0]["text"])["value"]["run_id"] == run
+            assert "error" in client.request("tasks/cancel", task)
+        finally:
+            client.close()
+    finally:
+        (root / "mock/web-wait.release").touch()
+
+
+def test_mcp_extension_get_includes_the_terminal_tool_result(waiting_plugin):
+    mcp, root = waiting_plugin
+    task = start_task(mcp, modern=True)
+    try:
+        wait_for_file(root / "mock/web-wait.started", timeout=TIMEOUT)
+        run = json.loads(mcp.call("run_status", {})[0])["value"]["run_id"]
+        (root / "mock/web-wait.release").touch()
+        status = poll_events(lambda: [mcp.request("tasks/get", task)["result"]], "terminal Task",
+                             lambda e: e["status"] != "working", timeout=20)[0]
+        assert status["resultType"] == "complete" and status["status"] == "completed"
+        result = status["result"]
+        assert result["resultType"] == "complete"
+        recorded = json.loads(result["content"][0]["text"])["value"]
+        assert recorded["run_id"] == run and recorded["state"] == "failed"
+        # A listener first installed after completion has no past transition.
+        fresh = mcp.request("events/poll", {"name": "tsugumi.run.finished",
+                                             "arguments": {"run_id": run}})["result"]
+        assert not fresh["events"]
+    finally:
+        (root / "mock/web-wait.release").touch()
+
+
+def test_mcp_close_cancels_waiters_and_isolates_projects(waiting_plugin):
+    mcp, root = waiting_plugin
+    task = start_task(mcp)
+    try:
+        wait_for_file(root / "mock/web-wait.started", timeout=TIMEOUT)
+        run = json.loads(mcp.call("run_status", {})[0])["value"]["run_id"]
+        params = {"name": "tsugumi.run.finished", "arguments": {"run_id": run}, "heartbeatMs": 60000}
+        stream = mcp.send("events/stream", params)
+        active = mcp.replies.get(timeout=10)
+        assert active["method"] == "notifications/events/active"
+        params["cursor"] = active["params"]["cursor"]
+        pending = mcp.send("tasks/result", task)
+        assert not mcp.call("tsugumi_close", {})[1]
+        assert mcp.receive(stream)["error"]["code"] == -32800
+        assert mcp.receive(pending)["error"]["code"] == -32800
+        write_project(root / "other", {"name": "other"})
+        text, error = mcp.call("tsugumi_open", {"folder": "other", "browser": False})
+        assert not error, text
+        assert "error" in mcp.request("tasks/get", task)
+        assert "error" in mcp.request("events/poll", params)
+        assert not mcp.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
+        assert mcp.request("tasks/get", task)["result"]["status"] == "working"
+    finally:
+        (root / "mock/web-wait.release").touch()
+
+
+def test_mcp_handoff_stream_resume_and_bounded_history(waiting_plugin):
+    mcp, root = waiting_plugin
+    assert not mcp.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
+    project = (root / "proj/.tsugumi/project-id").read_text().strip()
+    subscription = {"name": "tsugumi.handoff.requested", "heartbeatMs": 30000}
+    stream = mcp.send("events/stream", subscription)
+    active = mcp.replies.get(timeout=10)
+    assert active["method"] == "notifications/events/active"
+    human = UserAgent(root)
+    try:
+        assert human.call("HandoffRequest", project_id=project, kind="draft", cards=["work"])["accepted"]
+        delivered = mcp.replies.get(timeout=10)
+        assert delivered["method"] == "notifications/events/event"
+        assert delivered["params"]["data"] == {"kind": "draft", "cards": ["work"]}
+        mcp.notify("notifications/cancelled", {"requestId": stream})
+        assert mcp.receive(stream)["error"]["code"] == -32800
+        params = {"name": subscription["name"], "cursor": delivered["params"]["cursor"]}
+        assert not mcp.request("events/poll", params)["result"]["events"]
+        for _ in range(65):
+            assert human.call("HandoffRequest", project_id=project, kind="comments", cards=["work"])["accepted"]
+        page = mcp.request("events/poll", params)["result"]
+        assert page["truncated"] and not page["hasMore"]
+        assert len({record["eventId"] for record in page["events"]}) == 64
+    finally:
+        human.close()
+
+
+def test_mcp_handoff_only_by_human_and_only_in_open_project(waiting_plugin):
+    mcp, root = waiting_plugin
+    assert not mcp.call("tsugumi_open", {"folder": "proj", "browser": False})[1]
+    project = (root / "proj/.tsugumi/project-id").read_text().strip()
+    names = {item["name"] for item in mcp.request("events/list")["result"]["events"]}
+    assert names == {"tsugumi.run.finished", "tsugumi.handoff.requested"}
+    subscription = {"name": "tsugumi.handoff.requested", "cursor": None, "maxEvents": 1}
+    first = mcp.request("events/poll", subscription)["result"]
+    assert not first["events"]
+    subscription["cursor"] = first["cursor"]
+    assert mcp.call("agent_handoff", {"project_id": project, "kind": "draft"})[1]
+    human = UserAgent(root)
+    try:
+        for kind in ("draft", "comments"):
+            assert human.call("HandoffRequest", project_id=project, kind=kind, cards=["work"])["accepted"]
+    finally:
+        human.close()
+    first = mcp.request("events/poll", subscription)["result"]
+    assert first["events"][0]["data"] == {"kind": "draft", "cards": ["work"]}
+    assert first["hasMore"]
+    subscription["cursor"] = first["cursor"]
+    second = mcp.request("events/poll", subscription)["result"]
+    assert second["events"][0]["data"]["kind"] == "comments"
+    assert not second["hasMore"]
+    subscription["cursor"] = second["cursor"]
+    assert not mcp.request("events/poll", subscription)["result"]["events"]
+    helper = MCPServer(root, TSUGUMID=str(root / "mock-core"))
+    try:
+        scope = {"read_cards": [], "write_cards": [], "run_cards": []}
+        assert not helper.call("tsugumi_open", {"folder": "proj", "browser": False, "scope": scope})[1]
+        assert "error" in helper.request("events/poll", {**subscription, "cursor": None})
+    finally:
+        helper.close()
+
+
+@pytest.mark.parametrize("modern", [False, True])
+def test_mcp_extension_cancel(waiting_plugin, modern):
+    mcp, root = waiting_plugin
+    task = start_task(mcp, modern=modern)
+    try:
+        wait_for_file(root / "mock/web-wait.started", timeout=TIMEOUT)
+        reply = mcp.request("tasks/cancel", task)["result"]
+        if modern:
+            assert reply["resultType"] == "complete"
+        else:
+            assert reply["status"] == "cancelled"
+        status = poll_events(lambda: [mcp.request("tasks/get", task)["result"]], "terminal Task",
+                             lambda e: e["status"] != "working", timeout=20)[0]
+        assert status["status"] == "cancelled"
+    finally:
+        (root / "mock/web-wait.release").touch()
 
 
 @pytest.mark.parametrize(("tool", "cancellation"), [
@@ -329,7 +535,7 @@ def test_external_wait_cancellation_reaches_host_without_stopping_the_run(waitin
     assert not error, text
     revision = json.loads(text)["value"]["rev"]
     start = {"base_rev": str(revision), "mode": "workflow"}
-    conversation = external_conversation(user)
+    conversation = "external-" + (root / "proj/.tsugumi/project-id").read_text().strip()
 
     def events():
         page = user.call("EventsRequest", conversation_id=conversation, limit=1000)
@@ -429,7 +635,7 @@ def test_mcp_tool_annotations(plugin):
     write = dict(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
     assert hints == {
         **dict.fromkeys(("read", "project_inspect", "run_status", "tsugumi_projects", "tsugumi_workers",
-                         "agent_conversation_list", "agent_conversation_get", "agent_decision_list"), read),
+                         "agent_decision_list"), read),
         **dict.fromkeys(("run", "project_shell", "tools", "tsugumi_worker_put"), write),
         "edit": write | dict(openWorldHint=False),
         "tsugumi_open": write | dict(destructiveHint=False),
@@ -483,25 +689,24 @@ def test_tools_instructions_and_demo_catalog(plugin):
     names = [t["name"] for t in tools]
     assert "tsugumi_open" in names
     assert len(names) == len(set(names))
-    assert {"project_inspect", "read", "edit", "run", "run_status", "project_shell", "tools", "agent_decision_list", "agent_conversation_get"} <= set(names)
+    assert {"project_inspect", "read", "edit", "run", "run_status", "project_shell", "tools", "agent_decision_list"} <= set(names)
     assert not {"agent_access", "agent_access_resolve", "agent_decision_resolve"} & set(names)
     # Outside agents have their own subagents, so delegate is omitted from tools/list.
     assert "delegate" not in names
     # The rest is behind read's paths and the `tools` families.
     assert not {"add_note", "project_edit", "run_record", "run_history", "demo_list", "demo_read", "reference_read"} & set(names)
     assert not any(name.startswith(("guide_", "agent_guide_")) for name in names)
-    shared = json.loads((ROOT / "hostd/agent/Shared/agent.json").read_text())
     # The prompt replay must describe the same actions and arguments that
-    # an external client sees. Delegation belongs to the built-in Agent.
+    # an external client sees.
     replay = json.loads((ROOT / "tests/fixtures/agent-tools.json").read_text())
     offered = {t["name"]: {k: t[k] for k in ("name", "description", "inputSchema")}
                for t in tools if not t["name"].startswith(("tsugumi_", "agent_"))}
-    assert offered == {t["name"]: t for t in replay if t["name"] != "delegate"}
+    assert offered == {t["name"]: t for t in replay}
     assert not {"agent_hello", "agent_tool_call_cancel", "agent_call_id", "agent_show", "agent_close"} & set(names)
     # The list is resent every turn: it names only the Agent operations that
-    # read the person's side; the others stay callable.
+    # read pending decisions. Resolution stays on the human side.
     assert {n for n in names if n.startswith("agent_")} == {
-        "agent_decision_list", "agent_conversation_list", "agent_conversation_get"}
+        "agent_decision_list"}
     assert "tsugumi_close" in names
     text, error = mcp.call("project_inspect", {})
     assert error
@@ -520,19 +725,18 @@ def test_tools_instructions_and_demo_catalog(plugin):
     assert not error, text
     text, error = mcp.call("tools", {"family": "runs"})
     assert not error, text
-    runs = next(f for f in shared["modelTools"]["families"] if f["name"] == "runs")
-    assert {tool["action"] for tool in json.loads(text)} == {a["name"] for a in runs["actions"]}
+    assert json.loads(text) == json.loads((ROOT / "tests/prompt/inspect_runs.json").read_text())
     # read reaches the bundled demos (demo:) and the host's references.
     text, error = mcp.call("read", {"path": "demo:"})
     assert not error, text
     report = next(demo for demo in json.loads(text) if demo['path'] == 'en/report')
     assert report['name'] and report['description']
-    for source in ("cards", "project-files", "card-settings", "start", "helpers-skill",
-                   "research-skills/organize-canvas",
-                   "research-skills/run-trial", "research-skills/manage-research-data"):
-        name = Path(source).name.removesuffix("-skill")
+    guides = ROOT / "hostd/agent/Shared"
+    for source in (guides / "cards.md", guides / "project-files.md", guides / "card-settings.md",
+                   guides / "start.md", guides / "helpers-skill.md", *sorted((guides / "research-skills").glob("*.md"))):
+        name = source.stem.removesuffix("-skill")
         text, error = mcp.call("read", {"path": f"reference:{name}.md"})
-        assert not error and text == (ROOT / f"hostd/agent/Shared/{source}.md").read_text(), text
+        assert not error and text == source.read_text(), text
     text, error = mcp.call("read", {"path": "reference:en/index.json"})
     assert error and "Unknown bundled reference" in text, text
     for path in ("en/index.json", "en/report/definitions/generate/src/main.py"):
@@ -604,6 +808,12 @@ def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
     scope = dict(read_cards=["fit"], write_cards=["fit"], run_cards=["fit"])
     text, error = mcp.call("tsugumi_open", {**opened, "scope": scope})
     assert not error, text
+    offered = {tool["name"] for tool in mcp.request("tools/list")["result"]["tools"]}
+    assert {"read", "edit", "tools", "run", "run_status", "tsugumi_close"} <= offered
+    assert offered.isdisjoint({"project_shell", "agent_decision_list", "tsugumi_open",
+                               "tsugumi_projects", "tsugumi_workers", "tsugumi_worker_put"})
+    actions, error = mcp.call("tools", {"family": "project"})
+    assert not error and "copy" not in {item["action"] for item in json.loads(actions)}
     text, error = mcp.call("project_inspect", {})
     assert not error and "fit" in text and "other" not in text, text
     rev = json.loads(text)["value"]["rev"]
@@ -621,7 +831,8 @@ def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
         assert not error, text
     for name, args in [
             ("tsugumi_open", opened), ("tsugumi_projects", {}), ("tsugumi_workers", {}),
-            ("agent_conversation_list", {}), ("project_shell", {"command": "true"}),
+            ("agent_decision_list", {}), ("project_shell", {"command": "true"}),
+            ("tools", {"family": "project", "action": "copy", "arguments": {}}),
             ("read", {"path": "definitions/other/README.md"}),
             ("edit", dict(path="definitions/start/README.md", old_string="start", new_string="wrong")),
             ("run", dict(base_rev=rev, mode="experiment", card="other")),
@@ -666,7 +877,7 @@ def test_prefetch_needs_a_decision_and_exports_only_pins(tmp_path):
         assert mcp.call("tools", prefetch(dict(worker="local", urls=["file:///tmp/missing"])))[1]
         user = UserAgent(root)
         try:
-            allow_pending_decision(mcp, "tools", prefetch(args), user)
+            granted = allow_pending_decision(mcp, "tools", prefetch(args), user)
             assert not calls.exists()
         finally:
             user.close()
@@ -689,6 +900,10 @@ def test_prefetch_needs_a_decision_and_exports_only_pins(tmp_path):
         assert saved["manifest"] == path
         assert json.loads((root / "proj" / path).read_text()) == [
             dict(url=args["urls"][0], name="001.fits.gz", hash=pin)]
+        # After completion the same arguments need a fresh decision.
+        fresh, error = mcp.call("tools", prefetch(args))
+        assert error and json.loads(fresh)["code"] == "decision_required"
+        assert json.loads(fresh)["request_id"] != granted
         assert len(calls.read_text().splitlines()) == 1
 
 
@@ -814,11 +1029,9 @@ def test_open_runs_core_tools_and_only_the_user_answers_decisions(plugin):
     text, error = mcp.call("tsugumi_open", {"folder": "proj", "browser": False})
     assert not error, text
     _, _, instructions = text.partition("\n\n")
-    # The first open shares the design principles with chat and omits chat-only rules.
     prompt = (ROOT / "hostd/agent/Shared/system-prompt.md").read_text()
-    shared, chat = prompt.split("<!-- End of shared MCP rules -->")
-    assert "## Workflow design principles" in shared
-    assert shared.strip() in instructions and chat.strip() not in instructions
+    assert "## Workflow design principles" in prompt
+    assert prompt.strip() in instructions
     # The working rules name the tools that reach the person and the references read reads.
     assert {"agent_decision_list", "tsugumi_close", "read"} <= set(re.findall(r"[a-z_]+", instructions))
     assert "reference:" in instructions
@@ -971,7 +1184,7 @@ def test_cli_calls_published_tools_as_the_external_principal(tmp_path):
         names = set(re.findall(r"^  (\w+) - ", listed.stdout, re.M))
         assert {"project_inspect", "tools", "agent_decision_list"} <= names
         assert {n for n in names if n.startswith("agent_")} == {
-            "agent_decision_list", "agent_conversation_list", "agent_conversation_get"}
+            "agent_decision_list"}
         decisions = tsugumi("tool", "agent_decision_list", "{}", cwd=tmp_path)
         # The external caller can only inspect decisions for its own conversation.
         assert decisions.returncode == 1
@@ -1062,6 +1275,15 @@ def test_cli_and_mcp_only_propagate_a_card_start_on_explicit_true(tmp_path):
         assert not error, opened
         start = dict(base_rev=str(value("project_inspect")["rev"]), mode="experiment",
                      card="fit", from_run=str(seed), wait_seconds=8)
+        plan = value("tools", family="runs", action="plan", arguments=dict(card="fit", from_run=seed))
+        assert plan["input_run"] == seed and plan["input_invocation"] == "1"
+        assert plan["targets"] == [{"segments": ["fit"]}]
+        page = value("tools", family="runs", action="invocations",
+                     arguments={"card": {"segments": ["fit"]}, "run_id": seed})
+        assert page["records"][0]["read_path"] == f"run:{seed}/fit#1"
+        missing, error = mcp.call("tools", dict(family="runs", action="plan", arguments=dict(
+            card="fit", from_run=seed, invocation="999")))
+        assert error and "input_missing" in missing, missing
         accepted = [str(seed)]
         for call in (cli, mcp.call):
             for flag in (None, 0, 1, "false", "true", "off", ""):
@@ -1070,8 +1292,12 @@ def test_cli_and_mcp_only_propagate_a_card_start_on_explicit_true(tmp_path):
             for option in ({}, {"propagate": False}, {"propagate": True}):
                 text, error = call("run", {**start, **option})
                 assert not error, text
-                run = json.loads(text)["value"]["run"]
+                result = json.loads(text)
+                run = result["value"]["run"]
                 assert run["state"] == "succeeded", run
+                fit = next(row for row in result["finished_cards"] if row["card"]["segments"] == ["fit"])
+                assert fit["read_path"] == f'run:{run["run_id"]}/fit#1'
+                assert value("read", path=fit["read_path"])["record"]["summary"]["run_id"] == run["run_id"]
                 accepted.append(run["run_id"])
                 page = value("tools", family="runs", action="latest", arguments={"run_id": run["run_id"]})
                 cards = [item["card"]["segments"] for item in page["records"]]
@@ -1079,6 +1305,7 @@ def test_cli_and_mcp_only_propagate_a_card_start_on_explicit_true(tmp_path):
                 assert (["after"] in cards) == option.get("propagate", False), (option, cards)
         history = value("tools", family="runs", action="history", arguments={})
         assert [row["status"]["run_id"] for row in history["runs"]] == accepted[::-1]
+        assert [row["read_path"] for row in history["runs"]] == [f"run:{r}" for r in accepted[::-1]]
 
 
 def test_cli_pages_run_history_before_diagnostics_expand_to_json(tmp_path):

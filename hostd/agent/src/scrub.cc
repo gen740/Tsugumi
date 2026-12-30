@@ -8,6 +8,7 @@
 namespace tsugumi::agent {
 auto ScrubSecrets(std::string raw, const std::vector<std::string>& secrets)
     -> std::string {
+  if (secrets.empty()) return raw;
   auto plain = [&](std::string text) {
     return host::Settings::Redact(std::move(text), secrets);
   };

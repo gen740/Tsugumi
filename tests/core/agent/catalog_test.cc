@@ -5,7 +5,6 @@
 
 #include <gtest/gtest.h>
 
-#include "agent/runtime.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
 #include "tsugumi/protocol/host_generated.h"
@@ -309,15 +308,9 @@ TEST(AgentCatalog, ExposesThePublicTools) {
 TEST(AgentCatalog, TemplateToolsUseTheExpectedApprovalAndRolePolicy) {
   const Catalog catalog;
   EXPECT_EQ(catalog.Find("document_template"), nullptr);
-  EXPECT_TRUE(catalog.Allows("template_list", ModelRole::Guide));
-  EXPECT_FALSE(catalog.Allows("template_copy", ModelRole::Guide));
   EXPECT_FALSE(catalog.Allows("template_copy", ModelRole::ScopedHelper));
   EXPECT_EQ(catalog.FamilyTool("templates", "copy", ModelRole::Main),
             "template_copy");
-  // The guide lists templates; it copies none.
-  const auto guide = catalog.FamilySpecs("templates", ModelRole::Guide);
-  ASSERT_EQ(guide.size(), 1u);
-  EXPECT_EQ(guide.front().name, "list");
   for (const auto* name :
        {"template_list", "template_copy", "template_add", "template_import"}) {
     const auto* tool = catalog.Find(name);
@@ -365,7 +358,7 @@ TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
   for (const auto& spec : catalog.ModelSpecs()) names.push_back(spec.name);
   EXPECT_EQ(names, (std::vector<std::string>{
                        "read", "edit", "project_shell", "project_inspect",
-                       "run", "run_status", "delegate", "tools"}));
+                       "run", "run_status", "tools"}));
   for (const auto& spec : catalog.ModelSpecs()) {
     EXPECT_FALSE(spec.input_schema.contains("timeout_ms")) << spec.name;
     EXPECT_FALSE(spec.input_schema.contains("\"inputs\"")) << spec.name;
@@ -377,10 +370,21 @@ TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
   EXPECT_EQ(catalog.FamilyTool("project", "add_note", ModelRole::Main),
             "add_note");
   std::vector<std::string> scoped;
-  for (const auto& spec : catalog.ModelSpecs(ModelRole::ScopedHelper))
+  for (const auto& spec : catalog.ModelSpecs(ModelRole::ScopedHelper)) {
     scoped.push_back(spec.name);
+    if (spec.name == "read") {
+      for (const auto* path : {"artifact:", "result:", "/attached/"})
+        EXPECT_FALSE(spec.input_schema.contains(path)) << path;
+      EXPECT_TRUE(spec.input_schema.contains("run:"));
+    }
+  }
   EXPECT_TRUE(std::ranges::contains(scoped, "read"));
   EXPECT_TRUE(std::ranges::contains(scoped, "edit"));
+  EXPECT_FALSE(std::ranges::contains(scoped, "project_shell"));
+  for (const auto* blocked : {"project_shell", "project_copy",
+                              "attached_folder_read", "tool_result_read",
+                              "artifact_read"})
+    EXPECT_FALSE(catalog.Allows(blocked, ModelRole::ScopedHelper)) << blocked;
   EXPECT_THROW(catalog.FamilyTool("project", "add_note", ModelRole::ScopedHelper),
                host::Failure);
 }

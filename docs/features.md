@@ -13,9 +13,9 @@ Tsugumi connects small, typed steps called Cards into a Workflow. Run the whole 
 ### Run and inspect
 
 - **Try one change.** Record the relevant Cards’ inputs and outputs, run the Workflow, then change a parameter and run again in Experiment Mode to reuse matching results. [Workflow and experiment modes](Usage.md#workflow-and-experiment-modes)
-- **See what happened.** Use the bottom timeline or open **Card settings → Run History**. Pick an invocation and open **Ports**, **Log** or **Info** to see its inputs and outputs, its logs, and the stage at which it failed or stopped. [Inspect an invocation](RunHistory.md#inspect-an-invocation)
+- **See what happened.** Click the run clock for the timeline or open **Card settings → Run results → Run History**. Pick an invocation and open **Ports**, **Log** or **Info** to see its inputs and outputs, its logs, and the stage at which it failed or stopped. [Inspect an invocation](RunHistory.md#inspect-an-invocation)
 - **Go back to an earlier version.** Open **Version History**, pick a version in the tree and choose **Start from This Version**. [The version tree](Versions.md#the-version-tree)
-- **Follow evidence.** Open a link from the Agent's chat to inspect a cited run, log or artifact. [Evidence links](RunHistory.md#follow-evidence-from-chat)
+- **Follow evidence.** Inspect the same Run, invocation and artifact as your MCP client. [Run records](RunHistory.md#follow-evidence-from-mcp)
 
 ### Display results and keep files
 
@@ -35,7 +35,7 @@ Tsugumi connects small, typed steps called Cards into a Workflow. Run the whole 
 
 ### Work with the Agent and explore examples
 
-- **Turn a Draft into a Card.** Connect a model under **Settings → API**, describe an operation in a Draft and choose **Generate Cards**. Review the generated source, ports and run record. Use Card comments to request a specific change. [Generate from Drafts](design/Agent.md#generating-cards-from-drafts) · [Generate from comments](design/Agent.md#generating-cards-from-comments) · [Data and permissions](design/security.md#7-the-models-api-keys-agent)
+- **Turn a Draft into a Card.** Describe an operation in a Draft and send the request to your MCP client. Review the generated source, ports and run record. Use Card comments to request a specific change. [Generate from Drafts](design/Agent.md#generating-cards-from-drafts) · [Generate from comments](design/Agent.md#generating-cards-from-comments) · [Data and permissions](design/security.md#what-is-sent-to-the-model)
 - **Start from an example.** Browse Demos and open a copy to change a parameter, run it again, or follow the thrush's guide. Use the [documentation site](https://gen740.github.io/Tsugumi/)'s recordings to inspect example Workflows before installing. [Bundled demos](Demos.md)
 - **Work from Claude Code.** Install the plugin to have Claude Code make and run Cards through Tsugumi's tools, with the work shown in the Web UI. [Claude Code plugin](claude-code.md)
 

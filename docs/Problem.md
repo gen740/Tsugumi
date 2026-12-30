@@ -77,7 +77,7 @@ The generated code stays as ordinary files, and a finished Workflow runs without
 - **Pinned down to the environment, so it can be checked again.** Each Card's dependencies are pinned with Nix, and every run is recorded against a git version.
 - **Computation runs isolated.** In a VM of its own on a Mac, under bubblewrap on Linux. Cards have no outside network by default, and a save in which the Agent widens a Card's permissions does not go through without the user's approval. What is sent to the model is [stated](design/security.md#what-is-sent-to-the-model). Opening a project is a decision to trust its contents; Tsugumi takes responsibility for what happens inside that ([what it guarantees](design/security.md#what-tsugumi-takes-on)).
 - **A finished Workflow needs no LLM.** The generated code stays as ordinary files that a person can read and fix at any time.
-- **Each Claude feature for what it is good at.** Tool use to implement Cards, subagents to implement independent Drafts at the same time, a Skill for the demo guide, multimodal input for the figures a run keeps as files, and MCP (the Claude Code plugin) for agents outside. Small models write the guide and the summaries ([the list](design/Agent.md#choosing-claudes-features-by-purpose)).
+- **Use the same Workflow from different clients.** An external Agent can edit Cards, run trials and inspect recorded evidence over MCP. The person can review those changes, decide permissions and run the same project in the UI. See [Agent tools](design/Agent.md).
 
 ## Beyond research
 

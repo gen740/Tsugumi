@@ -2,14 +2,12 @@ include "shortcuts.fbs";
 
 namespace Tsugumi.Preferences;
 
-enum SendKey:ubyte { returnKey, commandReturn }
 enum Theme:ubyte { system, light, dark }
 enum EditorTheme:ubyte { standard, contrast, muted }
 enum Motion:ubyte { system, on, off }
 
 // This browser's saved settings. localStorage carries the bytes as base64.
 table WebPreferences {
-  send_key:SendKey;
   theme:Theme;
   show_grid:bool = true;
   grid_size:double = 20;

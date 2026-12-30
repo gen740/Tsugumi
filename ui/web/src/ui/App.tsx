@@ -13,7 +13,7 @@ import { eventBinding, isMac, prefs } from '../model/prefs'
 import { Workspace } from '../model/workspace'
 import { runAll } from './actions'
 import { Button, Empty, MenuHost, Sheet, Spinner, TextField } from './controls'
-import { GuideFlyer, GuideInvite, GuideSetupSheet, setGuideWindow } from './guide'
+import { GuideFlyer, setGuideWindow } from './guide'
 import { ProjectChooser, SetupView } from './home'
 import { FolderPicker } from './sidebar'
 import { HostPathPrompt } from './hostPaths'
@@ -21,7 +21,6 @@ import { CheckpointNotices } from './checkpointNotices'
 import { WindowHost } from './windows'
 import { WorkflowTabs } from './workbench'
 import { L } from '../i18n'
-import { EventKind } from '../../shared/gen/tsugumi/agent/event-kind'
 import { viewOwnsKeys } from '../dawn/input'
 
 const isTextInput = (el: Element | null) =>
@@ -55,7 +54,6 @@ export function App() {
     try {
       const s = await app.session(dir)
       workspace.open(s, scope)
-      if (scope) workspace.set('showChat', false)
       reportPageProject(s.dir)
       const u = new URL(location.href)
       u.searchParams.set('project', s.dir)
@@ -108,7 +106,6 @@ export function App() {
     openProject: (p) => void openProject(p),
     home: () => void leaveProject(),
     newProject: () => void newProject(),
-    showChat: () => workspace.set('showChat', true),
   })
 
   /** Opens another project, once the current one has been left (saved first when needed). */
@@ -138,9 +135,7 @@ export function App() {
   const commands = useRef({ leaveProject, openProject, newProject })
   commands.current = { leaveProject, openProject, newProject }
 
-  // Claude Code (the plugin) opened a project: the server chose this page to
-  // show it (on Home; other pages keep their projects). When it asks to widen
-  // what Cards may do, the chat (where that is approved) opens.
+  // hostd can ask an idle page to show a project opened through MCP.
   useEffect(() => {
     if (detached) {
       // A child workflow's page closes with its project.
@@ -158,7 +153,6 @@ export function App() {
     }
     return onServerEvent((e) => {
       if (e.type === 'agentOpen' && !workspace.session) void commands.current.openProject(e.project)
-      if (e.type === 'chat' && e.session === 'external' && e.event?.kind === EventKind.decision && workspace.session?.dir === e.project) workspace.set('showChat', true)
     })
   }, [])
 
@@ -216,10 +210,7 @@ export function App() {
           if (s && !detached) setDuplicating(true)
           return
         case 'toggleGuide':
-          // In a project Tsugumi is the chat; on Home, its panel in the corner.
-          if (detached || !guide.available) return
-          if (workspace.session) workspace.set('showChat', !workspace.showChat)
-          else guide.set('open', !guide.open)
+          if (!detached && guide.available) guide.set('open', !guide.open)
           return
       }
       if (!s || !tab) return
@@ -228,7 +219,7 @@ export function App() {
         case 'run': if (s.connected && !s.runActive) runAll(s); break
         case 'stop': if (s.canStopRun) void s.cancelRun(); break
         case 'addNote': if (s.isEditable) canvasFor(s, tab).addNote(); break
-        case 'toggleChat': if (!detached) workspace.set('showChat', !workspace.showChat); break
+        case 'toggleMcpActivity': workspace.set('showMcpActivity', !workspace.showMcpActivity); break
         case 'toggleLog': workspace.togglePanel('log'); break
         case 'toggleTimeline': workspace.togglePanel('timeline'); break
         case 'toggleTerminal': workspace.togglePanel('terminal'); break
@@ -247,12 +238,6 @@ export function App() {
     window.addEventListener('beforeunload', before)
     return () => window.removeEventListener('beforeunload', before)
   }, [])
-
-  // A project opens in this window: what was said by a demo's card on Home is done.
-  const projectDir = workspace.session?.dir
-  useEffect(() => {
-    if (projectDir && guide.bubble?.target?.startsWith('demo:')) guide.dismissBubble()
-  }, [projectDir])
 
   let body: JSX.Element
   if (app.staleHostState) {
@@ -277,8 +262,6 @@ export function App() {
       {workspace.session && <HostPathPrompt session={workspace.session} />}
       <CheckpointNotices workspace={workspace} />
       {!detached && <GuideFlyer />}
-      {!detached && !app.setupNeeded && app.status && <GuideSetupSheet />}
-      {!detached && <GuideInvite />}
       {app.requestOpenProject && (
         <FolderPicker message={L('tsugumi.json を含むフォルダを選んでください')} requireProject
           onClose={() => app.request('requestOpenProject', false)}

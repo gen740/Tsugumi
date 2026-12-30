@@ -41,13 +41,26 @@ async function test() {
   const cv = canvasFor(session, tab)
   cv.setCamera({ x: 0, y: 0, zoom: 0.39 }, false)
   const root = document.getElementById('canvas')!
+  const workspace = new Workspace()
+  check(!workspace.showMcpActivity && !workspace.showSidebar && !workspace.showBottom, 'Start with the whole canvas')
   let overlays = 0
-  const dispose = mountCanvas(root, { session, tab, overlay() { overlays++ }, workspace: new Workspace(), menu() {}, template() {} })
+  const dispose = mountCanvas(root, { session, tab, overlay() { overlays++ }, workspace, menu() {}, template() {} })
   await settle()
   const card = root.querySelector<HTMLElement>('[data-guide="card:source"]')
   check(card && card.closest('[data-canvas-zoom="0.39"]'), 'Guide can find a zoomed Card')
   check(root.querySelector('[data-junction="source.out"]') && !root.querySelector('[data-junction="pair.out"]'), 'Saved fork')
   check(root.querySelectorAll('.cv-stage').length === 3, 'Build, run, validate')
+  const code = root.querySelector<HTMLElement>('[data-guide="card:c"]')!
+  const shown = (selector: string) => getComputedStyle(code.querySelector(selector)!).display !== 'none'
+  check(shown('.cv-face-symbol') && !shown('.cv-dots') && !shown('.cv-status-line'), 'Idle Card only shows its mark')
+  const height = code.getBoundingClientRect().height
+  tab.setSelection(['c'])
+  await settle()
+  check(!shown('.cv-face-symbol') && shown('.cv-dots') && shown('.cv-status-line'), 'Selection reveals the stages')
+  check(getComputedStyle(code.querySelector('.cv-status-line')!).visibility !== 'hidden', 'Selection reveals status at small zoom')
+  check(code.getBoundingClientRect().height === height, 'Selection preserves geometry')
+  tab.setSelection([])
+  await settle()
   check(root.querySelector('[data-guide="run"]'), 'Root trigger button')
   const wire = root.querySelector<SVGPathElement>('.cv-wires path')!
   const route = wire.getAttribute('d')
@@ -58,11 +71,14 @@ async function test() {
   check(root.querySelector('.cv-wires path') === wire && route === wire.getAttribute('d'), 'Pan keeps workflow routes')
   root.dispatchEvent(new WheelEvent('wheel', { deltaY: -10, ctrlKey: true, cancelable: true }))
   await settle()
+  check(cv.zoomGesture === 1, 'Only manual zoom announces the percentage')
   check(cv.camera.zoom > 0.39 && root.querySelector('[data-guide="card:source"]') === card, 'Zoom keeps nodes')
   card.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }))
   window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }))
   await settle()
   check(tab.selection.has('source') && card.classList.contains('selected'), 'Click selects the Card')
+  const wires = root.querySelector('.cv-wires')!
+  check(wires.querySelector('path[opacity="1"]') && wires.querySelector('path[opacity="0.28"]'), 'Only unrelated wires fade')
   const pathLayer = root.querySelectorAll('.cv-wires')[1].querySelector('path')!
   const port = card.querySelector('.cv-port.connectable')!
   port.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 2, clientX: 40, clientY: 20 }))

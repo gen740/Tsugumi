@@ -70,9 +70,13 @@ function DeleteRunCategory({ session, runId }: { session: ProjectSession; runId:
 }
 
 /** One cursor per Card and history kind. A refresh supersedes any page in flight. */
-function useCardRuns(session: ProjectSession, card: CardKey, artifactsOnly: boolean) {
+function useCardRuns(session: ProjectSession, card: CardKey, artifactsOnly: boolean, model?: CardEditorModel) {
   const [runs, setRuns] = useState<R.RunSummaryT[]>([])
-  const [runId, setRunId] = useState<string>()
+  const [runId, choose] = useState<string>(model?.logSelection?.runId ?? '')
+  const setRunId = (id?: string) => {
+    choose(id ?? '')
+    model?.update(m => { m.logSelection = id ? { runId: id } : undefined })
+  }
   const [cursor, setCursor] = useState<string>()
   const [error, setError] = useState<string>()
   const [loaded, setLoaded] = useState(false)
@@ -97,7 +101,8 @@ function useCardRuns(session: ProjectSession, card: CardKey, artifactsOnly: bool
       }
       setRuns([...byId.values()])
       setCursor(sOpt(page.nextCursor))
-      setRunId(current => current && byId.has(current) ? current : byId.keys().next().value)
+      choose(current => current && (byId.has(current) || model?.logSelection?.runId === current)
+        ? current : byId.keys().next().value ?? '')
       setError(undefined)
     } catch (e) {
       if (request === generation.current) setError(rpcErrorText(e))
@@ -128,7 +133,7 @@ export function CardExecutionView({ session, model }: { session: ProjectSession;
   useObserve(session)
   const cardKey = model.cardKey
   const [filter, setFilter] = useState<Filter>('all')
-  const { runs, runId, setRunId, loaded, error, retry, more } = useCardRuns(session, cardKey, false)
+  const { runs, runId, setRunId, loaded, error, retry, more } = useCardRuns(session, cardKey, false, model)
   if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('履歴を読み込んでいます…')}</span></div>
   if (!runs.length && error) {
     return (
@@ -364,9 +369,28 @@ function artifactCaption(a: R.ArtifactInfoT): string {
 }
 
 /** Retained outputs of one Card: run/invocation → outputs → files → preview. */
-export function CardArtifactsView({ session, cardKey }: { session: ProjectSession; cardKey: CardKey }) {
+export function CardArtifactsView({ session, cardKey, model }: { session: ProjectSession; cardKey: CardKey; model?: CardEditorModel }) {
   useObserve(session)
-  const { runs, runId, setRunId, loaded, error: historyError, more, attempt, retry } = useCardRuns(session, cardKey, true)
+  const history = useCardRuns(session, cardKey, true, model)
+  const { runs, loaded, error: historyError, retry } = history
+  if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('Artifacts を読み込んでいます…')}</span></div>
+  if (!runs.length && historyError) {
+    return (
+      <Empty title={L('Artifacts を読み込めませんでした')} icon="exclamationmark.triangle" description={historyError}>
+        <Button onClick={retry}>{L('再試行')}</Button>
+      </Empty>
+    )
+  }
+  if (!runs.length && !history.runId) return <Empty title={L('この Card の Artifacts はありません')} icon="shippingbox" />
+
+  return <ArtifactFilesView session={session} cardKey={cardKey} runId={history.runId} history={history} />
+}
+
+export function ArtifactFilesView({ session, cardKey, runId, history }: {
+  session: ProjectSession; cardKey: CardKey; runId?: string; history?: ReturnType<typeof useCardRuns>
+}) {
+  useObserve(session)
+  const { attempt, error: historyError } = history ?? {}
   const [artifacts, setArtifacts] = useState<R.ArtifactInfoT[]>([])
   const [artifactId, setArtifactId] = useState<string>()
   const [member, setMember] = useState<string>()
@@ -475,29 +499,22 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, member, openAnyway, needsChoice, session.rpc])
 
-  if (!loaded) return <div className="center-fill col gap8"><Spinner /><span className="secondary">{L('Artifacts を読み込んでいます…')}</span></div>
-  if (!runs.length && historyError) {
-    return (
-      <Empty title={L('Artifacts を読み込めませんでした')} icon="exclamationmark.triangle" description={historyError}>
-        <Button onClick={retry}>{L('再試行')}</Button>
-      </Empty>
-    )
-  }
-  if (!runs.length) return <Empty title={L('この Card の Artifacts はありません')} icon="shippingbox" />
-
   const q = search.toLowerCase()
-  const mark = runMark(runs.find(r => s(r.status?.runId) === runId))
+  const options = history?.runs.map(r => ({
+    value: s(r.status!.runId),
+    label: [formatMillis(r.status!.acceptedAt), runState(r.status!.state).label, runMark(r)].filter(Boolean).join(' · '),
+  })) ?? []
+  if (runId && !options.some(o => o.value === runId)) options.unshift({ value: runId, label: runId })
   const matches = (m: R.ArtifactMemberT) => s(m.path).toLowerCase().includes(q)
   const matching = q ? artifacts.filter(a => a.members.some(matches)) : artifacts
   const members = (q ? selected?.members.filter(matches) : selected?.members) ?? []
   return (
     <div className="col fill">
       <div className="row gap8 center pad6 border-bottom">
-        <Select label={L('実行')} style={{ maxWidth: 360 }} value={runId ?? ''} onChange={(v) => setRunId(v || undefined)}
-          options={runs.map((r) => ({ value: s(r.status!.runId), label: `${formatMillis(r.status!.acceptedAt)} · ${runState(r.status!.state).label}${runMark(r) ? ` · ${runMark(r)}` : ''}` }))} />
-        {more}
+        {history && <Select label={L('実行')} style={{ maxWidth: 360 }} value={runId ?? ''} onChange={(v) => history.setRunId(v || undefined)}
+          options={options} />}
+        {history?.more}
         <span className="spacer" />
-        {mark && <span className="caption">{mark}</span>}
         <Button icon="arrow.down.to.line" help={L('この Card のすべての実行')} disabled={archiving || !session.rpc}
           onClick={() => void downloadAll()}>{archiving ? L('成果物をまとめています…') : L('すべてダウンロード…')}</Button>
         {selected && member && !needsChoice && (
@@ -505,7 +522,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
         )}
       </div>
       {archiveMessage && <div role="status" className="caption pad6 selectable">{archiveMessage}</div>}
-      {historyError && <div role="alert" className="caption pad6 selectable">{historyError} <Button onClick={retry}>{L('再試行')}</Button></div>}
+      {historyError && <div role="alert" className="caption pad6 selectable">{historyError} <Button onClick={history?.retry}>{L('再試行')}</Button></div>}
       <div className="flex1 min0">
         {listing ? <div className="center-fill"><Spinner /></div>
           : !artifacts.length ? error
@@ -536,7 +553,7 @@ export function CardArtifactsView({ session, cardKey }: { session: ProjectSessio
               </div>
             </div>,
             needsChoice && selected ? <BrokenArtifactPrompt key={s(selected.artifactId)} session={session} artifact={selected}
-              onOpen={() => setApproved({ artifact: selected, member })} onCancel={() => select()} onDeleted={() => { select(); retry() }} /> :
+              onOpen={() => setApproved({ artifact: selected, member })} onCancel={() => select()} onDeleted={() => { select(); if (history) history.retry(); else setListAttempt(n => n + 1) }} /> :
             <div key="p" className="fill scroll">
               {preview?.kind === 'html' && <ArtifactHTMLPreview html={preview.html} />}
               {preview?.kind === 'text' && <pre className="pad8 mono selectable small-text wrap-pre">{preview.text}</pre>}

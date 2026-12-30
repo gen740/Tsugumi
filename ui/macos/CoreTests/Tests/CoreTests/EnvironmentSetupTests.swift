@@ -1,29 +1,29 @@
 import Foundation
-import XCTest
+import Testing
 import TsugumiRPC
 @testable import TsugumiAgentClient
 @testable import TsugumiLauncher
 
-final class EnvironmentSetupTests: XCTestCase {
-  func testFailingRuntimeCallIsAFailureRatherThanNegativeChecks() async {
+@Suite struct EnvironmentSetupTests {
+  @Test func failingRuntimeCallIsAFailureRatherThanNegativeChecks() async {
     struct Unavailable: Error, CustomStringConvertible {
       var description: String { "runtime request failed" }
     }
     let status = await EnvironmentManager.SetupStatus.query { throw Unavailable() }
-    XCTAssertEqual(status, .failed("runtime request failed"))
-    XCTAssertFalse(status.ready)
+    #expect(status == .failed("runtime request failed"))
+    #expect(!status.ready)
   }
 
-  func testLaunchAgentStartupFailuresOfferHostRecovery() async {
+  @Test func launchAgentStartupFailuresOfferHostRecovery() async {
     for failure in [HostAgent.StartFailure.missingJob, .exitedBeforeReady] {
       let status = await EnvironmentManager.SetupStatus.query { throw failure }
-      XCTAssertEqual(status, .hostServiceStopped(failure))
-      XCTAssertTrue(status.canRestartHost)
-      XCTAssertFalse(status.ready)
+      #expect(status == .hostServiceStopped(failure))
+      #expect(status.canRestartHost)
+      #expect(!status.ready)
     }
   }
 
-  func testHostLockStartupFailureShowsTheHolderAndHowToRetry() async {
+  @Test func hostLockStartupFailureShowsTheHolderAndHowToRetry() async {
     let status = await EnvironmentManager.SetupStatus.query {
       let locked = Tsugumi_Host_HostStateLockedT()
       locked.message = "Internal diagnostic"
@@ -33,19 +33,19 @@ final class EnvironmentSetupTests: XCTestCase {
       throw CoreHostFailure.hostStateLocked(locked)
     }
     let shown = String(format: String(localized: "%@（PID %@）がホストの状態フォルダを使用しています。そのプロセスを終了してから再試行してください。"), "Tsugumi Dev", "2345")
-    XCTAssertEqual(status, .failed(shown))
-    XCTAssertFalse(status.ready)
+    #expect(status == .failed(shown))
+    #expect(!status.ready)
   }
 
-  func testConfirmedNegativeChecksRemainDistinctFromFailure() async {
+  @Test func confirmedNegativeChecksRemainDistinctFromFailure() async {
     let status = await EnvironmentManager.SetupStatus.query {
       Tsugumi_Host_HostRuntimeT()
     }
-    XCTAssertEqual(status, .checked(virtualizationSupported: false, imageAvailable: false, imageVersion: nil))
-    XCTAssertFalse(status.ready)
+    #expect(status == .checked(virtualizationSupported: false, imageAvailable: false, imageVersion: nil))
+    #expect(!status.ready)
   }
 
-  func testSuccessfulRuntimeReplyKeepsBothChecksAndVersion() async {
+  @Test func successfulRuntimeReplyKeepsBothChecksAndVersion() async {
     let status = await EnvironmentManager.SetupStatus.query {
       let reply = Tsugumi_Host_HostRuntimeT()
       reply.virtualizationSupported = true
@@ -53,7 +53,7 @@ final class EnvironmentSetupTests: XCTestCase {
       reply.imageVersion = "bundled-image"
       return reply
     }
-    XCTAssertEqual(status, .checked(virtualizationSupported: true, imageAvailable: true, imageVersion: "bundled-image"))
-    XCTAssertTrue(status.ready)
+    #expect(status == .checked(virtualizationSupported: true, imageAvailable: true, imageVersion: "bundled-image"))
+    #expect(status.ready)
   }
 }

@@ -1,134 +1,34 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { chatRoutes, type ChatContext } from '../src/host/chat'
+import { pageRoutes } from '../src/host/routes'
 import { CoreHost } from '../src/host/coreHost'
-import { toolStep, PermissionRequests } from '../src/ui/chat'
+import { PermissionRequests } from '../src/ui/toolCall'
 import { permissionCatalog } from '../src/model/permissions'
 import { act, create } from 'react-test-renderer'
 import { createElement } from 'react'
-import { DecisionState } from '../shared/gen/tsugumi/agent/decision-state'
-import { SignInAction, SignInState } from '../shared/gen/tsugumi/host'
-import { ProviderId } from '../shared/gen/tsugumi/service/provider-id'
 
-// The HTTP adapter must scope lists/search and adopt host edits and the
-// accepted turn's model. No socket, model or environment is used here.
-const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tsugumi-host-copies-')))
-const folders = ['a', 'b'].map(n => path.join(dir, n))
-for (const folder of folders) {
-  fs.mkdirSync(folder)
-  fs.writeFileSync(path.join(folder, 'tsugumi.json'), '{"name":"Collatz"}')
-}
-const original = { settings: CoreHost.prototype.getSettings,
-  project: CoreHost.prototype.project }
-let model = 'gpt-6.1-sol'
-let busy = false
-let signInState = SignInState.idle
-const asked = 'operation_approval\nproject_save\n' + JSON.stringify({ project: 'project-a', permissions: ['network fetch'] })
-let pendingAsked = [asked]
-const calls: { method: string; fields: any }[] = []
-const events: any[] = []
-let host: CoreHost | undefined
-const conversations = new Map<string, string>()
-const snapshots = (id: string) => ({ conversation: { id, messages: [], archive: [], tools: [] },
-  busy, modelBinding: { providerId: ProviderId.chatgpt, model: 'gpt-6.1-terra', effort: 'high', fast: false }, event_seq: 0n })
-try {
-  CoreHost.prototype.project = async function(folder) { return folder === folders[0] ? 'project-a' : 'project-b' }
-  CoreHost.prototype.getSettings = async function() {
-    host = this
-    this.user.call = async <T>(method: string, fields: any = {}): Promise<T> => {
-      calls.push({ method, fields })
-      if (method === 'SignInBeginRequest') {
-        signInState = SignInState.pending
-        return { url: 'https://fixture.invalid/authorize', attempt_id: 'attempt-a' } as T
-      }
-      if (method === 'SignInStatusRequest') {
-        return { accounts: [], attempt_id: 'attempt-a', state: signInState } as T
-      }
-      if (method === 'SignInActionRequest' && fields.action === SignInAction.cancel) {
-        assert.equal(fields.attempt_id, 'attempt-a')
-        signInState = SignInState.cancelled
-        return {} as T
-      }
-      if (method === 'DecisionResolveRequest') return {} as T
-      if (method === 'ModelSelectionRequest') return { provider: { providerId: ProviderId.chatgpt, model: 'gpt-6.1-luna' } } as T
-      if (method === 'ModelsListRequest') return [] as T
-      if (method === 'ConversationListRequest') return (fields.project_id === 'project-a' ? [{ id: 'a', title: 'Only A' }] : []) as T
-      if (method === 'ConversationCreateRequest') {
-        const project = conversations.get(fields.conversation_id)
-        if (project && project !== fields.project_id) throw new Error('conflict')
-        conversations.set(fields.conversation_id, fields.project_id)
-        return snapshots(fields.conversation_id) as T
-      }
-      if (method === 'ConversationGetRequest') return snapshots(fields.conversation_id) as T
-      if (method === 'DecisionListRequest') return { decisions: [{
-        id: 'pending-a', state: DecisionState.pending, conversation_id: 'a', project_path: folders[0], asked: pendingAsked,
-      }] } as T
-      throw new Error(`Unexpected call: ${method}`)
-    }
-    return { revision: 'host:1', values: Object.entries({ 'agent.provider': 'chatgpt', 'agent.model.chatgpt': model,
-      'agent.effort': '', 'agent.fastModel': '', 'agent.skillFolders': [], 'app.language': 'en' })
-      .map(([key, value]) => ({ key, value })) }
-  }
-  const routes = chatRoutes({ envs: {} as never, projectDir: String,
-    broadcast(event) { events.push(event) }, httpError: (_status, message) => new Error(message) } as ChatContext)
-  const call = async (route: string, fields: any) => routes[`POST /api/chat/${route}`](fields, new URL('http://fixture')) as Promise<any>
-  assert.deepEqual(await call('sessions', { path: folders[0] }), [{ id: 'a', title: 'Only A' }])
-  host!.event({ type: 'SettingsChanged', value: { revision: 'host:2' } })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(events, [{ type: 'settingsChanged' }])
-  const oauth = async (route: string, fields?: object) =>
-    routes[fields ? `POST /api/chatgpt/${route}` : 'GET /api/chatgpt'](fields, new URL(`http://fixture/${route}`)) as Promise<any>
-  const begin = await oauth('signin', {})
-  assert.equal(begin.attemptId, 'attempt-a')
-  assert.equal((await oauth('')).signingIn, true)
-  assert.equal((await oauth('?attemptId=attempt-a')).signingIn, true)
-  assert.equal(calls.at(-1)?.fields.attempt_id, 'attempt-a')
-  // One profile per host: the app's sign-ins and provider changes are this page's too.
-  host!.event({ type: 'SignInChanged', value: { profile: 'another-profile' } })
-  assert.equal(events.length, 1)
-  host!.event({ type: 'SignInChanged', value: { profile: 'desktop' } })
-  assert.deepEqual(events.at(-1), { type: 'chatgptChanged' })
-  host!.event({ type: 'ProviderChanged', value: { profile: 'desktop' } })
-  assert.deepEqual(events.slice(-2), [{ type: 'providerChanged' }, { type: 'chatgptChanged' }])
-  await oauth('cancel', { attemptId: begin.attemptId })
-  const cancelled = await oauth('')
-  assert.equal(cancelled.signingIn, false)
-  assert.equal(cancelled.outcome?.ok, false)
-  assert.deepEqual(await call('sessions', { path: folders[1] }), [])
-  const a = await call('conversation', { path: folders[0], session: 'a' })
-  assert.deepEqual(a.permissions[0].asked, [asked])
-  assert.equal(a.eventSeq, '0')
-  assert.ok(!calls.some(c => c.method === 'ConversationActionRequest' || c.method === 'ConversationSendRequest'))
-  await call('permission', { id: 'pending-a', allow: true })
-  assert.deepEqual(calls.filter(c => c.method === 'DecisionResolveRequest').at(-1)?.fields,
-    { request_id: 'pending-a', allow: true })
-  pendingAsked = ['operation_approval\nproject_save\n{}']
-  const later = await call('conversation', { path: folders[0], session: 'a' })
-  assert.deepEqual(later.permissions[0].asked, pendingAsked)
-  await call('permission', { id: 'pending-a', allow: false })
-  assert.deepEqual(calls.filter(c => c.method === 'DecisionResolveRequest').at(-1)?.fields,
-    { request_id: 'pending-a', allow: false })
-  const b = await call('conversation', { path: folders[1], session: 'b' })
-  assert.deepEqual(b.permissions, [])
-  assert.equal(b.provider.model, 'gpt-6.1-sol')
-  model = 'gpt-6.1-terra'
-  host!.event({ type: 'SettingsChanged', value: { revision: 'host:3' } })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal((await call('conversation', { path: folders[1], session: 'b' })).provider.model, model)
-  busy = true
-  model = 'gpt-6.1-sol'
-  host!.event({ type: 'SettingsChanged', value: { revision: 'host:4' } })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal((await call('conversation', { path: folders[1], session: 'b' })).provider.model, 'gpt-6.1-terra')
-  await assert.rejects(call('conversation', { path: folders[1], session: 'a' }), /conflict/)
-} finally {
-  CoreHost.prototype.getSettings = original.settings
-  CoreHost.prototype.project = original.project
-  fs.rmSync(dir, { recursive: true, force: true })
-}
+const core = new CoreHost()
+const calls: [string, unknown][] = []
+core.user.call = async (method, fields) => { calls.push([method, fields]); return {} as any }
+const { call } = pageRoutes(() => {}, core)
+assert.deepEqual(calls, [])
+const project_id = 'p'
+const cursor = String((1n << 56n) + 1n)
+const request = { project_id, kind: 'draft', cards: ['group/draft'] }
+const events = { conversation_id: 'external-p', after_seq: cursor, limit: 200 }
+await call('POST', '/api/mcp/handoff', request)
+await call('POST', '/api/mcp/events', events)
+await call('POST', '/api/mcp/decisions', { project_id, cursor })
+await call('POST', '/api/mcp/resolve', { id: 'request', allow: false })
+await call('POST', '/api/mcp/resolve', { id: 'next', allow: true })
+assert.deepEqual(calls, [
+  ['HandoffRequest', request],
+  ['EventsRequest', events],
+  ['DecisionListRequest', { project_id, cursor, pending_only: true }],
+  ['DecisionResolveRequest', { request_id: 'request', allow: false }],
+  ['DecisionResolveRequest', { request_id: 'next', allow: true }],
+])
 
+// Permission descriptions can be retried if hostd was unavailable on startup.
 const originalRead = permissionCatalog.read
 const sandboxRequest = 'sandbox_off Collatz'
 const sandboxLabel = 'Run outside the sandbox'
@@ -151,7 +51,3 @@ try {
     assert.ok(prompt.root.findByType('input').props['aria-label'].includes(sandboxLabel))
   } finally { unsubscribe(); prompt.unmount() }
 } finally { permissionCatalog.read = originalRead }
-const label = toolStep('project_file_read', JSON.stringify({ card: ['analysis', 'result'] }), () => 'Analysis Result')
-assert.equal(label.card, 'analysis/result')
-assert.ok(label.running.includes('Analysis Result') && label.done.includes('Analysis Result'))
-console.log('Agent real-check regressions: project isolation, permission labels, host model changes and tool labels passed')

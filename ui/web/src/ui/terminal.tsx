@@ -14,7 +14,7 @@ import { Button } from './controls'
 import { Icon } from './icons'
 import { L } from '../i18n'
 
-export function ProjectTerminalPanel({ session, onClose }: { session: ProjectSession; onClose?: () => void }) {
+export function ProjectTerminalPanel({ session }: { session: ProjectSession }) {
   useObserve(session)
   const [generation, setGeneration] = useState(0)
   const [ended, setEnded] = useState<string>()
@@ -30,7 +30,6 @@ export function ProjectTerminalPanel({ session, onClose }: { session: ProjectSes
         <Button small icon="plus" help={L('ターミナルを開き直します（実行中のコマンドは終了します）')} onClick={() => { setEnded(undefined); setGeneration((g) => g + 1) }}>
           {L('新しいターミナル')}
         </Button>
-        {onClose && <Button kind="borderless" small iconOnly icon="xmark" help={L('閉じる（下部のアイコンでも開閉できます）')} onClick={onClose} />}
       </div>
       <TerminalHost key={generation} session={session} onEnd={setEnded} />
     </div>

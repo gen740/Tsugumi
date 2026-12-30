@@ -191,6 +191,14 @@ TEST(ToolViews, ASaveReportsWhatChangedAndItsDiagnostics) {
   EXPECT_EQ(json::Get(json::Object(cards[0]), "inputs"), R"(["summary: report.Summary"])");
 }
 
+TEST(ToolViews, LinksToTheSpecificInvocationAndFailedBuild) {
+  const auto reply = R"({"reply":"RunStatus","value":{"run_id":"r","state":"failed"},"failed_cards":[{"card":{"segments":["g","fit"]},"invocation":"2","log_stream":"build"}]})";
+  const auto status = json::Object(ModelView("run_status", {}, reply));
+  const auto card = json::Object(json::Array(status.at("failed_cards")).at(0));
+  EXPECT_EQ(json::Text(card, "read_path"), "run:r/g/fit#2");
+  EXPECT_EQ(json::Text(card, "log_path"), "run:r/g/fit#2.build");
+}
+
 TEST(ToolViews, AStillRunningRunNamesTheCallThatWaitsAgain) {
   const auto reply = R"({"reply":"RunAccepted","still_running":true,"wait_reason":"timeout","value":{"run":{"run_id":"b8f65325-3c3c-4415-bd77-0bea910f4b27","state":"running"}}})";
   const auto text = ModelView("run", {{"wait_seconds", "55"}}, reply);

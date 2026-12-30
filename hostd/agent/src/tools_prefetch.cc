@@ -21,8 +21,8 @@ auto number(const json::Members& args, const char* key, uint32_t fallback,
 }
 }  // namespace
 
-auto Tools::Prefetch(const ProjectToolCall& request, const CallRecord& record,
-                     const std::string& digest, const std::string& operation,
+auto Tools::Prefetch(const ProjectToolCall& request,
+                     const std::string& operation,
                      std::stop_token stop) -> std::string {
   const auto& args = request.args;
   const auto& project = request.project;
@@ -77,8 +77,7 @@ auto Tools::Prefetch(const ProjectToolCall& request, const CallRecord& record,
       permission += "retry failed URLs of job " + job;
       batch["retry_failed"] = "true";
     }
-    ApproveOperation(project, request.conversation, request.call, digest,
-                     request.wait, stop, {permission}, record);
+    ApproveOperation(request, {permission}, stop);
   }
 
   // Fetch only the requested page for the model. Export pages in source

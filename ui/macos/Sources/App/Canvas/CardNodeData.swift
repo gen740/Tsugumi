@@ -97,6 +97,8 @@ struct CardNodeData: Equatable {
   /// The run is still going on (a succeeded Card may run again).
   var runContinues = false
   var runMark: String?
+  /// Output from another run, independent of the run mode or a cached build.
+  var reusedOutput = false
   var failure: String?
   /// Each worker's reason, when the Card failed because no worker could be
   /// chosen and so never started (its face says so, the reasons on hover).
@@ -151,43 +153,48 @@ struct CardNodeData: Equatable {
     return String(localized: "未実行（0 回）")
   }
 
-  /// The one line under a Card's name: what it is doing now, how its last
-  /// invocation ended, or the gist of its failure. Always one line, so the
-  /// Card's size never changes with its state.
+  /// Only a quiet, ordinary Card collapses to one symbol. Never hide a
+  /// diagnostic, an execution list or a reason why a Card has not run.
+  var compactStatus: Bool {
+    guard errors.isEmpty, result == nil, !executionList, !reusedOutput else { return false }
+    return state == nil || state == .notStarted || state == .succeeded
+  }
+
+  var showsStages: Bool { state == .preparing || state == .running || state == .failed }
+
   func statusLine(now: Date = Date()) -> CardStatusLine {
-    let mark = runMark.map { " · " + $0 } ?? ""
     // No worker could be chosen (core failure stage=worker_selection): the
     // Card never started, and the hover says each worker's reason.
     if state == .failed, let reasons = notStarted {
-      return .init(text: String(localized: "worker を選べず未開始") + mark, tone: .failed, hover: reasons.isEmpty ? nil : reasons)
+      return .init(text: String(localized: "worker を選べず未開始"), tone: .failed, hover: reasons.isEmpty ? nil : reasons)
     }
-    if let state, state == .failed || state == .blocked {
+    if state == .blocked {
+      return .init(text: String(localized: "上流で停止"), tone: .plain, hover: failure)
+    }
+    if let state, state == .failed {
       var text = failure.map(firstMeaningfulLine) ?? state.label
       if text.isEmpty { text = state.label }
       if let stage = stage?.failedPart ?? stage?.failed?.stage, stage.name != text { text = stage.name + ": " + text }
-      return .init(text: text + mark, tone: state == .failed ? .failed : .state(state))
+      return .init(text: text, tone: .failed)
     }
     if !errors.isEmpty, state == nil || state == .notStarted {
       return .init(text: firstMeaningfulLine(errors[0]), tone: .failed)
     }
-    if executionList { return .init(text: runText ?? idleText, tone: state.map(CardStatusLine.Tone.state) ?? .plain) }
+    if executionList { return .init(text: state?.label ?? idleText, tone: state.map(CardStatusLine.Tone.state) ?? .plain) }
     guard let state, state != .notStarted else {
-      return .init(text: (result ?? String(localized: "未実行")) + mark, tone: .plain)
+      return .init(text: (result ?? String(localized: "未実行")), tone: .plain)
     }
     switch state {
     case .running, .preparing:
       let doing = activity ?? stage?.current?.stage.activeLabel ?? state.label
-      return .init(text: doing + mark, tone: .state(state))
+      return .init(text: doing, tone: .state(state))
     case .succeeded:
-      var text = state.label
+      var text = reusedOutput ? String(localized: "出力を再利用") : state.label
       if invocation > 1 { text += " ×\(invocation)" }
-      if let endedAt { text += " · " + relativeAge(endedAt, now: now) }
-      if let seconds { text += " · " + formatShortDuration(seconds) }
-      return .init(text: text + mark, tone: .plain)
-    case .skipped:
-      return .init(text: state.label + mark, tone: .plain)
+      if let seconds, !reusedOutput { text += " · " + formatShortDuration(seconds) }
+      return .init(text: text, tone: .plain, hover: endedAt.map { relativeAge($0, now: now) })
     default:
-      return .init(text: state.label + mark, tone: .state(state))
+      return .init(text: state.label, tone: .state(state))
     }
   }
 }
@@ -195,6 +202,7 @@ struct CardNodeData: Equatable {
 /// A duration as a Card's face says it: "4.0 s", "3:12", "1:02:03".
 func formatShortDuration(_ seconds: Double) -> String {
   let t = max(0, seconds)
+  if t < 1 { return String(format: "%.0f ms", t * 1000) }
   if t < 59.95 { return String(format: "%.1f s", t) }
   let s = Int(t.rounded(.down))
   if s < 3600 { return String(format: "%d:%02d", s / 60, s % 60) }

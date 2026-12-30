@@ -1,5 +1,4 @@
 import { agentAppearance } from '../model/agentAppearance'
-import type { ProviderName } from '../../shared/agentShared'
 // App-wide settings; the category on the left switches the content. While a
 // project is open its own settings follow the app's (kept in the project).
 import { useEffect, useState } from 'react'
@@ -12,11 +11,11 @@ import { environmentHost } from '../wire/environment'
 import { api, onServerEvent } from '../api'
 import { app } from '../model/app'
 import { guide } from '../model/guide'
-import { Skill } from '../model/chat'
+import type { Skill } from '../host/routes'
 import { useObserve } from './useObserve'
 import {
   bindingLabel, CANVAS_ONLY, EDITOR_THEME_LABELS, EditorTheme, eventBinding, Motion, MOTION_LABELS, prefs,
-  SEND_KEY_LABELS, SendKey, SHORTCUT_ACTIONS, SHORTCUT_TITLES, ShortcutAction, Theme, THEME_LABELS,
+  SHORTCUT_ACTIONS, SHORTCUT_TITLES, ShortcutAction, Theme, THEME_LABELS,
 } from '../model/prefs'
 import { ProjectSession } from '../model/session'
 import { Button, copyText, Empty, Form, InfoButton, Row, Section, Segmented, Select, Stepper, TextField, Toggle } from './controls'
@@ -25,20 +24,18 @@ import { Icon } from './icons'
 import { PROJECT_SETTINGS_PANES, type ProjectSettingsPane, ProjectSettingsContent } from './projectViews'
 import { FolderPicker } from './sidebar'
 import { adoptLanguage, L, language, type Language } from '../i18n'
-import { ChatGPTSettings, choiceSuffix } from './chatgpt'
 import { TrustedFoldersSettings } from './trustedFolders'
 import { ExecutionServicesSettings } from './executionServices'
 import { McpConnections } from './mcpConnections'
 import { BinaryCacheSettings } from './binaryCaches'
 
-type Category = 'general' | 'appearance' | 'editor' | 'shortcuts' | 'skills' | 'api' | 'connections' | 'binaryCaches' | 'executionServices'
+type Category = 'general' | 'appearance' | 'editor' | 'shortcuts' | 'skills' | 'connections' | 'binaryCaches' | 'executionServices'
 const CATS: { id: Category; title: string; icon: string; storage: string }[] = [
   { id: 'general', title: L('一般'), icon: 'gearshape', storage: L('このブラウザ（localStorage）') },
-  { id: 'appearance', title: L('外観'), icon: 'paintpalette', storage: L('このブラウザの外観設定と、このホストの hostd の Agent 表示設定') },
+  { id: 'appearance', title: L('外観'), icon: 'paintpalette', storage: L('このブラウザの外観設定と、このホストの MCP の作業表示設定') },
   { id: 'editor', title: L('エディター'), icon: 'text.cursor', storage: L('このブラウザ（localStorage）') },
   { id: 'shortcuts', title: L('ショートカット'), icon: 'keyboard', storage: L('このブラウザ（localStorage）') },
   { id: 'skills', title: 'Skills', icon: 'wand.and.stars', storage: L('このホスト（Tsugumi web サーバーの設定）') },
-  { id: 'api', title: 'API', icon: 'key', storage: L('このホスト（設定と API キーは hostd）') },
   { id: 'connections', title: L('外部接続'), icon: 'network', storage: L('このホスト（Tsugumi web サーバーの設定）') },
   { id: 'binaryCaches', title: L('バイナリキャッシュ'), icon: 'shippingbox', storage: L('このホスト（Tsugumi web サーバーの設定）') },
   { id: 'executionServices', title: L('実行サービス'), icon: 'server.rack', storage: L('このホスト（Tsugumi web サーバーの設定）') },
@@ -149,7 +146,6 @@ export function ApplicationSettings() {
               {category.id === 'editor' && <EditorSettings />}
               {category.id === 'shortcuts' && <ShortcutSettings />}
               {category.id === 'skills' && <SkillSettings />}
-              {category.id === 'api' && <APISettings />}
               {category.id === 'connections' && <ConnectionSettings />}
               {category.id === 'binaryCaches' && <BinaryCacheSettings />}
               {category.id === 'executionServices' && <ExecutionServicesSettings changed={() => {
@@ -173,13 +169,11 @@ function GeneralSettings() {
         <Row label={L('言語')} help={L('変えるとページを読み込み直します。プロジェクトの git に書く実行の記録もこの言語になります。')}>
           <Select<Language> value={language()} onChange={(v) => void api('/api/settings', { language: v }).then(() => adoptLanguage(v))} options={[{ value: 'ja', label: '日本語' }, { value: 'en', label: 'English' }]} />
         </Row>
-        <Row label={L('チャットの送信キー')}>
-          <Select<SendKey> value={prefs.sendKey} onChange={(v) => prefs.set('sendKey', v)} options={options(SEND_KEY_LABELS)} />
-        </Row>
-        <Row label={L('Tsugumi のアニメーション')} help={L('ガイドと Agent の Tsugumi を動かすかどうか。デフォルトは macOS の「視差効果を減らす」（ブラウザの「動きを減らす」）に合わせます。')}>
+        <Row label={L('Tsugumi のアニメーション')} help={L('デモガイドと MCP の操作中にツグミを動かします。デフォルトではブラウザの「動きを減らす」に合わせます。')}>
           <Select<Motion> value={prefs.tsugumiMotion} onChange={(v) => prefs.set('tsugumiMotion', v)} options={options(MOTION_LABELS)} />
         </Row>
       </Section>
+      <GuideSettings />
       <TrustedFoldersSettings />
       <VMResourceSettings />
       <RuntimeResetSettings />
@@ -287,12 +281,12 @@ function AppearanceSettings() {
       <Form style={{ width: 340, flex: 'none' }}>
         <Section>
           <Row label={L('テーマ')}><Select<Theme> value={prefs.theme} onChange={(v) => prefs.set('theme', v)} options={options(THEME_LABELS)} /></Row>
-          <Row label={L('グリッドを表示（移動時に吸着）')}><Toggle checked={prefs.showGrid} onChange={(v) => prefs.set('showGrid', v)} /></Row>
+          <Row label={L('移動時にグリッドを表示して吸着')}><Toggle checked={prefs.showGrid} onChange={(v) => prefs.set('showGrid', v)} /></Row>
           <Row label={L('グリッド間隔 {0}', prefs.gridSize)}>
             <input type="range" min={10} max={60} step={5} value={prefs.gridSize} onChange={(e) => prefs.set('gridSize', Number(e.target.value))} aria-label={L('グリッド間隔')} />
           </Row>
           <Row label={L('実行中の接続線を動かす')}><Toggle checked={prefs.animateLines} onChange={(v) => prefs.set('animateLines', v)} /></Row>
-          <Row label={L('Agent の作業をアニメーションで表示')} help={L('オフにすると、保存された Card と接続線をすぐに表示します。作業位置の表示と思考の要約、ソースのストリーミングは続きます。設定はこのホストの hostd に保存します。')}>
+          <Row label={L('MCP の作業をアニメーションで表示')} help={L('オフにすると、保存された Card と接続線をすぐに表示します。設定はこのホストの hostd に保存します。')}>
             <Toggle checked={agentAppearance.animateWork} onChange={(v) => void agentAppearance.setAnimateWork(v)} />
           </Row>
           {agentAppearance.error && <div className="error">{agentAppearance.error}</div>}
@@ -458,11 +452,6 @@ function ShortcutSettings() {
 
 type SkillFolder = { path: string; enabled: boolean }
 
-/** Reloads the Skills of every open chat (after the folders changed). */
-function reloadChats() {
-  for (const s of app.sessions.values()) void app.chat(s).reloadSkills()
-}
-
 function SkillSettings() {
   type Snapshot = { skillFolders: SkillFolder[]; revision: string }
   const [snapshot, setSnapshot] = useState<Snapshot>()
@@ -484,10 +473,9 @@ function SkillSettings() {
       const f = current.skillFolders
       const ex = await api<Record<string, boolean>>('/api/settings/skillFolderStatus', { paths: f.map((x) => x.path) })
       setExists(ex)
-      setFound(await api<Skill[]>('/api/skills', {}))
+      setFound(await api<Skill[]>('/api/skills', { folders: f }))
       const missing = f.filter((x) => x.enabled && !ex[x.path]).map((x) => x.path)
       setState(missing.length ? { failed: L('見つからないフォルダ: ') + missing.join(', ') } : 'loaded')
-      reloadChats()
     } catch (e) {
       setState({ failed: rpcErrorText(e) })
     }
@@ -514,7 +502,7 @@ function SkillSettings() {
   return (
     <div className="col gap8 pad16 fill">
       <div className="groupbox col gap4">
-        <div className="row gap4 center"><span className="headline">{L('フォルダ')}</span><InfoButton>{L('チャットで `$名前` として使う Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。プロジェクトの `skills/` も常に読み込みます。')}</InfoButton></div>
+        <div className="row gap4 center"><span className="headline">{L('フォルダ')}</span><InfoButton>{L('ここで一覧に表示する Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。外部クライアントにフォルダへのアクセス権は付与されません。')}</InfoButton></div>
         {folders && !folders.length && <div className="secondary">{L('フォルダはありません')}</div>}
         {folders?.map((f) => (
           <div key={f.path} className="skill-folder-row">
@@ -541,7 +529,7 @@ function SkillSettings() {
           : shown.map((sk) => (
             <div key={sk.path} className="list-row col-start">
               <div className="mono callout">${sk.name}</div>
-              <div className="caption secondary ellipsis">{sk.description} · {sk.source}</div>
+              <div className="caption secondary ellipsis">{sk.description} · {sk.source_folder}</div>
             </div>
           ))}
       </div>
@@ -553,172 +541,12 @@ function SkillSettings() {
   )
 }
 
-type KeySource = 'hostd' | null
-interface APIState {
-  provider: ProviderName
-  model: string
-  openAIModel: string
-  chatGPTModel: string
-  guideModel: string
-  openAIGuideModel: string
-  chatGPTGuideModel: string
-  summaryModel: string
-  openAISummaryModel: string
-  chatGPTSummaryModel: string
-  fixturePort: number
-  models: Partial<Record<'anthropic' | 'openai' | 'chatgpt', string[]>>
-  keys: { Anthropic: KeySource; OpenAI: KeySource }
-  allowUnscopedHelpers: boolean
-  webSearch: boolean
-  webSearchAllowedDomains: string[]
-  webSearchBlockedDomains: string[]
-}
-
-/** A list of domains typed as text, separated by commas or spaces; saved when the field is left. */
-function DomainList({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
-  const joined = value.join(', ')
-  const [text, setText] = useState(joined)
-  useEffect(() => setText(joined), [joined])
-  return <TextField mono value={text} onChange={setText} placeholder="example.org, arxiv.org" style={{ flex: 1 }}
-    onCommit={(v) => { const next = v.split(/[\s,]+/).filter(Boolean); if (next.join(', ') !== joined) onChange(next) }} />
-}
-
-/** Re-reads the connection of every open chat (after it changed here);
- *  `saved`: the user's own save of a key or sign-in (the guide may then ask to show the demo). */
-function refreshChats(saved = false) {
-  for (const s of app.sessions.values()) void app.chat(s).refreshProvider()
-  // The guide is there exactly while the chosen provider has a key.
-  void (saved ? guide.connectionSaved() : guide.refresh())
-}
-
-/** Model connections. API keys stay in this host’s platform secret storage; they are
- *  never sent to this page, tsugumid or Cards, nor written to project files,
- *  settings or logs. */
-function APISettings() {
-  const [s, setS] = useState<APIState>()
-  const reload = () => api<APIState>('/api/settings').then((v) => {
-    setS(v)
-    return v
-  })
-  useEffect(() => {
-    void reload()
-  }, [])
-  const update = (v: Partial<APIState>) => {
-    setS((x) => (x ? { ...x, ...v } : x))
-    void api('/api/settings', v).then(refreshChats)
-  }
-  if (!s) return null
-  return (
-    <Form>
-      {/* Every connection can be set up; this picks the one the chat and Tsugumi use (the chat's model menu switches it too). */}
-      <Section info={<>{L('API キーと ChatGPT のサインインは、下でそれぞれ同時に設定しておけます。チャットのモデルの一覧からも切り替えられます。')}<br />{L('チャットは任意機能です。通常の操作はすべて UI から行えます。')}</>}>
-        <Row label={L('使う接続先')}>
-          <Select<ProviderName> value={s.provider} onChange={(v) => update({ provider: v })} options={[
-            { value: 'anthropic', label: L('Anthropic API（API キー）') }, { value: 'openai', label: L('OpenAI API（API キー）') },
-            { value: 'chatgpt', label: L('ChatGPT プラン（Sign in with ChatGPT）') },
-            { value: 'fixture', label: L('ローカル fixture（テスト用・通信なし）') },
-          ]} />
-        </Row>
-        {s.provider === 'fixture' && (
-          <>
-            <Row label={L('fixture のポート')}>
-              <input type="number" className="field" value={s.fixturePort} min={1} max={65535} onChange={(e) => update({ fixturePort: Number(e.target.value) })} style={{ width: 100 }} />
-            </Row>
-            <Row><span className="caption mono selectable">{L('起動: python3 tests/fixtures/model_fixture.py --port {0}', s.fixturePort)}</span></Row>
-          </>
-        )}
-      </Section>
-      <KeySection id="anthropic" s={s} reload={reload} update={update} />
-      <KeySection id="openai" s={s} reload={reload} update={update} />
-      <ChatGPTSettings onConnected={() => refreshChats(true)} onChanged={() => refreshChats()} model={s.chatGPTModel} setModel={(m) => update({ chatGPTModel: m })}
-        guideModel={s.chatGPTGuideModel} setGuideModel={(m) => update({ chatGPTGuideModel: m })}
-        summaryModel={s.chatGPTSummaryModel} setSummaryModel={(m) => update({ chatGPTSummaryModel: m })} inUse={s.provider === 'chatgpt'} />
-      <Section info={L('オフにすると、各ヘルパーが読める Card と変更・実行できる Card を Agent が指定します。')} title={L('ヘルパー')}>
-        <Row label={L('範囲を指定しないヘルパーを許可する')}>
-          <Toggle checked={s.allowUnscopedHelpers} onChange={(v) => update({ allowUnscopedHelpers: v })} />
-        </Row>
-      </Section>
-      <Section title={L('Web 検索')} info={s.provider === 'fixture'
-          ? L('ローカル fixture には検索がないため、オンでも使えません。')
-          : L('オフにすると、Agent は Web を検索しません。オンのあいだは、検索語が接続先のプロバイダを通して検索サービスへ送られます。Agent は未公開のデータを検索語に入れないよう指示されていますが、確実に防げるものではありません。検索語と出典はチャットに残ります。検索には利用料がかかることがあります。')}>
-        <Row label={L('Agent が自分の判断で Web を検索する')}><Toggle checked={s.webSearch} onChange={(v) => update({ webSearch: v })} /></Row>
-        <Row label={L('検索してよいドメイン')}><DomainList value={s.webSearchAllowedDomains ?? []} onChange={(v) => update({ webSearchAllowedDomains: v })} /></Row>
-        <Row label={L('検索しないドメイン')}><DomainList value={s.webSearchBlockedDomains ?? []} onChange={(v) => update({ webSearchBlockedDomains: v })} /></Row>
-        <Row><span className="caption">{L('空欄なら制限しません。両方にあるドメインは検索しません。両方を指定するとプロバイダには検索してよいドメインだけを渡すため、検索してよいドメインの下にあるドメイン（example.org の下の sub.example.org など）は検索しないドメインに入れても除けません。OpenAI と ChatGPT は検索しないドメインだけの指定に対応していないため、その場合は検索を使いません。')}</span></Row>
-      </Section>
-      <GuideSettings />
-    </Form>
-  )
-}
-
-/** The guide bird: whether it is shown, and the first start's offer again. */
 function GuideSettings() {
   useObserve(guide)
   return (
-    <Section info={L('ガイドは上の接続先とキーを使います。キーがあると質問に答え、ないあいだは決まったデモの案内だけをします（通信はしません）。質問に答えるだけではプロジェクトを変えません。')} title={L('ガイドのツグミ')}>
-      <Row label={L('状態')}><span className="secondary">{guide.connected ? L('右下に表示中') : L('API キーが未設定のため、決まったデモの案内だけをしています')}</span></Row>
-      {/* Pressed, it says what happens next and waits until it has happened. */}
+    <Section title={L('デモガイド')}>
       <Row><Button disabled={guide.offersDemo} onClick={() => void guide.resetIntroduction()}>{L('初回の案内（デモの勧誘）をもう一度表示')}</Button></Row>
       {guide.offersDemo && <Row><span className="label callout" style={{ color: 'var(--green)', whiteSpace: 'normal' }}><Icon name="checkmark.circle.fill" />{L('設定しました。Home に戻ると、ツグミが「何をしてみますか？」と尋ねます。')}</span></Row>}
-    </Section>
-  )
-}
-
-/** One API key connection: its key (on this host only), its model and the models it offers. */
-function KeySection({ id, s, reload, update }: { id: 'anthropic' | 'openai'; s: APIState; reload: () => Promise<APIState>; update: (v: Partial<APIState>) => void }) {
-  const [key, setKey] = useState('')
-  const [models, setModels] = useState<string[]>(s.models[id] ?? [])
-  const [message, setMessage] = useState<string>()
-  const name = id === 'openai' ? 'OpenAI' : 'Anthropic'
-  const source = s.keys[name]
-  const model = id === 'openai' ? s.openAIModel : s.model
-  const setModel = (m: string) => update(id === 'openai' ? { openAIModel: m } : { model: m })
-  const guideModel = id === 'openai' ? s.openAIGuideModel : s.guideModel
-  const summaryModel = id === 'openai' ? s.openAISummaryModel : s.summaryModel
-  const sourceLabel = source === 'hostd' ? L('hostd（このホストの所有者だけが読み書きできます）') : L('未設定')
-  const run = async (f: () => Promise<string>) => {
-    try {
-      setMessage(await f())
-    } catch (e) {
-      setMessage(rpcErrorText(e))
-    }
-  }
-  return (
-    <Section title={L('{0} API キー{1}', name, choiceSuffix(s.provider === id, !!source, L('（選択中・キー未設定）')))}>
-      <Row label={L('保存先')}><span className="secondary">{sourceLabel}</span></Row>
-      <Row label={L('新しい API キー')}>
-        <input type="password" className="field" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" spellCheck={false} aria-label={L('新しい {0} API キー', name)} />
-      </Row>
-      <Row>
-        <div className="row gap8 wrap">
-          <Button disabled={!key} onClick={() => void run(async () => {
-            const r = await api<{ message: string }>('/api/settings/key', { provider: id, key })
-            setKey('')
-            await reload()
-            refreshChats(true)
-            return r.message
-          })}>{L('キーを保存')}</Button>
-          <Button kind="destructive" disabled={source !== 'hostd'} onClick={() => void run(async () => {
-            const r = await api<{ message: string }>('/api/settings/key/delete', { provider: id })
-            await reload()
-            refreshChats()
-            return r.message
-          })}>{L('キーを削除')}</Button>
-          <Button disabled={!source} onClick={() => void run(async () => {
-            const r = await api<{ models: string[] }>('/api/settings/models', { provider: id })
-            setModels(r.models)
-            return L('{0} 件のモデルを取得しました。', r.models.length)
-          })}>{L('モデル一覧を取得')}</Button>
-        </div>
-      </Row>
-      <Row label={L('モデル')}><TextField value={model} onChange={setModel} /></Row>
-      {models.length > 0 && (
-        <Row label={L('一覧から選択')}><Select value={model} onChange={setModel} options={[...new Set([model, ...models])].map((m) => ({ value: m, label: m }))} /></Row>
-      )}
-      <Row label={L('ガイドのモデル')}><TextField value={guideModel} onChange={(m) => update(id === 'openai' ? { openAIGuideModel: m } : { guideModel: m })} /></Row>
-      <Row label={L('要約のモデル')}><TextField value={summaryModel} onChange={(m) => update(id === 'openai' ? { openAISummaryModel: m } : { summaryModel: m })} /></Row>
-      <Row><span className="caption">{L('ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。')}</span></Row>
-      {message && <Row><span className="caption selectable">{message}</span></Row>}
     </Section>
   )
 }

@@ -1,6 +1,5 @@
 // Application-wide settings kept in this browser (localStorage). Project
-// settings live in the project documents instead; skill folders and the
-// model connection live in the host server because it reads them.
+// settings live in the project documents. hostd stores shared settings.
 import { Builder, ByteBuffer } from 'flatbuffers'
 import * as F from '../../shared/gen/tsugumi/preferences'
 import { toBase64 } from '../wire/base64'
@@ -17,7 +16,7 @@ export const SHORTCUT_ACTIONS = [
   'openSettings', 'openArtifacts', 'openLog', 'duplicate', 'fitAll', 'actualSize', 'zoomIn', 'zoomOut', 'arrange', 'group',
   'addDraft', 'generateDrafts',
   // Panels and the rest
-  'toggleChat', 'toggleLog', 'toggleTimeline', 'toggleTerminal', 'showDetails', 'addNote', 'formatSource', 'toggleGuide',
+  'toggleMcpActivity', 'toggleLog', 'toggleTimeline', 'toggleTerminal', 'showDetails', 'addNote', 'formatSource', 'toggleGuide',
 ] as const
 export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number]
 
@@ -25,9 +24,9 @@ export const SHORTCUT_TITLES: Record<ShortcutAction, string> = {
   newProject: L('新しいプロジェクト'), openProject: L('プロジェクトを開く'), home: L('Home へ戻る'), duplicateProject: L('プロジェクトを複製'),
   find: L('テキスト検索'), run: L('ワークフローを実行'), stop: L('実行を停止'), openSettings: L('Card 設定を開く'), openArtifacts: L('成果物を開く'),
   openLog: L('実行ログを開く'), duplicate: L('Card を複製'), fitAll: L('全体表示'), actualSize: L('100% で表示'),
-  zoomIn: L('拡大'), zoomOut: L('縮小'), arrange: L('整列'), group: L('グループ操作'), addDraft: L('Draft Card を追加'), generateDrafts: L('Draft から Card を生成'),
-  toggleChat: L('チャットの表示切替'), toggleLog: L('ログの表示切替'), toggleTimeline: L('タイムラインの表示切替'), toggleTerminal: L('ターミナルの表示切替'),
-  showDetails: L('選択した Card の詳細'), addNote: L('付箋を追加'), formatSource: L('ソースコードを整形'), toggleGuide: L('ガイドのツグミに聞く'),
+  zoomIn: L('拡大'), zoomOut: L('縮小'), arrange: L('整列'), group: L('グループ操作'), addDraft: L('Draft Card を追加'), generateDrafts: L('Draft の実装依頼'),
+  toggleMcpActivity: L('MCP のアクティビティの表示切替'), toggleLog: L('ログの表示切替'), toggleTimeline: L('タイムラインの表示切替'), toggleTerminal: L('ターミナルの表示切替'),
+  showDetails: L('選択した Card の詳細'), addNote: L('付箋を追加'), formatSource: L('ソースコードを整形'), toggleGuide: L('デモガイド'),
 }
 
 /** Works only while the canvas has the focus (a key without ⌘ would
@@ -65,7 +64,7 @@ const DEFAULT_SHORTCUTS: Record<ShortcutAction, KeyBinding> = {
   group: { key: 'g' },
   addDraft: { key: 'e' },
   generateDrafts: { key: 'd', shift: true },
-  toggleChat: { key: 'j', command: true, option: true },
+  toggleMcpActivity: { key: 'j', command: true, option: true },
   toggleLog: { key: 'l', command: true, option: true },
   toggleTimeline: { key: 't', command: true, option: true },
   toggleTerminal: { key: '`', control: true },
@@ -115,16 +114,9 @@ export const MOTION_LABELS: Record<Motion, string> = { system: L('システム�
 /** Colors of the code editor (syntax highlighting). */
 export type EditorTheme = keyof typeof F.EditorTheme
 export const EDITOR_THEME_LABELS: Record<EditorTheme, string> = { standard: L('標準'), contrast: L('高コントラスト'), muted: L('控えめ') }
-export type SendKey = keyof typeof F.SendKey
 
 export const THEME_LABELS: Record<Theme, string> = { system: L('システムに従う'), light: L('ライト'), dark: L('ダーク') }
-export const SEND_KEY_LABELS: Record<SendKey, string> = {
-  returnKey: L('Return で送信（⇧Return で改行）'),
-  commandReturn: L('{0}Return で送信（Return で改行）', isMac ? '⌘' : 'Ctrl+'),
-}
-
 interface Stored {
-  sendKey: SendKey
   theme: Theme
   showGrid: boolean
   gridSize: number
@@ -163,13 +155,13 @@ function readPreferences(): Stored {
       shortcuts[action] = { key, command, option, shift, control }
     }
   }
-  return { ...value, sendKey: enumName(F.SendKey, value.sendKey, 'returnKey'), theme: enumName(F.Theme, value.theme, 'system'),
+  return { ...value, theme: enumName(F.Theme, value.theme, 'system'),
     editorTheme: enumName(F.EditorTheme, value.editorTheme, 'standard'), tsugumiMotion: enumName(F.Motion, value.tsugumiMotion, 'system'), shortcuts }
 }
 
 function storePreferences(v: Stored) {
   const value = Object.assign(new F.WebPreferencesT(), {
-    ...v, sendKey: F.SendKey[v.sendKey], theme: F.Theme[v.theme], editorTheme: F.EditorTheme[v.editorTheme],
+    ...v, theme: F.Theme[v.theme], editorTheme: F.EditorTheme[v.editorTheme],
     tsugumiMotion: F.Motion[v.tsugumiMotion], shortcuts: Object.entries(v.shortcuts).map(([action, b]) =>
       new F.ShortcutT(F.ShortcutAction[action as ShortcutAction], b.key, b.command, b.option, b.shift, b.control)),
   } satisfies Omit<F.WebPreferencesT, 'pack'>)
@@ -201,7 +193,6 @@ export class AppPreferences extends Observable {
     this.changed()
   }
 
-  get sendKey() { return this.v.sendKey }
   get theme() { return this.v.theme }
   get showGrid() { return this.v.showGrid }
   get gridSize() { return this.v.gridSize }

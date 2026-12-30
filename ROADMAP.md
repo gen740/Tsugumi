@@ -50,8 +50,7 @@ See [Nix evaluation](docs/design/Nix.md) and [exports across Cards](docs/Referen
 - [x] Limit CLI tool discovery and dispatch to the tools published for the external Agent. Keep user administration commands separate.
 - [ ] Check for external users of the old prepared-Card manifest before retiring it. Preserve Pack's native export and the batch-limit tests.
 - [x] Remove redundant resident-target ranking while only the local Worker supports residency. Retain per-run process reuse and cleanup.
-- [x] Remove the provider forwarding layer and let the Host own provider configuration.
-- [ ] Review duplicate model selection during summaries and the secondary account profile. Keep credential choices and consent explicit.
+- [x] Move model selection, sign-in and conversations to external MCP clients. Expose Runs through Tasks and Events, and keep approvals and scripted tours in the UI.
 - [ ] Prevent old Web reconnect replies from overwriting live results. Indicate results from earlier definitions and preserve status across layout edits.
 - [x] Apply the selected run mode to the Qt run shortcut and document its behavior.
 - [ ] Check concurrent binary cache edits and closing during a pending save.

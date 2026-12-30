@@ -8,48 +8,6 @@ import TsugumiLauncher
 import TsugumiRPC
 
 @MainActor struct ReviewFixTests {
-  @Test func restoredRowsDrawTheHostProjectionWithoutReorderingOrParsing() throws {
-    let host = Tsugumi_Agent_ConversationT()
-    host.id = "conversation"
-    let step = Tsugumi_Agent_ChatRowT(); step.id = "step"; step.kind = .step
-    step.summaryJa = "2 件の操作"; step.summaryEn = "2 operations"; step.failed = 1
-    let failure = Tsugumi_Agent_ChatRowT(); failure.id = "a"; failure.kind = .tool
-    failure.name = "project_save"; failure.arguments = "A"; failure.result = "A rejected"; failure.state = .failed
-    let success = Tsugumi_Agent_ChatRowT(); success.id = "b"; success.kind = .tool
-    success.name = "project_save"; success.arguments = "B"; success.result = "B saved"; success.state = .completed
-    step.children = [failure, success]
-    let answer = Tsugumi_Agent_ChatRowT(); answer.id = "answer"; answer.kind = .text; answer.role = .assistant; answer.text = "Finished"
-    host.rows = [step, answer]
-    let conversation = try ServiceWire.conversation(host)
-    let items = ChatController.restoredItems(conversation)
-    #expect(items.map(\.id) == ["step", "answer"])
-    #expect(items[0].presentation?.children.map(\.id) == ["a", "b"])
-    #expect(items[0].presentation?.failed == 1)
-    #expect(items[0].presentation?.children[0].result == "A rejected")
-    #expect(items.last?.text == "Finished")
-  }
-
-  @Test func approvalsWaitInOrderAndReleaseEveryCaller() {
-    var queue = ChatController.PermissionQueue()
-    var answered: [String: Set<String>] = [:]
-    queue.append(ChatController.PermissionPrompt(raw: ["first"]) { answered["first"] = $0 })
-    queue.append(ChatController.PermissionPrompt(raw: ["second"]) { answered["second"] = $0 })
-    #expect(queue.first?.raw == ["first"] && answered.isEmpty)
-    let first = queue.first!.id
-    // A kind the client does not know is never selected by default: the person picks it.
-    queue.answer(first, allow: true, selected: ["first"])
-    #expect(answered["first"] == ["first"] && answered["second"] == nil)
-    #expect(queue.first?.raw == ["second"])
-    queue.answer(first, allow: true)
-    #expect(queue.first?.raw == ["second"] && answered["second"] == nil)
-    queue.answer(queue.first!.id, allow: false)
-    #expect(answered["second"] == [] && queue.first == nil)
-    queue.append(ChatController.PermissionPrompt(raw: ["third"]) { answered["third"] = $0 })
-    queue.append(ChatController.PermissionPrompt(raw: ["fourth"]) { answered["fourth"] = $0 })
-    queue.release()
-    #expect(answered["third"] == [] && answered["fourth"] == [] && queue.first == nil)
-  }
-
   @Test func stopTracksOnlyTheCurrentActiveRun() async throws {
     let directory = try SyncTests.project()
     defer { try? FileManager.default.removeItem(at: directory) }

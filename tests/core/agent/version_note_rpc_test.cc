@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cctype>
 
-#include "oauth_fixture.hh"
 #include "project_fixture.hh"
 
 namespace tsugumi::test {
@@ -13,7 +12,7 @@ TEST_F(AgentProjectFixture,
   StartProject(
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
-  const auto conversation = Conversation("version-notes");
+  const auto conversation = Session();
   // The project became a repository when it opened.
   const auto opened = Tool(conversation, "version_graph", "{}");
   ASSERT_TRUE(opened.Code().empty());
@@ -75,7 +74,7 @@ TEST_F(AgentProjectFixture,
   StartProject(
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
-  const auto conversation = Conversation("host-presentation");
+  const auto conversation = Session();
   for (const auto& [language, expected] :
        std::vector<std::pair<std::string, std::string>>{
            {"en", "Create the project"}, {"ja", "プロジェクトを作成"}}) {

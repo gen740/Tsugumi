@@ -6,7 +6,7 @@ import Testing
 // Import now reads through the shared Host client. Run with the serialized
 // service fixture so another suite cannot switch its state directory, and so
 // the test never connects to a resident desktop service from another build.
-extension ChatResumeTests {
+extension ProjectHostTests {
   @Test func aCardsSummaryIsInItsReadmeWhateverItsKind() async throws {
     try await withFixture { t in
       let s = withTestCardIds(t.session)

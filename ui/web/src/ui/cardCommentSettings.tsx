@@ -98,7 +98,7 @@ export function CommentsCategory({ session, card }: { session: ProjectSession; c
   )
   return (
     <div className="col gap8 pad12 scroll fill">
-      <div className="callout secondary">{L('この Card をどう変えたいかを書きます。Canvas の「コメントから生成」で Agent が従います（_comments.json に保存され、版の履歴に残ります）。')}</div>
+      <div className="callout secondary">{L('この Card の変更点を書きます。Canvas から MCP クライアントに依頼できます。コメントは _comments.json に保存され、版の履歴に残ります。')}</div>
       <TextField multiline rows={3} value={text} onChange={setText} placeholder={L('例: y 軸を対数にしてください')} onKeyDown={submitting(add)} />
       <div className="row end">
         <Button kind="prominent" disabled={!text.trim() || !session.connected} help="⌘Return" onClick={add}>{L('コメントを追加')}</Button>

@@ -7,7 +7,7 @@ import TsugumiRPC
 /// App-wide settings; the category on the left switches the content.
 struct ApplicationSettings: View {
   enum Category: String, CaseIterable, Identifiable {
-    case general, appearance, editor, shortcuts, skills, api, connections, binaryCaches, executionEnvironment, executionServices
+    case general, appearance, editor, shortcuts, skills, connections, binaryCaches, executionEnvironment, executionServices
     var id: String { rawValue }
     var title: String {
       switch self {
@@ -16,7 +16,6 @@ struct ApplicationSettings: View {
       case .editor: return String(localized: "エディター")
       case .shortcuts: return String(localized: "ショートカット")
       case .skills: return "Skills"
-      case .api: return "API"
       case .connections: return String(localized: "外部接続")
       case .binaryCaches: return String(localized: "バイナリキャッシュ")
       case .executionEnvironment: return String(localized: "実行環境")
@@ -30,7 +29,6 @@ struct ApplicationSettings: View {
       case .editor: return "text.cursor"
       case .shortcuts: return "keyboard"
       case .skills: return "wand.and.stars"
-      case .api: return "key"
       case .connections: return "network"
       case .binaryCaches: return "shippingbox"
       case .executionEnvironment: return "apple.terminal"
@@ -42,7 +40,6 @@ struct ApplicationSettings: View {
       switch self {
       case .executionEnvironment: return nil
       case .appearance: return String(localized: "この Mac の外観設定と、このホストの hostd の Agent 表示設定")
-      case .api: return String(localized: "このホスト（設定と API キーは hostd）")
       case .connections: return String(localized: "このホスト（Tsugumi web サーバーの設定）")
       case .binaryCaches: return String(localized: "この Mac の共有実行環境（全プロジェクト）")
       default: return String(localized: "このアプリ（この Mac のユーザー設定）")
@@ -149,7 +146,6 @@ struct ApplicationSettings: View {
             case .editor: EditorSettings()
             case .shortcuts: ShortcutSettings()
             case .skills: SkillSettings()
-            case .api: APISettings()
             case .connections: ConnectionSettings()
             case .binaryCaches: BinaryCacheSettings()
             case .executionEnvironment: ExecutionEnvironmentSettings()
@@ -254,9 +250,8 @@ private struct GeneralSettings: View {
         .fixedSize(horizontal: false, vertical: true)
       }
       Toggle("最後のウインドウを閉じたら Tsugumi を終了する", isOn: $prefs.quitAfterLastWindowClosed)
-      Picker("チャットの送信キー", selection: $prefs.sendKey) {
-        ForEach(AppPreferences.SendKey.allCases) { Text($0.label).tag($0) }
-      }
+      Button("初回の案内（デモの勧誘）をもう一度表示") { GuideController.shared.resetIntroduction() }
+        .disabled(GuideController.shared.offersDemo)
       Picker("Tsugumi のアニメーション", selection: $prefs.tsugumiMotion) {
         ForEach(AppPreferences.Motion.allCases) { Text($0.label).tag($0) }
       }
@@ -334,11 +329,11 @@ private struct AppearanceSettings: View {
         Picker("テーマ", selection: $prefs.theme) {
           ForEach(AppPreferences.Theme.allCases) { Text($0.label).tag($0) }
         }
-        Toggle("グリッドを表示（移動時に吸着）", isOn: $prefs.showGrid)
+        Toggle("移動時にグリッドを表示して吸着", isOn: $prefs.showGrid)
         Slider(value: $prefs.gridSize, in: 10...60, step: 5) { Text("グリッド間隔 \(Int(prefs.gridSize))") }
         Toggle("実行中の接続線を動かす", isOn: $prefs.animateLines)
         Toggle("Agent の作業をアニメーションで表示", isOn: $animateWork)
-          .help("オフにすると、保存された Card と接続線をすぐに表示します。作業位置の表示と思考の要約、ソースのストリーミングは続きます。設定はこのホストの hostd に保存します。")
+          .help("オフにすると、保存された Card と接続線をすぐに表示します。")
         Picker("作業中の Agent", selection: $prefs.agentAvatar) {
           ForEach(AgentAvatar.allCases) { Text($0.label).tag($0) }
         }
@@ -512,6 +507,35 @@ private struct KeyRecorder: NSViewRepresentable {
   }
 }
 
+/// Preview the Skill metadata reported by the host.
+struct Skill: Identifiable {
+  let id: String
+  let name: String
+  let description: String
+  let source: String
+
+  static func builtinSkillDescription(_ path: String) -> String? {
+    switch path {
+    case "builtin:review": return String(localized: "選択した Card と前提を読む")
+    case "builtin:rerun-compare": return String(localized: "ワークフローを再実行して選択した Card の出力を比較する")
+    default: return nil
+    }
+  }
+}
+
+private func availableSkills(folders: [String]) async throws -> (skills: [Skill], missing: [String]) {
+  let value = try await CoreHostClient.shared.call("SkillsListRequest", ["folders": folders])
+  let skills = (value["skills"] as? [[String: Any]] ?? []).compactMap { entry -> Skill? in
+    guard entry["status"] as? Tsugumi_Host_SkillStatus == .ready,
+          let path = entry["path"] as? String, let name = entry["name"] as? String else { return nil }
+    let folder = entry["source_folder"] as? String ?? ""
+    return Skill(id: path, name: name, description: Skill.builtinSkillDescription(path) ?? entry["description"] as? String ?? "",
+                 source: path.hasPrefix("builtin:") ? "Tsugumi" : URL(fileURLWithPath: folder).lastPathComponent)
+  }
+  let missing = (value["folders"] as? [[String: Any]] ?? []).filter { $0["status"] as? Tsugumi_Host_SkillStatus != .ready }.compactMap { $0["path"] as? String }
+  return (skills, missing)
+}
+
 private struct SkillSettings: View {
   @Environment(AppPreferences.self) private var prefs
   @State private var query = ""
@@ -547,7 +571,7 @@ private struct SkillSettings: View {
           }
         }
       } label: {
-        InfoHeader("フォルダ", info: "チャットで `$名前` として使う Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。プロジェクトの `skills/` も常に読み込みます。")
+        InfoHeader("フォルダ", info: "ここで一覧に表示する Skill のフォルダです。各フォルダの `<名前>/SKILL.md` または `<名前>.md` を読み込みます。外部クライアントにフォルダへのアクセス権は付与されません。")
       }
       HStack {
         TextField("Skill を検索", text: $query).textFieldStyle(.roundedBorder)
@@ -566,7 +590,7 @@ private struct SkillSettings: View {
           } else {
             List(shown) { sk in
               VStack(alignment: .leading, spacing: 1) {
-                Text("$" + sk.name).font(.callout.monospaced())
+                Text(verbatim: sk.name).font(.callout.monospaced())
                 Text("\(sk.description) · \(sk.source)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
               }
             }
@@ -597,219 +621,8 @@ private struct SkillSettings: View {
         let result = try await availableSkills(folders: folders.map(\.path))
         found = result.skills
         state = result.missing.isEmpty ? .loaded : .failed(String(localized: "見つからないフォルダ: ") + result.missing.joined(separator: ", "))
-        for chat in AppModel.shared.openChats { chat.reloadSkills() }
       } catch { state = .failed(String(describing: error)) }
     }
-  }
-}
-
-/// Model connections. API keys go to the host-side Agent service (one per
-/// provider); they are never written to project files, settings or logs.
-/// Domains typed as text, separated by commas or spaces; saved on Return or when the field is left.
-private struct DomainListField: View {
-  let title: LocalizedStringKey
-  @Binding var domains: [String]
-  @State private var text = ""
-  @FocusState private var focused: Bool
-
-  var body: some View {
-    TextField(title, text: $text, prompt: Text(verbatim: "example.org, arxiv.org"))
-      .font(.body.monospaced())
-      .focused($focused)
-      .onAppear { text = domains.joined(separator: ", ") }
-      .onSubmit(save)
-      .onChange(of: focused) { _, now in if !now { save() } }
-  }
-
-  private func save() {
-    let next = text.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
-    if next != domains { domains = next }
-  }
-}
-
-private struct APISettings: View {
-  @HostStorage("agent.provider") private var provider = "anthropic"
-  @HostStorage("agent.model") private var anthropicModel = ProviderConfig.anthropic.model
-  @HostStorage("agent.model.openai") private var openAIModel = ProviderConfig.openAI.model
-  @HostStorage("agent.guideModel") private var anthropicGuideModel = ""
-  @HostStorage("agent.guideModel.openai") private var openAIGuideModel = ""
-  @HostStorage("agent.summaryModel") private var anthropicSummaryModel = ""
-  @HostStorage("agent.summaryModel.openai") private var openAISummaryModel = ""
-  @HostStorage("agent.fixturePort") private var port = 8765
-  @HostStorage(AgentSettings.webSearchKey) private var webSearch = true
-  @HostStorage("agent.webSearch.allowedDomains") private var searchAllowedDomains: [String] = []
-  @HostStorage("agent.webSearch.blockedDomains") private var searchBlockedDomains: [String] = []
-  @HostStorage("agent.allowUnscopedHelpers") private var allowUnscopedHelpers = false
-
-  var body: some View {
-    Form {
-      // Every connection can be set up; this picks the one the chat and Tsugumi use
-      // (the chat's model menu switches it too).
-      Section {
-        Picker("使う接続先", selection: $provider) {
-          Text("Anthropic API（API キー）").tag("anthropic")
-          Text("OpenAI API（API キー）").tag("openai")
-          Text("ChatGPT プラン（Sign in with ChatGPT）").tag("chatgpt")
-          Text("ローカル fixture（テスト用・通信なし）").tag("fixture")
-        }
-        if provider == "fixture" {
-          TextField("fixture のポート", value: $port, format: .number)
-          Text("起動: python3 tests/fixtures/model_fixture.py --port \(port)").font(.caption.monospaced())
-        }
-      } header: {
-        InfoHeader("接続先", info: "API キーと ChatGPT のサインインは、下でそれぞれ同時に設定しておけます。チャットのモデルの一覧からも切り替えられます。チャットは任意機能です。通常の操作はすべて UI から行えます。")
-      }
-      APIKeySection(config: .anthropic, model: $anthropicModel, guideModel: $anthropicGuideModel, summaryModel: $anthropicSummaryModel)
-      APIKeySection(config: .openAI, model: $openAIModel, guideModel: $openAIGuideModel, summaryModel: $openAISummaryModel)
-      ChatGPTSettings()
-      Section {
-        Toggle("範囲を指定しないヘルパーを許可する", isOn: $allowUnscopedHelpers)
-      } header: {
-        InfoHeader("ヘルパー", info: "オフにすると、各ヘルパーが読める Card と変更・実行できる Card を Agent が指定します。")
-      }
-      Section {
-        Toggle("Agent が自分の判断で Web を検索する", isOn: $webSearch)
-        DomainListField(title: "検索してよいドメイン", domains: $searchAllowedDomains)
-        DomainListField(title: "検索しないドメイン", domains: $searchBlockedDomains)
-        Text("空欄なら制限しません。両方にあるドメインは検索しません。両方を指定するとプロバイダには検索してよいドメインだけを渡すため、検索してよいドメインの下にあるドメイン（example.org の下の sub.example.org など）は検索しないドメインに入れても除けません。OpenAI と ChatGPT は検索しないドメインだけの指定に対応していないため、その場合は検索を使いません。")
-          .font(.caption).foregroundStyle(.secondary)
-      } header: {
-        InfoHeader("Web 検索", info: provider == "fixture"
-             ? Text("ローカル fixture には検索がないため、オンでも使えません。")
-             : Text("オフにすると、Agent は Web を検索しません。オンのあいだは、検索語が接続先のプロバイダを通して検索サービスへ送られます。Agent は未公開のデータを検索語に入れないよう指示されていますが、確実に防げるものではありません。検索語と出典はチャットに残ります。検索には利用料がかかることがあります。"))
-      }
-      Section {
-        LabeledContent("状態", value: GuideController.shared.connected
-                       ? String(localized: "右下に表示中（\(AgentSettings.current().name)）")
-                       : String(localized: "API キーが未設定のため、決まったデモの案内だけをしています"))
-        // Pressed, it says what happens next and waits until it has happened.
-        Button("初回の案内（デモの勧誘）をもう一度表示") { GuideController.shared.resetIntroduction() }
-          .disabled(GuideController.shared.offersDemo)
-        if GuideController.shared.offersDemo {
-          Label("設定しました。Home に戻ると、ツグミが「何をしてみますか？」と尋ねます。", systemImage: "checkmark.circle.fill")
-            .font(.callout).foregroundStyle(.green)
-        }
-      } header: {
-        InfoHeader("ガイドのツグミ", info: "ガイドは使う接続先を使います。使える接続（キー、ChatGPT のサインイン）があると質問に答え、ないあいだは決まったデモの案内だけをします（通信はしません）。質問に答えるだけではプロジェクトを変えません。")
-      }
-    }
-    .formStyle(.grouped)
-    .onAppear { GuideController.shared.refreshAvailability() }
-    .onChange(of: provider) { GuideController.shared.refreshAvailability() }
-  }
-}
-
-/// Beside the title of the connection chosen to use: 使用中 only when it can be
-/// used, otherwise that it is chosen but not set up. Nothing while unknown.
-struct ConnectionChoiceBadge: View {
-  enum Kind: Equatable { case inUse, notSetUp }
-  static func kind(selected: Bool, ready: Bool?) -> Kind? {
-    guard selected, let ready else { return nil }
-    return ready ? .inUse : .notSetUp
-  }
-
-  let selected: Bool
-  let ready: Bool?
-  let missing: LocalizedStringKey
-
-  var body: some View {
-    switch Self.kind(selected: selected, ready: ready) {
-    case .inUse?: Text("使用中").font(.caption).foregroundStyle(.green)
-    case .notSetUp?: Text(missing).font(.caption).foregroundStyle(.orange)
-    case nil: EmptyView()
-    }
-  }
-}
-
-/// One API key connection: its key (kept by hostd: never in project files,
-/// settings or logs), its model and the models it offers.
-private struct APIKeySection: View {
-  let config: ProviderConfig
-  @Binding var model: String
-  @Binding var guideModel: String
-  @Binding var summaryModel: String
-  private var id: String { config.provider.name }
-  @HostStorage("agent.provider") private var provider = "anthropic"
-  @State private var key = ""
-  @State private var stored = false
-  @State private var models: [String] = []
-  @State private var message: String?
-
-  var body: some View {
-    Section {
-      if let error = CorePreferences.shared.error { Text(error).foregroundStyle(.red) }
-      LabeledContent("保存先", value: stored ? String(localized: "hostd（このホストの所有者だけが読み書きできます）") : String(localized: "未設定"))
-      SecureField("新しい API キー", text: $key)
-      HStack {
-        Button("キーを保存") {
-          Task {
-          do {
-            try await ProviderCredentials.save(key.trimmingCharacters(in: .whitespacesAndNewlines), provider: config.provider)
-            key = ""
-            refresh(saved: true)
-            message = String(localized: "hostd に保存しました。キーは Card やプロジェクト・設定・ログには残りません。")
-          } catch { message = "\(error)" }
-          }
-        }
-        .disabled(key.isEmpty)
-        Button("キーを削除", role: .destructive) {
-          Task {
-          do {
-            try await ProviderCredentials.delete(config.provider)
-            refresh()
-            message = String(localized: "\(config.name) のキーを削除しました。")
-          } catch { message = String(describing: error) }
-          }
-        }
-        .disabled(!stored)
-        Button("モデル一覧を取得") {
-          Task {
-            do {
-              models = try await MessagesProvider(config: AgentSettings.config(for: config.provider)).models()
-              message = String(localized: "\(models.count) 件のモデルを取得しました。")
-            } catch { message = "\(error)" }
-          }
-        }
-        .disabled(!stored)
-      }
-      TextField("モデル", text: $model)
-      if !models.isEmpty {
-        Picker("一覧から選択", selection: $model) {
-          ForEach(models, id: \.self) { Text($0).tag($0) }
-        }
-      }
-      PurposeModelFields(guideModel: $guideModel, summaryModel: $summaryModel)
-      if let message { Text(message).font(.caption).textSelection(.enabled) }
-    } header: {
-      HStack {
-        Text(config.provider == .openai ? "OpenAI API キー" : "Anthropic API キー")
-        ConnectionChoiceBadge(selected: provider == id, ready: stored, missing: "選択中・キー未設定")
-      }
-    }
-    .onAppear {
-      refresh()
-      Task { refresh(); models = (try? await CoreHostClient.shared.storedModels(config.provider).map(\.id)) ?? [] }
-    }
-  }
-
-  private func refresh(saved: Bool = false) {
-    stored = ProviderCredentials.exists(config.provider)
-    // The guide is there while the connection in use works.
-    if saved { GuideController.shared.connectionSaved() } else { GuideController.shared.refreshAvailability() }
-  }
-}
-
-/// A provider's models for the guide and for the summaries of the Agent's
-/// work (the bird's speech on the Canvas).
-struct PurposeModelFields: View {
-  @Binding var guideModel: String
-  @Binding var summaryModel: String
-
-  var body: some View {
-    TextField("ガイドのモデル", text: $guideModel)
-    TextField("要約のモデル", text: $summaryModel)
-    Text("ガイドのモデルはガイドのツグミが、要約のモデルは Agent の作業を Canvas の吹き出しに要約するときに使います。")
-      .font(.caption).foregroundStyle(.secondary)
   }
 }
 

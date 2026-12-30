@@ -269,13 +269,12 @@ TEST_F(EnvironmentFixture, StartRegistersIdentityAndAuthorizesBeforeReady) {
   EXPECT_FALSE(state.endpoint.empty());
   EXPECT_TRUE(WaitForEvent(H::EventPayload::EnvironmentProgress));
   EXPECT_TRUE(WaitForEvent(H::EventPayload::EnvironmentState));
-  const auto conversation = Call(
-      *human, A::RequestPayload::ConversationCreateRequest, [&](Builder& b) {
-        return A::CreateConversationCreateRequest(
-                   b, 0, b.CreateString(state.project_id))
-            .Union();
-      });
-  EXPECT_TRUE(conversation.Code().empty());
+  const auto read = [&] {
+    return Call(*external, A::RequestPayload::HandoffReadRequest, [&](Builder& b) {
+      return A::CreateHandoffReadRequest(b, b.CreateString(state.project_id)).Union();
+    });
+  };
+  EXPECT_TRUE(read().Code().empty());
   const auto record = Read(project / "launches");
   EXPECT_EQ(JsonString(record, "/origins/0"), "http://localhost:8780");
   EXPECT_EQ(JsonString(record, "/broker"),
@@ -289,12 +288,7 @@ TEST_F(EnvironmentFixture, StartRegistersIdentityAndAuthorizesBeforeReady) {
   EXPECT_TRUE(WaitForEvent(H::EventPayload::EnvironmentStopped));
   EXPECT_EQ(BrokerCode(capability), W::ErrorCode::Unauthorized);
   EXPECT_FALSE(std::filesystem::exists(capability_file));
-  const auto denied = Call(*human, A::RequestPayload::ConversationCreateRequest,
-                           [&](Builder& b) {
-                             return A::CreateConversationCreateRequest(
-                                        b, 0, b.CreateString(state.project_id))
-                                 .Union();
-                           });
+  const auto denied = read();
   EXPECT_EQ(denied.Code(), "not_found");
 }
 

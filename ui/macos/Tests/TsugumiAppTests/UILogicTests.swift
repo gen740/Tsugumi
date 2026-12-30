@@ -734,6 +734,13 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   }
 }
 
+@Test func settingsKeepDeepLinksUnderFiveSections() {
+  let categories = CardEditorCategory.allCases
+  #expect(categories.filter { $0.section == $0 } == [.general, .source, .ports, .executions, .notes])
+  #expect(categories.filter { $0.section == .executions } == [.executions, .log, .artifacts])
+  #expect(CardEditorCategory.dependencies.section == .source)
+}
+
 @Test func aCardsFaceKeepsItsSizeWhateverItsState() {
   func card(_ title: String) -> CardNodeData {
     CardNodeData(title: title, kind: .code, summary: "what it does",
@@ -793,7 +800,13 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
   let now = Date()
   d.endedAt = now.addingTimeInterval(-180)
   d.seconds = 4
-  #expect(d.statusLine(now: now).text == Tsugumi_Data_CardState.succeeded.label + " ×3 · " + relativeAge(d.endedAt!, now: now) + " · 4.0 s")
+  #expect(d.statusLine(now: now).text == Tsugumi_Data_CardState.succeeded.label + " ×3 · 4.0 s")
+  #expect(d.statusLine(now: now).hover == relativeAge(d.endedAt!, now: now))
+  #expect(d.compactStatus && !d.showsStages)
+  #expect(formatShortDuration(0.034) == "34 ms")
+  d.reusedOutput = true
+  #expect(!d.compactStatus && d.statusLine().text == String(localized: "出力を再利用") + " ×3")
+  d.reusedOutput = false
   #expect(d.statusLine().tone == .plain)
   d.state = .failed
   d.failure = "\nerror: no such file\n  at main.py:3"
@@ -1061,11 +1074,8 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
     if safeTop > 0 {
       // Below the capsules floating in the strip, with room to spare.
       let strip = CGRect(x: 0, y: 0, width: 800, height: top)
-      for open in [false, true] {
-        let f = TopStrip.frames(in: strip, chatWidth: 320, chatOpen: open,
-                                run: CGSize(width: 170, height: 34), chat: CGSize(width: 40, height: 34))
-        #expect(c.screen(CGPoint(x: 0, y: 0)).y >= max(f.run.maxY, f.chat.maxY) + TopStrip.minVerticalMargin)
-      }
+      let f = TopStrip.frames(in: strip, run: CGSize(width: 170, height: 34), activity: CGSize(width: 40, height: 34))
+      #expect(c.screen(CGPoint(x: 0, y: 0)).y >= max(f.run.maxY, f.activity.maxY) + TopStrip.minVerticalMargin)
     }
   }
 }
@@ -1083,28 +1093,12 @@ func failurePaletteMatchesInBothThemes(scheme: ColorScheme) {
         #expect(abs(r.midY - strip.midY) < 0.5)
         #expect(r.minY >= TopStrip.minVerticalMargin && strip.height - r.maxY >= TopStrip.minVerticalMargin)
       }
-      // The chat closed: the toggle an inset from the window's edge, the run
-      // capsule beside it.
-      let closed = TopStrip.frames(in: strip, chatWidth: 480, chatOpen: false, run: run, chat: toggle)
-      #expect(closed.chat.size == toggle && closed.run.size == run)
-      #expect(abs(strip.maxX - closed.chat.maxX - inset) < 0.5)
-      #expect(closed.run.maxX <= closed.chat.minX - TopStrip.gap + 0.5)
-      checkVertical(closed.run)
-      checkVertical(closed.chat)
-      // The chat open, at any width it can take: the header an inset inside
-      // its column, the run capsule an inset before the column.
-      for wanted: Double in [ChatSplit.minChat, 480, ChatSplit.maxChat] {
-        let column = ChatSplit.chatWidth(wanted, in: width)
-        guard column - 2 * inset >= TopStrip.minChatHeaderWidth else { continue }
-        let columnX = strip.maxX - column
-        let open = TopStrip.frames(in: strip, chatWidth: wanted, chatOpen: true, run: run, chat: toggle)
-        #expect(abs(open.chat.minX - (columnX + inset)) < 0.5, "\(width) \(wanted)")
-        #expect(abs(strip.maxX - open.chat.maxX - inset) < 0.5)
-        #expect(abs(columnX - open.run.maxX - inset) < 0.5, "\(width) \(wanted)")
-        #expect(open.run.size == run)
-        checkVertical(open.run)
-        checkVertical(open.chat)
-      }
+      let frames = TopStrip.frames(in: strip, run: run, activity: toggle)
+      #expect(frames.activity.size == toggle && frames.run.size == run)
+      #expect(abs(strip.maxX - frames.activity.maxX - inset) < 0.5)
+      #expect(frames.run.maxX <= frames.activity.minX - TopStrip.gap + 0.5)
+      checkVertical(frames.run)
+      checkVertical(frames.activity)
     }
   }
 }
@@ -1360,14 +1354,6 @@ private final class CountingRuler: LineNumberRuler {
   #expect(ruler.labels(in: viewport).map(\.line) == [1, 2])
   text.string = ""
   #expect(ruler.labels(in: viewport).map(\.line) == [1])
-}
-
-@Test func theChatLeavesRoomForTheWorkbench() {
-  let wanted = 480.0
-  let room = ChatSplit.minWorkbench
-  #expect(ChatSplit.chatWidth(wanted, in: room + wanted) == wanted)
-  #expect(ChatSplit.chatWidth(wanted, in: room + wanted / 2) == wanted / 2)
-  #expect(ChatSplit.chatWidth(wanted, in: room) == 0)
 }
 
 @MainActor @Test func mergePortOrderOnlyChangesTheCanvas() throws {

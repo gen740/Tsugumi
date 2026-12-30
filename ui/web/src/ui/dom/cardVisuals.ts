@@ -53,39 +53,59 @@ export interface StatusLine { text: string; color: string; hover?: string }
  *  invocation ended, or the gist of its failure. Always one line, so the
  *  Card's size never changes with its state. */
 export function statusLine(d: CardNodeData, now = Date.now()): StatusLine {
-  const mark = d.runMark ? ` · ${d.runMark}` : ''
   const failedColor = cardState(D.CardState.failed).color
   const st = d.state
   // No worker could be chosen (core failure stage=worker_selection): the Card
   // never started, and the hover says each worker's reason.
   if (st === D.CardState.failed && d.notStarted !== undefined) {
-    return { text: L('worker を選べず未開始') + mark, color: failedColor, hover: d.notStarted || undefined }
+    return { text: L('worker を選べず未開始'), color: failedColor, hover: d.notStarted || undefined }
   }
-  if (st === D.CardState.failed || st === D.CardState.blocked) {
+  if (st === D.CardState.blocked) return { text: L('上流で停止'), color: 'secondary', hover: d.failure }
+  if (st === D.CardState.failed) {
     let text = (d.failure !== undefined ? firstMeaningfulLine(d.failure) : '') || cardState(st).label
     const stage = d.stage?.failedPart ?? failedStage(d.stage)?.stage
     if (stage !== undefined && STAGE_INFO[stage].name !== text) text = STAGE_INFO[stage].name + ': ' + text
-    return { text: text + mark, color: st === D.CardState.failed ? failedColor : cardState(st).color }
+    return { text, color: failedColor }
   }
   if (d.errors.length && (st === undefined || st === D.CardState.not_started)) return { text: firstMeaningfulLine(d.errors[0]), color: failedColor }
-  if (d.executionList) return { text: runText(d) ?? idleText(d), color: st === undefined ? 'secondary' : cardState(st).color }
-  if (st === undefined || st === D.CardState.not_started) return { text: (d.result ?? L('未実行')) + mark, color: 'secondary' }
+  if (d.executionList) return { text: st === undefined ? idleText(d) : cardState(st).label, color: st === undefined ? 'secondary' : cardState(st).color }
+  if (st === undefined || st === D.CardState.not_started) return { text: d.result ?? L('未実行'), color: 'secondary' }
   switch (st) {
     case D.CardState.running:
     case D.CardState.preparing: {
-      const cur = currentStage(d.stage)
-      return { text: (d.activity ?? (cur ? STAGE_INFO[cur.stage].active : cardState(st).label)) + mark, color: cardState(st).color }
+      const items = d.stage?.items ?? []
+      const index = items.findIndex(item => item.status === 'running')
+      const cur = items[index]
+      const text = d.activity ?? (cur ? STAGE_INFO[cur.stage].active : cardState(st).label)
+      return { text: index >= 0 ? `${index + 1}/${items.length} ${text}` : text, color: cardState(st).color }
     }
     case D.CardState.succeeded: {
-      let text = cardState(st).label
+      let text = d.reusedOutput ? L('出力を再利用') : cardState(st).label
       if (d.invocation > 1n) text += ` ×${d.invocation}`
-      if (d.endedAt !== undefined) text += ' · ' + relativeAge(d.endedAt, now)
-      if (d.seconds !== undefined) text += ' · ' + formatShortDuration(d.seconds)
-      return { text: text + mark, color: 'secondary' }
+      if (!d.reusedOutput && d.seconds !== undefined) text += ' · ' + formatShortDuration(d.seconds)
+      return { text, color: 'secondary', hover: d.endedAt === undefined ? undefined : relativeAge(d.endedAt, now) }
     }
-    case D.CardState.skipped: return { text: cardState(st).label + mark, color: 'secondary' }
-    default: return { text: cardState(st).label + mark, color: cardState(st).color }
+    case D.CardState.skipped: return { text: cardState(st).label, color: 'secondary' }
+    default: return { text: cardState(st).label, color: cardState(st).color }
   }
+}
+
+// Keep these decisions identical for the live canvas and the scaled previews.
+function faceState(data: CardNodeData) {
+  const state = data.state ?? D.CardState.not_started
+  return data.kind === 'invalid' || (data.errors.length && state === D.CardState.not_started) ? D.CardState.failed : state
+}
+
+export function faceDisplay(data: CardNodeData) {
+  const st = faceState(data)
+  const compact = !data.result && !data.executionList && !data.reusedOutput &&
+    (st === D.CardState.not_started || st === D.CardState.succeeded)
+  const stages = st === D.CardState.running || st === D.CardState.preparing || st === D.CardState.failed
+  const mark = st === D.CardState.succeeded ? (data.reusedOutput ? '↺' : '✓')
+    : st === D.CardState.not_started ? '○' : st === D.CardState.blocked ? '⊘'
+    : st === D.CardState.failed ? '×' : st === D.CardState.cancelled ? '■'
+    : st === D.CardState.skipped ? '↷' : '◷'
+  return { compact, stages, mark, color: st === D.CardState.blocked ? 'secondary' : cardState(st).color }
 }
 
 /** What a checkpoint pill says of the latest run: when it was reached, that an
@@ -159,14 +179,14 @@ export function gridStyle(camera: Camera, show: boolean, size: number) {
 }
 
 export function cardAppearance(data: CardNodeData, selected: boolean) {
-  const draft = data.kind === 'draft'
   const fill = data.recordingSurface === 'recordedUpstream' ? 'var(--card-saved-sources)'
     : data.recordingSurface === 'unrecordedUpstream' || data.recordingSurface === 'residentWorker' ? 'var(--card-live-sources)' : 'var(--card-normal)'
-  // A Card whose definition cannot be read is drawn as a failure.
-  const border = selected ? 'var(--accent)' : data.kind === 'invalid' ? fade(cardState(D.CardState.failed).color, 0.7)
-    : data.state !== undefined && data.state !== D.CardState.not_started
-    ? fade(cardState(data.state).color, 0.7) : fade('secondary', draft ? 0.7 : 0.4)
+  const state = faceState(data)
+  const border = selected ? 'var(--accent)'
+    : state === D.CardState.preparing || state === D.CardState.running || state === D.CardState.failed
+    ? fade(cardState(state).color, 0.7) : data.kind === 'draft' ? fade('secondary', 0.7) : 'none'
   const parts = [`Card ${data.title}`, KIND_LABEL[data.kind], runText(data) ?? idleText(data)]
+  if (data.reusedOutput) parts.push(L('出力を再利用'))
   if (data.summary) parts.push(data.summary)
   if (data.errors.length) parts.push(data.errors.join(' '))
 

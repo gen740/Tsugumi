@@ -19,6 +19,7 @@ const twoDigits = (n: number) => String(n).padStart(2, '0')
 /** A duration as a Card's face says it: "4.0 s", "3:12", "1:02:03". */
 export function formatShortDuration(seconds: number): string {
   const t = Math.max(0, seconds)
+  if (t < 1) return `${Math.round(1000 * t)} ms`
   if (t < 59.95) return `${t.toFixed(1)} s`
   const s = Math.floor(t)
   if (s < 3600) return `${Math.floor(s / 60)}:${twoDigits(s % 60)}`

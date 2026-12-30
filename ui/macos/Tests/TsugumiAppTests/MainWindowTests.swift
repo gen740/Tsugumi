@@ -92,7 +92,7 @@ import TsugumiTestSupport
   #expect(!guide.birdAway("/a") && !guide.birdAway("/c"))
 }
 
-/// What the guide says on Home stays on Home; no chat is speaking here.
+/// What the guide says on Home stays on Home.
 @MainActor @Test(.hostService) func theGuideOfHomeSpeaksOnHomeOnly() {
   #expect(GuideController.shared.speaks(in: nil))
   #expect(!GuideController.shared.speaks(in: "/a"))

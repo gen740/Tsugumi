@@ -47,15 +47,6 @@ import TsugumiRPC
   #expect(EvidenceMarkup.links(document.blocks) == ["card:spectrum", "run:b8f65325-3c3c-4415-bd77-0bea910f4b27"])
 }
 
-@Test func findingParagraphsKeepExactSourceLocations() throws {
-  let values = ChatFinding.list("Read only: [source](card:outer/inner?file=src%2Fmain.py&lines=12-18) uses a clock.\n\nOther prose.")
-  #expect(values.count == 1)
-  #expect(values.first?.target.card == ["outer", "inner"])
-  #expect(values.first?.target.file == "src/main.py")
-  #expect(values.first?.target.lineStart == 12)
-  #expect(values.first?.target.lineEnd == 18)
-}
-
 @Test func keptFindingsRemainCommentsWithoutBecomingChangeRequests() {
   let meta = JSONValue.object([("comments", .array([
     .object([("id", .string("finding")), ("text", .string("Read only: clock")), ("finding", .bool(true))]),

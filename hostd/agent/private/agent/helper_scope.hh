@@ -11,7 +11,6 @@
 
 namespace tsugumi::agent {
 
-auto ReadHelperTask(const json::Members& args) -> Tsugumi::Agent::HelperTaskT;
 // An exact set of permanent Card paths. A container never grants its children.
 // Cards wired upstream of any assigned Card are readable too (never writable
 // or runnable), so a helper can follow what goes into its Cards.
@@ -21,18 +20,13 @@ class HelperScope {
  public:
   // Missing files return an empty string; transport/revision errors throw.
   using Reader = std::function<std::string(const std::string&)>;
-  // direct: the person started this helper with a scoped Skill.
-  explicit HelperScope(const Tsugumi::Agent::HelperTaskT& task,
-                       bool direct = false, std::string scratch_identity = {});
-  auto direct() const -> bool { return direct_; }
+  explicit HelperScope(const Tsugumi::Agent::HelperScopeT& cards);
   // This scope with reads widened by the Cards wired upstream of the assigned
   // Cards at the reader's revision. Methods taking a Reader apply it already.
   auto Reading(const Reader& read) const -> HelperScope;
   auto Require(const std::string& card, bool writing) const -> void;
   auto RequireRun(const std::string& card) const -> void;
   auto Ran(const std::string& run_id, const std::string& card) -> void;
-  static auto Validate(const Tsugumi::Agent::HelperTaskT& task,
-                       bool allow_unscoped) -> void;
   auto Check(const std::string& tool, const json::Members& args,
              const Reader& read) const -> void;
   auto CheckFile(const std::string& path, bool writing, const Reader& read) const
@@ -63,15 +57,6 @@ class HelperScope {
   auto Created(const std::string& id, const std::string& project_path,
                const Reader& read) -> void;
   auto CheckPlan(const std::string& result, bool executing) const -> void;
-  auto scoped() const -> bool { return scoped_; }
-  auto depth() const -> uint64_t { return depth_; }
-  auto count() const -> uint64_t { return count_; }
-  auto CheckChild(const Tsugumi::Agent::HelperTaskT& task) const -> void;
-  std::string identity;
-  auto scratch_identity() const -> const std::string& {
-    return scratch_identity_;
-  }
-
  private:
   auto ProjectPath(const std::string& card, const Reader& read) const
       -> std::string;
@@ -83,11 +68,8 @@ class HelperScope {
       -> std::string;
   auto CheckSourceChange(const Tsugumi::HostSave::SaveValueUnion& value,
                          const Reader& read) const -> void;
-  uint64_t depth_, count_;
-  bool scoped_, widened_ = false;
+  bool widened_ = false;
   std::set<std::string> reads_, writes_, runs_;
-  bool direct_ = false;
-  std::string scratch_identity_;
   std::map<std::string, std::string> runs_started_;
   std::map<std::string, std::string> created_;
 };

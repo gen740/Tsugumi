@@ -209,6 +209,7 @@ wc -l < "$TSUGUMI_INPUTS/csv/artifacts/0/sales.csv"
 python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["fail_on_purpose"])' "$TSUGUMI_PARAMS"
 """)
         assert not probe.failure and not probe.truncated, text(probe.output)
+        assert probe.parameterChanges == []
         assert text(probe.output).strip() == "False"
         assert c.call("ProjectInspectRequest").rev == rev
         assert text(c.call("RunStatusRequest").runId) == run_id
@@ -219,6 +220,9 @@ python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["fail_on_purpos
         trial["baseRev"] = c.call("ProjectInspectRequest").rev
         changed = c.call("ProbeRequest", **trial, script='cat "$TSUGUMI_PARAMS"')
         assert json.loads(text(changed.output))["fail_on_purpose"] is True
+        change, = changed.parameterChanges
+        assert (text(change.name), text(change.savedJson), text(change.currentJson)) == (
+            "fail_on_purpose", "false", "true")
         failed = start_run(c, ["start"])
         assert wait_run(c, failed).state == RunState.failed
         aggregate = c.call("RunRecordRequest", runId=failed, card=path("aggregate"))

@@ -1,6 +1,5 @@
 # Capture the plot panel during the random walk and after it ends.
 size 1440 900
-chat hide
 wait 2
 fit
 run

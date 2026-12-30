@@ -176,6 +176,9 @@ def test_only_typed_artifact_references_participate_in_reuse_checks(core_factory
     first, status = run_and_wait(client, "start")
     assert status.state == RunState.succeeded
     assert not client.call("ArtifactListRequest", runId=first).artifacts
+    with pytest.raises(RpcFailure) as expired:
+        client.call("RunPlanRequest", card=path("typed"), fromRun=first, propagate=False)
+    assert expired.value.kind == "input_missing"
     previous = bytes(record(client, first, "typed").outputs[0].inlineBytes)
     replay, status = run_and_wait(client, "start", reuse_recorded=True)
     assert status.state == RunState.succeeded
@@ -203,8 +206,10 @@ def test_unwired_card_starts_fresh_regardless_of_previous_inputs(core_factory, p
     graph.save(client)
 
     def check_fresh(source):
-        plan = client.call("RunPlanRequest", card=path("fit"), propagate=False, previewReuse=True)
+        plan = client.call("RunPlanRequest", card=path("fit"), propagate=False,
+                           previewReuse=True, fromRun=source, invocation=1)
         assert plan.startWithoutInputs
+        assert not plan.inputRun and plan.inputInvocation is None
         assert plan.experiment[0].reason == ExperimentReuse.rerun_selected
         run = start(client, "fit", propagate=False, reuseRecorded=True, fromRun=source, invocation=1)
         status = wait_run(client, run)
@@ -223,6 +228,9 @@ def test_unwired_card_starts_fresh_regardless_of_previous_inputs(core_factory, p
     check_fresh(first)
     graph.connect("start", "out", "fit", "go").save(client)
     assert not client.call("RunPlanRequest", card=path("fit")).startWithoutInputs
+    with pytest.raises(RpcFailure) as changed:
+        client.call("RunPlanRequest", card=path("fit"), fromRun=first)
+    assert changed.value.kind == "input_missing"
     with pytest.raises(RpcFailure) as missing:
         start(client, "fit", propagate=False, reuseRecorded=True, fromRun=first)
     assert missing.value.kind == "input_missing"
@@ -283,6 +291,21 @@ def test_card_start_replays_exact_inputs_without_reusing_target_or_running_downs
     first, status = run_and_wait(client, "start")
     assert status.state == RunState.succeeded
     selected = dict(fromRun=first, invocation=1, reuseRecorded=True)
+
+    def preview(**fields):
+        return client.call("RunPlanRequest", card=path("fit"), propagate=False, **fields)
+
+    for fields in ({}, {"invocation": 1}):
+        plan = preview(fromRun=first, **fields)
+        assert text(plan.inputRun) == first and plan.inputInvocation == 1
+        assert [row.segments for row in plan.targets] == [[b"fit"]]
+    assert text(client.call("RunStatusRequest").runId) == first
+    with pytest.raises(RpcFailure) as invalid:
+        preview(invocation=1)
+    assert invalid.value.kind == "invalid_request"
+    with pytest.raises(RpcFailure) as absent:
+        preview(fromRun=first, invocation=999)
+    assert absent.value.kind == "input_missing"
     single = start(client, "fit", propagate=False, **selected)
     status = wait_run(client, single)
     assert status.state == RunState.succeeded and status.partialRun and status.usesPartialResult
@@ -300,6 +323,9 @@ def test_card_start_replays_exact_inputs_without_reusing_target_or_running_downs
     with pytest.raises(RpcFailure):
         start(client, "fit", fromRun=first, reuseRecorded=True, invocation=999)
     client.call("RunCategoryDeleteRequest", runId=first, category=RunRecordCategory.Values, opId=new_id())
+    with pytest.raises(RpcFailure) as expired:
+        preview(fromRun=first)
+    assert expired.value.kind == "input_missing"
     with pytest.raises(RpcFailure) as missing:
         start(client, "fit", propagate=False, **selected)
     assert missing.value.kind == "input_missing"

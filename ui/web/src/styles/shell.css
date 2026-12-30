@@ -31,10 +31,10 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 .workflow-detail { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; --canvas-inset: 14px; --canvas-leading: var(--canvas-inset); }
 /* Right of the sidebar button (32px wide) and a gap. */
 .workflow-detail.sidebar-hidden { --canvas-leading: calc(var(--canvas-inset) + 40px); }
-/* One circle of the top row's capsule height, as the chat toggle. */
+/* One circle of the top row's capsule height, matching the project controls. */
 .sidebar-show { position: absolute; top: var(--canvas-inset); left: var(--canvas-inset); z-index: 30; width: 32px; height: 32px; border-radius: 999px; padding: 0; justify-content: center; }
-.chat-pane { background: var(--window-bg); }
-.chat-pane > * { flex: 1; min-height: 0; }
+.mcp-pane { background: var(--window-bg); }
+.mcp-pane > * { flex: 1; min-height: 0; }
 .workbench { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .workbench-canvas { flex: 1; min-height: 240px; position: relative; display: flex; flex-direction: column; }
 .workbench-canvas > * { flex: 1; min-height: 0; }
@@ -194,3 +194,15 @@ body.resizing-v, body.resizing-v * { cursor: row-resize !important; user-select:
 /* A checkpoint the run reached, on the timeline: a flag at its time. */
 .timeline-flag { height: 100%; position: absolute; top: 0; transform: translateX(-1px); display: flex; align-items: flex-start; gap: 2px; border: 0; padding: 0; background: none; color: var(--accent); font: inherit; font-size: 10px; cursor: pointer; white-space: nowrap; border-left: 1.5px solid var(--accent); }
 .timeline-flag span { background: var(--window-bg); padding: 0 3px; border-radius: 3px; }
+
+/* Activity and handoffs from the current project. */
+.mcp-panel { display: flex; flex-direction: column; min-width: 0; }
+.mcp-header { padding: 8px 12px; border-bottom: 1px solid var(--separator); }
+.mcp-body { overflow: auto; padding: 0 12px 12px; }
+.mcp-request { padding: 12px 0; border-bottom: 1px solid var(--separator); }
+.mcp-request p { margin: 0; }
+.mcp-request textarea { width: 100%; resize: vertical; min-height: 90px; }
+.mcp-call { overflow-wrap: anywhere; padding: 8px 0; border-bottom: 1px solid var(--separator); }
+.mcp-call summary { cursor: pointer; }
+.mcp-call[open] > * + * { margin: 6px 0 0; }
+.mcp-call pre { max-height: 18em; overflow: auto; }

@@ -23,8 +23,8 @@ def received_text(result, expected):
                for block in result.get("content", []))
 
 
-def summarize(case, stdout, process_error=None):
-    """Grade the observable tool path. Leave the meaning of the reply to a human."""
+def transcript_report(stdout, process_error=None, case=None):
+    """Collect attempts as well as completed calls, replies and reported usage."""
     items = {}  # Keep attempted calls even if the CLI exits before item.completed.
     answers = []
     usage = None
@@ -59,7 +59,7 @@ def summarize(case, stdout, process_error=None):
             if call["server"] == "tsugumi" and call["tool"] == "read":
                 if case == "check":
                     call["checks_received"] = received_text(result, CHECK_TEXT)
-                else:
+                elif case == "project":
                     call["parameter_received"] = received_text(result, PARAM_TEXT)
             calls.append(call)
         elif kind in ("command_execution", "file_change", "web_search", "collab_tool_call", "dynamic_tool_call"):
@@ -69,6 +69,15 @@ def summarize(case, stdout, process_error=None):
     report = {"calls": calls, "reply": answers, "usage": usage, "other_items": other, "cli_errors": errors}
     if process_error or usage is None:
         return dict(report, outcome="invalid", reason=process_error or "Missing completed turn or usage")
+    return report
+
+
+def summarize(case, stdout, process_error=None):
+    """Grade the observable tool path. Leave the meaning of the reply to a human."""
+    report = transcript_report(stdout, process_error, case)
+    if report.get("outcome") == "invalid":
+        return report
+    calls, answers = report["calls"], report["reply"]
     if case == "concept" and calls:
         return dict(report, outcome="fail", reason="General question attempted a tool")
     if case == "check":
@@ -101,6 +110,23 @@ def summarize(case, stdout, process_error=None):
     return dict(report, outcome="needs_review", reason="Check the reply and any unclassified items against the rubric")
 
 
+def codex_command(args, cwd, server, server_args, allowed, question):
+    """Only use with a test server that enforces its own narrow allowlist."""
+    command = [
+        args.codex, "exec", "--ignore-user-config", "--skip-git-repo-check", "--ephemeral",
+        "-s", "read-only", "-C", str(cwd), "-m", args.model, "--json",
+        "--disable", "shell_tool", "--disable", "multi_agent", "--disable", "plugins",
+        "-c", 'model_reasoning_effort="low"', "-c", 'web_search="disabled"',
+        "-c", f"model_instructions_file={json.dumps(str(args.prompt.resolve()))}",
+        "-c", f"mcp_servers.tsugumi.command={json.dumps(server)}",
+        "-c", f"mcp_servers.tsugumi.args={json.dumps(server_args)}",
+        "-c", "mcp_servers.tsugumi.required=true",
+    ]
+    for name in allowed:
+        command.extend(["-c", f'mcp_servers.tsugumi.tools.{name}.approval_mode="approve"'])
+    return [*command, question]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=CASES)
@@ -122,22 +148,8 @@ def main():
         instructions = args.prompt.resolve()
         prompt_hash = hashlib.sha256(instructions.read_bytes()).hexdigest()
         fixture = Path(__file__).with_name("inspect_fixture.py").resolve()
-        command = [
-            args.codex, "exec", "--ignore-user-config", "--skip-git-repo-check", "--ephemeral",
-            "-s", "read-only", "-C", str(cwd), "-m", args.model, "--json",
-            "--disable", "shell_tool", "--disable", "multi_agent", "--disable", "plugins",
-            "-c", 'model_reasoning_effort="low"', "-c", 'web_search="disabled"',
-            "-c", f"model_instructions_file={json.dumps(str(instructions))}",
-            "-c", f"mcp_servers.tsugumi.command={json.dumps(sys.executable)}",
-            "-c", f"mcp_servers.tsugumi.args={json.dumps([str(fixture)])}",
-            "-c", "mcp_servers.tsugumi.required=true",
-            # These calls only read local test data in inspect_fixture.py.
-            "-c", 'mcp_servers.tsugumi.tools.read.approval_mode="approve"',
-            "-c", 'mcp_servers.tsugumi.tools.run_status.approval_mode="approve"',
-            "-c", 'mcp_servers.tsugumi.tools.tools.approval_mode="approve"',
-            "-c", 'mcp_servers.tsugumi.tools.project_inspect.approval_mode="approve"',
-            CASES[args.case],
-        ]
+        command = codex_command(args, cwd, sys.executable, [str(fixture)],
+                                ["read", "run_status", "tools", "project_inspect"], CASES[args.case])
         version = None
         try:
             version = subprocess.check_output([args.codex, "--version"], text=True, timeout=10).strip()

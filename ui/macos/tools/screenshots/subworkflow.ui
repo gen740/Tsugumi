@@ -1,6 +1,5 @@
 # The README's image of a child Workflow, from a copy of collatz
 size 1440 900
-chat show
 wait 3
 run
 waitrun

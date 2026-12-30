@@ -3,11 +3,6 @@ import Darwin
 import Foundation
 import TsugumiRPC
 
-public struct AgentProject: Sendable {
-  public let id: String
-  public init(id: String) { self.id = id }
-}
-
 /// Why a Host or Agent call failed (Service.FailureCode); the client's own
 /// connection failures use disconnected, protocol_error and host_state_locked.
 public typealias FailureCode = Tsugumi_Service_FailureCode
@@ -15,31 +10,19 @@ public typealias FailureCode = Tsugumi_Service_FailureCode
 public struct CoreHostFailure: LocalizedError, CustomStringConvertible, Sendable {
   public let code: FailureCode
   public let message: String
-  /// The model provider's own code when code is provider_error.
-  public var providerCode: String? = nil
-  public init(code: FailureCode, message: String, providerCode: String? = nil) {
-    self.code = code; self.message = message; self.providerCode = providerCode
+  public init(code: FailureCode, message: String) {
+    self.code = code
+    self.message = message
   }
   public var description: String {
     switch code {
     case .staleState: return String(localized: "ホストの保存データが古い形式です。設定を開いて対象を確認してください。")
     case .internalError where message == "The service could not complete the request":
       return String(localized: "サービスが要求を処理できませんでした。")
-    case .conversationIdentityMismatch: return String(localized: "このプロジェクトの会話記録は別のプロジェクト ID に属しています。バックアップから対応する .tsugumi フォルダを復元してください。新しい会話を始める場合は、プロジェクトを閉じ、sessions フォルダを .tsugumi の外に移動して保管してから開き直してください。会話の記録は削除していません。")
-    default: return ChatGPTError.localizedMessage(message, code: code)
+    default: return message
     }
   }
   public var errorDescription: String? { description }
-
-  static func conversationLock(application: String?, pid: UInt32) -> Self {
-    let message: String
-    if let application, !application.isEmpty, pid > 1 {
-      message = String(format: String(localized: "%@（PID %@）がこのプロジェクトの会話を開いています。そのプロセスを終了してから再読込してください。"), application, String(pid))
-    } else {
-      message = String(localized: "別の Tsugumi のホストサービスがこのプロジェクトの会話を開いています。そのホストサービスを終了してから再読込してください。")
-    }
-    return Self(code: .busy, message: message)
-  }
 
   static func hostStateLocked(_ locked: Tsugumi_Host_HostStateLockedT) -> Self {
     let message: String
@@ -50,30 +33,6 @@ public struct CoreHostFailure: LocalizedError, CustomStringConvertible, Sendable
       message = String(localized: "別の Tsugumi のホストサービスが状態フォルダを使用しています。そのホストサービスを終了してから再試行してください。")
     }
     return Self(code: .hostStateLocked, message: message)
-  }
-}
-
-/// A presentation snapshot of hostd's catalogs. Persistence and refresh policy
-/// belong to hostd; this lets an open native menu draw without an actor hop.
-public final class ModelCatalogSnapshot: @unchecked Sendable {
-  public static let shared = ModelCatalogSnapshot()
-  private let lock = NSLock()
-  private var availability: [String: Bool] = [:]
-  public func usable(_ id: String) -> Bool {
-    lock.lock(); defer { lock.unlock() }
-    return availability[id] ?? false
-  }
-  fileprivate func showAvailability(_ id: String, _ usable: Bool) {
-    lock.lock(); defer { lock.unlock() }; availability[id] = usable
-  }
-  private var catalogs: [String: [(id: String, name: String)]] = [:]
-  public func models(_ id: String) -> [(id: String, name: String)] {
-    lock.lock(); defer { lock.unlock() }
-    return catalogs[id] ?? []
-  }
-  fileprivate func show(_ id: String, _ models: [(id: String, name: String)]) {
-    lock.lock(); defer { lock.unlock() }
-    catalogs[id] = models
   }
 }
 
@@ -119,21 +78,6 @@ public actor CoreHostClient {
   public func observeHost(_ handler: @escaping @Sendable ([String: Any]) -> Void) -> UUID {
     let token = UUID(); hostObservers[token] = handler; return token
   }
-  func signInChanges(profile: String) async -> AsyncStream<Void> {
-    let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    let token = observeHost { event in
-      switch event["type"] as? String {
-      case "SignInChanged" where event["profile"] as? String == profile, "Disconnected":
-        continuation.yield(())
-      default: break
-      }
-    }
-    continuation.onTermination = { [weak self] _ in
-      Task { await self?.removeHostObserver(token) }
-    }
-    return events
-  }
-
   /// A new identity restarts a panel even if SwiftUI coalesces a disconnect
   /// and a reconnect into one update.
   public func hostConnectionChanges() -> AsyncStream<UUID?> {
@@ -518,11 +462,6 @@ public actor CoreHostClient {
     return result
   }
 
-  public func createConversation(projectID: String) async throws -> String {
-    let result: Tsugumi_Agent_ConversationResultT = try await agentCall("ConversationCreateRequest", ["project_id": projectID])
-    return result.conversation.id
-  }
-
   /// Stateless presentation operations use the host contract, independently of a project socket.
   public func hostCall<T: NativeObject>(_ type: Tsugumi_Host_RequestPayload, _ value: NativeObject,
                                           timeout: Duration = .zero, existingOnly: Bool = false) async throws -> T {
@@ -592,21 +531,6 @@ public actor CoreHostClient {
     return saved
   }
 
-  public func configure(_ config: ProviderConfig, conversationID: String) async throws {
-    _ = try await call("ConfigureRequest", ["provider": try await provider(config), "conversation_id": conversationID])
-  }
-
-  public func provider(_ config: ProviderConfig) async throws -> Tsugumi_Service_ProviderSelectionT {
-    let value = Tsugumi_Service_ProviderSelectionT()
-    value.model = config.model
-    value.purpose = config.purpose
-    value.useChoices = config.usesChoices
-    value.profile = "desktop"
-    value.providerId = config.provider
-    value.accountProfile = "desktop"
-    return value
-  }
-
   public func format(path: String, text: String) async throws -> Tsugumi_Host_FileFormatResultT {
     let request = Tsugumi_Host_FileFormatRequestT(); request.path = path; request.text = text
     return try await hostCall(.fileformatrequest, request)
@@ -623,23 +547,6 @@ public actor CoreHostClient {
     return result.kinds
   }
 
-  public func modelSelection(_ purpose: ModelPurpose) async throws -> Tsugumi_Service_ProviderSelectionT {
-    let request = Tsugumi_Host_ModelSelectionRequestT(); request.profile = "desktop"; request.purpose = purpose
-    let result: Tsugumi_Host_ModelSelectionT = try await hostCall(.modelselectionrequest, request)
-    return result.provider
-  }
-
-  public func usable(_ config: ProviderConfig) async throws -> Bool {
-    try await availability(config).usable
-  }
-
-  public func availability(_ config: ProviderConfig) async throws -> (usable: Bool, code: FailureCode) {
-    let request = Tsugumi_Host_ProviderStatusRequestT(); request.profile = "desktop"; request.id = config.provider
-    let reply: Tsugumi_Host_ProviderStatusT = try await hostCall(.providerstatusrequest, request)
-    ModelCatalogSnapshot.shared.showAvailability(config.provider.name, reply.configured)
-    return (reply.configured, reply.code)
-  }
-
   public func versionComments(project: String, commit: String) async throws -> [Tsugumi_RPC_VersionCommentT] {
     let request = Tsugumi_Host_VersionCommentsRequestT(); request.project = project; request.commit = commit
     let result: Tsugumi_RPC_VersionCommentsT = try await hostCall(.versioncommentsrequest, request)
@@ -654,33 +561,6 @@ public actor CoreHostClient {
     return result.text ?? ""
   }
 
-  /// Stores (or with nil removes) a provider's API key in hostd.
-  public func saveKey(_ key: String?, id: ProviderId) async throws {
-    let request = Tsugumi_Host_ProviderSetRequestT(); request.profile = "desktop"; request.id = id
-    request.remove = key == nil
-    if let key { let input = Tsugumi_Host_ProviderInputT(); input.apiKey = key; request.provider = input }
-    let result: Tsugumi_Host_ProviderStatusT = try await hostCall(.providersetrequest, request)
-    ModelCatalogSnapshot.shared.showAvailability(id.name, result.configured)
-  }
-
-  public func storedModels(_ id: ProviderId) async throws -> [(id: String, name: String)] {
-    try await modelList(id: id)
-  }
-
-  private func modelList(id: ProviderId, refresh: Bool = false) async throws -> [(id: String, name: String)] {
-    let request = Tsugumi_Host_ModelsListRequestT(); request.providerId = id; request.refresh = refresh; request.profile = "desktop"
-    let result: Tsugumi_Host_ModelListT = try await hostCall(.modelslistrequest, request)
-    let list: [(id: String, name: String)] = result.models.compactMap { item in
-      guard let item, let id = item.id else { return nil }
-      return (id, item.name ?? id)
-    }
-    ModelCatalogSnapshot.shared.show(id.name, list)
-    return list
-  }
-
-  public func models(_ config: ProviderConfig) async throws -> [(id: String, name: String)] {
-    try await modelList(id: config.provider, refresh: true)
-  }
 }
 
 /// A view owns this connection so cancelling the view also ends its subscription.

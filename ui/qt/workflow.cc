@@ -292,11 +292,15 @@ auto Links(const QHash<QString, Card>& cards, const QList<Wire>& wires,
     } else
       ends.push_back({PointOf(a), PointOf(b)});
   }
-  auto shared = [&](layout::WireEnds rail) {
-    ends.push_back(rail);
-    forks.append(QVariantMap{{"left", rail.b.x}, {"top", rail.b.y}});
-  };
   for (const auto& [key, members] : branches) {
+    QStringList adjacent{key.first};
+    for (auto i : members) adjacent.append(wires[i].to);
+    auto shared = [&](layout::WireEnds rail) {
+      ends.push_back(rail);
+      forks.append(QVariantMap{{"left", rail.b.x},
+                               {"top", rail.b.y},
+                               {"adjacent", adjacent}});
+    };
     const auto root = ends[members.front()].a;
     const auto port = cards.constFind(key.first)->Port(true, key.second);
     shared({PointOf(port), root});
@@ -322,6 +326,8 @@ auto Links(const QHash<QString, Card>& cards, const QList<Wire>& wires,
                    {"input", w.input},
                    {"dotted", cards.constFind(w.from)->kind == "draft" ||
                                   cards.constFind(w.to)->kind == "draft"}});
+    } else {
+      link["adjacent"] = forks.at(i - wires.size()).toMap().value("adjacent");
     }
     links.append(link);
     routes.append(editable ? path : QPainterPath{});

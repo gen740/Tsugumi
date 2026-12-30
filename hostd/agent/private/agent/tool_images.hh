@@ -6,7 +6,7 @@
 #include <string_view>
 #include <vector>
 
-#include "agent/provider.hh"
+#include "agent/tool_types.hh"
 
 namespace tsugumi::agent {
 

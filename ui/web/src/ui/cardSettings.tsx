@@ -27,10 +27,10 @@ export type { CardEditorModel }
 
 function categories(m: CardEditorModel): CardEditorCategory[] {
   switch (m.kind) {
-    case 'code': return ['general', 'source', 'ports', 'log', 'dependencies', 'executions', 'artifacts', 'notes']
+    case 'code': return ['general', 'source', 'dependencies', 'ports', 'executions', 'log', 'artifacts', 'notes']
     case 'draft': case 'invalid': return ['general', 'notes']
     case 'subgraph': case 'checkpoint': return ['general', 'ports', 'executions', 'notes']
-    default: return ['general', 'ports', 'log', 'executions', 'artifacts', 'notes']
+    default: return ['general', 'ports', 'executions', 'log', 'artifacts', 'notes']
   }
 }
 
@@ -63,7 +63,10 @@ export function CardSettingsEditor({ session, card, initial, file, onClose }: { 
     onClose()
   }
   const cats = categories(model)
+  const section = (c: CardEditorCategory) => c === 'dependencies' ? 'source'
+    : c === 'artifacts' || c === 'log' ? 'executions' : c
   const category = cats.includes(model.category) ? model.category : 'general'
+  const pages = cats.filter(c => section(c) === section(category))
   return (
     <div className="cse" onKeyDown={(e) => {
       if (e.nativeEvent.isComposing) return
@@ -79,14 +82,19 @@ export function CardSettingsEditor({ session, card, initial, file, onClose }: { 
       }
     }}>
       <nav className="cse-sidebar" aria-label={L('カテゴリ')}>
-        {cats.map((c) => (
-          <button key={c} type="button" className={`nav-row${c === category ? ' selected' : ''}`} aria-current={c === category}
+        {cats.filter(c => section(c) === c).map((c) => (
+          <button key={c} type="button" className={`nav-row${c === section(category) ? ' selected' : ''}`} aria-current={c === section(category)}
             onClick={() => model.update((m) => { m.category = c })}>
-            <Icon name={CATEGORY[c].icon} />{CATEGORY[c].title}
+            <Icon name={CATEGORY[c].icon} />{c === 'executions' ? L('実行結果') : CATEGORY[c].title}
           </button>
         ))}
       </nav>
       <div className="cse-main">
+        {pages.length > 1 && <div className="row gap4 center pad6 border-bottom">
+          {pages.map(c => <Button key={c} small pressed={category === c} onClick={() => model.update(m => { m.category = c })}>
+            {CATEGORY[c].title}
+          </Button>)}
+        </div>}
         {/* The preview belongs to General; editors, ports and history use the whole height. */}
         {category === 'general' && <CardPreview session={session} model={model} height={170} />}
         <div className="cse-content">
@@ -96,7 +104,7 @@ export function CardSettingsEditor({ session, card, initial, file, onClose }: { 
           {category === 'log' && <CardLogView session={session} model={model} />}
           {category === 'dependencies' && <DependenciesCategory model={model} />}
           {category === 'executions' && <CardExecutionView session={session} model={model} />}
-          {category === 'artifacts' && <CardArtifactsView session={session} cardKey={model.cardKey} />}
+          {category === 'artifacts' && <CardArtifactsView session={session} cardKey={model.cardKey} model={model} />}
           {category === 'notes' && <CommentsCategory session={model.session} card={model.cardKey} />}
         </div>
         <RevisionEditNotice edit={model.revisionEdit} text={() => model.recoveryText}

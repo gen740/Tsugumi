@@ -12,7 +12,7 @@ import TsugumiTestSupport
 @testable import TsugumiRPC
 
 // Serialize with the fixtures that temporarily override the core service state directory.
-extension ChatResumeTests {
+extension ProjectHostTests {
   @MainActor @Test(arguments: ["invalid_document", "missing_run_settings", "refused", "stale_project_state"])
   func startupFailurePreservesTheDiagnostic(kind: String) async throws {
     let dir = try SyncTests.project()
@@ -121,7 +121,7 @@ extension ChatResumeTests {
     }
     let session = ProjectSession(identity: identity, environments: EnvironmentManager(support: support, image: nil))
     session.start()
-    try await waitForModel {
+    try await waitForModel("startup diagnostic for \(kind)", timeout: .seconds(10)) {
       guard EnvironmentOverlay.hasProblem(session), session.connectionMessage != nil else { return false }
       switch (kind, session.environment) {
       case ("invalid_document", .invalidDocument), ("missing_run_settings", .missingRunSettings), ("refused", .failed),

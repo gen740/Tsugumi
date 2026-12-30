@@ -33,20 +33,16 @@ const session = (dir = '/p', key = 'k') => {
   return s
 }
 
-// Leaving: the project's windows and chat close; another project's and the app's stay.
+// Leaving: the project's windows close; another project's and the app's stay.
 {
   const app = new AppModel()
   const left = session('/a', 'a'), other = session('/b', 'b')
   app.sessions.set('a', left)
   app.sessions.set('b', other)
-  const closed: string[] = []
-  ;(app as any).chats.set('a', { close: () => closed.push('a') })
-  ;(app as any).chats.set('b', { close: () => closed.push('b') })
   const window = (session: unknown, kind: string) => ({ id: kind, session, what: { kind }, x: 0, y: 0, width: 1, height: 1, z: 1 })
-  app.windows = [window(left, 'card'), window(left, 'chat'), window(other, 'card'), window(undefined, 'appSettings')] as any
+  app.windows = [window(left, 'card'), window(left, 'versions'), window(other, 'card'), window(undefined, 'appSettings')] as any
   app.closeProject(left)
   assert.deepEqual(app.windows.map((w) => [w.session === other, w.what.kind]), [[true, 'card'], [false, 'appSettings']])
-  assert.deepEqual(closed, ['a'])
   assert.equal(app.sessions.has('a'), false)
   assert.equal(app.sessions.has('b'), true)
 
@@ -77,7 +73,7 @@ const session = (dir = '/p', key = 'k') => {
   const model = new AppModel()
   let stale = true
   globalThis.fetch = (async (url: string) => {
-    if (stale && url === '/api/status') throw new RouteError(400, 'old accounts', FailureCode.stale_state)
+    if (stale && url === '/api/status') throw new RouteError(400, 'old settings', FailureCode.stale_state)
     return new Response('{}')
   }) as typeof fetch
   await model.refresh()

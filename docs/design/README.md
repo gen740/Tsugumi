@@ -34,8 +34,8 @@ Until v1.0.0, all Tsugumi contract, format and ABI numbers stay at 0, even when 
 | [Run storage and recovery](RunStorage.md) | Artifact layout, interrupted runs and cleanup |
 | [Version storage and recovery](VersionRecords.md) | Git records, past trial lookup and the checkout journal |
 | [Shared VM lifecycle and store integrity](VMStoreHealth.md) | Guest image, shutdown and Nix store checks |
-| [Agent service](Agent.md) | Tool policy, helpers, chat presentation and the guide |
-| [Agent reference identifiers](ShortIdentifiers.md) | Project, run, invocation, artifact, conversation and view identifiers |
+| [Agent service](Agent.md) | MCP tool policy, scoped sessions, Tasks, Events and the guide |
+| [Agent reference identifiers](ShortIdentifiers.md) | Project, run, invocation, artifact, tool call and view identifiers |
 | [Host presentation services](HostPresentation.md) | Host formatting and localized version text |
 
 ## Repository guides

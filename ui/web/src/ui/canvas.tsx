@@ -4,8 +4,6 @@ import { createPortal } from 'react-dom'
 import { InlineParamEdit } from '../model/revisionEdit'
 import { RevisionEditNotice } from './revisionEdit'
 import { app } from '../model/app'
-import { HelperBirds } from './helperBirds'
-import { WritingPanels } from './writingPanel'
 import { canvasFor } from '../model/canvas'
 import { type Pt } from '../model/canvasKit'
 import { key } from '../model/documentValues'
@@ -53,11 +51,6 @@ export function GraphCanvas({ workspace, session, tab }: { workspace: Workspace;
                 onHistory={() => app.openWindow(session, { kind: 'card', card: k, category: 'executions' })} />
           </div>
         })}
-        <WritingPanels writers={app.chat(session).writers} team={app.chat(session).team} known={(k) => scene.cardKeys.includes(k)} rect={(k) => scene.outlineRect(k)}
-          obstacles={() => scene.cardKeys.map((k) => scene.cardRect(k))}
-          screen={screen} zoom={z} size={cv.size} />
-        <HelperBirds chat={app.chat(session)} known={(k) => scene.cardKeys.includes(k)} rect={(k) => scene.outlineRect(k)} screen={screen} zoom={z} size={cv.size} />
-
         {cv.editingNote && session.note(cv.editingNote) && (
           <NoteEditor session={session} noteId={cv.editingNote} onClose={() => cv.set('editingNote', undefined)} />
         )}

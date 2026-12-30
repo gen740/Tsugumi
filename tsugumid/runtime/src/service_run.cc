@@ -333,6 +333,12 @@ void Service::probe(RequestIn& req) {
   for (const auto& param : node.settings.params)
     params.emplace(param.parameter.name, param.recorded_value);
   trial.params_json = json::Encode(params);
+  const auto source = history_->read([&](sql::Db& db) {
+    return History::run(db, record.summary.run_id);
+  });
+  if (source)
+    with_definition(run_definition(source->status.commit).get(), record.summary,
+                    true);
   for (const auto& value : record.inputs) {
     auto input = std::make_unique<W::TrialInputT>();
     input->bfbs.assign_range(value.type->bfbs);
@@ -431,10 +437,26 @@ void Service::probe(RequestIn& req) {
   FBB b;
   const auto failure = result.failure ? wire::failure(b, *result.failure)
                                       : flatbuffers::Offset<D::Failure>{};
+  // Compare the exact JSON literals handed to the script. Missing values
+  // distinguish additions and removals from the literal null.
+  std::vector<flatbuffers::Offset<R::ParameterChange>> changes;
+  if (record.summary.params) {
+    for (const auto& [name, saved] : *record.summary.params) {
+      auto current = params.extract(name);
+      if (current && current.mapped() == saved) continue;
+      changes.push_back(R::CreateParameterChange(
+          b, b.CreateString(name), b.CreateString(saved),
+          current ? b.CreateString(current.mapped()) : 0));
+    }
+    for (const auto& [name, current] : params)
+      changes.push_back(R::CreateParameterChange(
+          b, b.CreateString(name), 0, b.CreateString(current)));
+  }
   const auto value = R::CreateProbeResult(
       b, b.CreateString(record.summary.run_id), record.summary.invocation,
       b.CreateString(invocation.execution_service),
-      b.CreateString(text::replace_invalid_utf8(output)), truncated, failure);
+      b.CreateString(text::replace_invalid_utf8(output)), truncated, failure,
+      record.summary.params ? b.CreateVector(changes) : 0);
   reply(req, wire::reply(b, req.request_id, R::ReplyPayload::ProbeResult,
                          value.Union()));
 }
@@ -586,6 +608,25 @@ void Service::run_plan(RequestIn& req) {
   auto doc = store_->current();
   check_at_rev(r->at_rev(), *doc);
   const auto card = wire::card_arg(r->card());
+  const bool fresh = start_without_inputs(*doc->resolution, card);
+  FBB b;
+  flatbuffers::Offset<flatbuffers::String> input_run;
+  std::optional<uint64_t> input_invocation;
+  if (const auto* run = r->from_run()) {
+    if (!fresh) {
+      require_run_id(*run, "from_run");
+      const auto record = recorded_start(*history_, *doc->resolution, card,
+                                         run->str(), r->invocation());
+      for (const auto& ref : History::output_artifacts(record.inputs))
+        if (resolve_artifact(ref.id).empty())
+          throw Failed(FailureKind::input_missing,
+                       "Recorded input artifact is no longer available");
+      input_run = b.CreateString(record.summary.run_id);
+      input_invocation = record.summary.invocation;
+    }
+  } else if (r->invocation()) {
+    throw Failed(FailureKind::invalid_request, "invocation requires from_run");
+  }
   auto plan = Scheduler::plan(*doc->resolution, card,
                               r->propagate().value_or(true));
   const auto services = remote_targets();
@@ -593,7 +634,6 @@ void Service::run_plan(RequestIn& req) {
     if (auto diagnostic =
             execution_diagnostic(*doc->resolution->find(path), services))
       plan.diagnostics.push_back(std::move(*diagnostic));
-  FBB b;
   auto paths = [&](const std::vector<CardPath>& v) {
     std::vector<flatbuffers::Offset<D::CardPath>> o;
     for (const auto& p : v) o.push_back(wire::path(b, p));
@@ -610,7 +650,9 @@ void Service::run_plan(RequestIn& req) {
         })
       : 0;
   R::RunPlanResultBuilder pb(b);
-  pb.add_start_without_inputs(start_without_inputs(*doc->resolution, card));
+  pb.add_start_without_inputs(fresh);
+  pb.add_input_run(input_run);
+  if (input_invocation) pb.add_input_invocation(*input_invocation);
   pb.add_experiment(preview);
   pb.add_rev(doc->rev);
   pb.add_targets(t);

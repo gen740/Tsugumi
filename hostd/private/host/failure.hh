@@ -41,18 +41,6 @@ struct Failure : std::runtime_error {
   std::string request_id;
 };
 
-struct ConversationLockFailure : Failure {
-  explicit ConversationLockFailure(std::optional<LockHolder> owner)
-      : Failure(FailureCode::busy,
-                owner ? owner->Description() +
-                            " has this project's conversations open. "
-                            "Quit it to free them, then reload."
-                      : "Another Agent host has this project's "
-                        "conversations open. Quit the host to free "
-                        "them, then reload."),
-        holder(std::move(owner)) {}
-  std::optional<LockHolder> holder;
-};
 }  // namespace tsugumi::host
 
 namespace tsugumi::agent {

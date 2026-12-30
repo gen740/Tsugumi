@@ -15,7 +15,7 @@
 .cv-run-mode { width: 24px; height: 24px; padding: 0; color: var(--secondary); border-radius: 50%; }
 .cv-run-mode[aria-pressed="true"] { color: inherit; }
 .cv-run-button { min-width: 72px; justify-content: center; }
-.cv-run-state { display: inline-flex; align-items: center; gap: 4px; width: 172px; overflow: hidden; white-space: nowrap; }
+.cv-run-state { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .cv-stop-error { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; color: var(--red); white-space: normal; overflow-wrap: anywhere; }
 .cv-drafts { gap: 8px; }
 .cv-actions { gap: 4px; padding: 4px 8px !important; }
@@ -37,18 +37,6 @@
 .cv-junction { position: absolute; transform: translate(-50%, -50%); box-sizing: border-box; border-radius: 50%; background: var(--secondary); border: 2px solid var(--text-bg); cursor: move; }
 .cv-junction.lit { background: var(--orange); }
 .cv-junction::before { content: ''; position: absolute; inset: var(--hit, -5px); border-radius: 50%; }
-/* The file the Agent is writing, by its Card (dark in both themes, as the code it shows). */
-.cv-writing { position: absolute; box-sizing: border-box; padding: calc(var(--s) * 10px); overflow: hidden; pointer-events: none; z-index: 40;
-  border-radius: calc(var(--s) * 8px); border: 1px solid color-mix(in srgb, var(--bird, var(--tsugumi-cream)) 55%, transparent); background: #171717; color: rgba(255, 255, 255, 0.88);
-  box-shadow: 0 calc(var(--s) * 3px) calc(var(--s) * 12px) rgba(0, 0, 0, 0.3); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: calc(var(--s) * 10.5px); }
-.cv-writing-head { display: flex; justify-content: space-between; gap: calc(var(--s) * 8px); height: calc(var(--s) * 12px); margin-bottom: calc(var(--s) * 3px); font-size: calc(var(--s) * 9.5px); line-height: calc(var(--s) * 12px); color: rgba(255, 255, 255, 0.55); }
-.cv-writing-state { flex: none; }
-/* Too long: the beginning of a file's path goes, and of the line being written; the end of the others. */
-.cv-writing-file, .cv-writing-row { display: block; min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; }
-.cv-writing-row { height: calc(var(--s) * 13.5px); margin-bottom: calc(var(--s) * 2px); line-height: calc(var(--s) * 13.5px); }
-.cv-writing-file, .cv-writing-row.writing { direction: rtl; text-align: left; }
-.cv-writing-file > span, .cv-writing-row.writing > span { direction: ltr; unicode-bidi: isolate; }
-.cv-writing-line { position: absolute; width: 0; border-left: 1.2px dashed color-mix(in srgb, var(--bird, var(--tsugumi-cream)) 60%, transparent); pointer-events: none; z-index: 39; }
 .cv-ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .cv-center { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .cv-icon-button { border: 0; background: none; padding: 0; display: inline-flex; align-items: center; color: inherit; cursor: pointer; border-radius: 4px; }
@@ -59,6 +47,9 @@
 .cv-card-fill, .cv-card-stroke { position: absolute; left: 0; top: 0; overflow: visible; }
 .cv-card-fill path { pointer-events: fill; }
 .cv-card-stroke { pointer-events: none; }
+@media (prefers-contrast: more), (forced-colors: active) {
+  .cv-card-stroke path[stroke="none"] { stroke: var(--secondary); }
+}
 .cv-card-body { position: absolute; left: 0; top: 0; display: flex; flex-direction: column; pointer-events: auto; }
 .cv-card-header { display: flex; align-items: center; flex: none; min-width: 0; }
 .cv-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -102,11 +93,17 @@
 
 /* An ordinary Card's face: name and status line, stage circles on the right. */
 .cv-face { display: flex; align-items: center; flex: none; box-sizing: border-box; min-width: 0; }
-.cv-face-text { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.cv-face-text { text-align: center; flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
 .cv-face-name { display: flex; align-items: flex-start; min-width: 0; }
 .cv-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .cv-face-marks { display: inline-flex; align-items: center; flex: none; }
 .cv-status-line { display: block; }
+
+.cv-face-symbol { flex: none; text-align: center; font-weight: 600; font-size: 12px; width: 13px; }
+.cv-card:not(.selected, :hover, :focus-within) :is(.cv-face.compact .cv-status-line, .cv-single-port, .cv-face-link),
+.cv-card:not(.selected, :hover, :focus-within) .cv-face:not(.stages) .cv-dots,
+.cv-card:is(.selected, :hover, :focus-within) .cv-face-symbol,
+.cv-face.stages .cv-face-symbol { display: none; }
 .cv-dots { position: relative; display: flex; flex-direction: column; align-items: center; flex: none; }
 .cv-dot { display: block; box-sizing: border-box; border-radius: 50%; border-style: solid; background: var(--control-bg); position: relative; }
 .cv-dot-mark { display: block; flex: none; overflow: visible; }
@@ -215,10 +212,12 @@
 .cv-world .cv-spacer { flex: 1; min-width: 2px; }
 .cv-world .cv-state { gap: 2px; font-size: 10px; }
 .cv-world .cv-comments { font-size: 9.5px; height: 15px; min-width: 15px; padding: 0 4px; gap: 2px; border-radius: 8px; }
-.cv-world .cv-face { padding: 0 9px 0 10px; gap: 8px; }
+.cv-world .cv-face { padding: 0 9px 0 22px; gap: 4px; }
 .cv-world .cv-face-text { gap: 1px; }
 .cv-world .cv-face-name, .cv-world .cv-face-marks { gap: 4px; }
 .cv-world .cv-face-marks { height: 15px; }
+.cv-face-marks:empty { display: none; }
+.cv-world .cv-dots { width: 13px; }
 .cv-world .cv-name { font-size: 12px; line-height: 15px; max-height: 30px; }
 .cv-world .cv-status-line { font-size: 10px; line-height: 13px; }
 .cv-world .cv-dots { gap: 4px; }
@@ -237,5 +236,7 @@
 .cv-world .cv-port-mark { border-radius: 1.5px; border-width: 1.25px; }
 .cv-world .cv-port-dot { width: 2.8px; height: 2.8px; }
 .cv-world .cv-port-label { font-size: 9.5px; }
-.cv-world.hide-labels .cv-port-label, .cv-world.hide-status .cv-status-line, .cv-world.hide-status .cv-boundary-port { visibility: hidden; }
+.cv-world.hide-labels .cv-card:not(.selected, :hover, :focus-within) .cv-port-label,
+.cv-world.hide-status .cv-card:not(.selected, :hover, :focus-within) .cv-face:not(.stages) .cv-status-line,
+.cv-world.hide-status .cv-boundary-port { visibility: hidden; }
 .cv-world .cv-junction { width: var(--junction-size); height: var(--junction-size); border-width: var(--junction-border); }

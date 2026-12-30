@@ -6,7 +6,7 @@
 #include <map>
 #include <set>
 
-#include "agent/provider.hh"
+#include "agent/tool_types.hh"
 #include "agent/save_policy.hh"
 #include "host/document_edits.hh"
 #include "host/failure.hh"

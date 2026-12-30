@@ -147,6 +147,10 @@ def test_remote_authorization_and_dispatch(edge):
     assert init.status == 200 and result["result"]["protocolVersion"] == "2025-11-25"
     session = access | {"Mcp-Session-Id": init.getheader("Mcp-Session-Id"), "MCP-Protocol-Version": "2025-11-25"}
     assert request("POST", RESOURCE, headers=session, data={"jsonrpc":"2.0","method":"notifications/initialized"})[0].status == 202
+    assert "cancel" in result["result"]["capabilities"]["tasks"]
+    events = rpc("events/list", {}, session)[1]["result"]["events"]
+    assert len(events) == 2 and all(item["delivery"] == ["poll"] for item in events)
+    assert rpc("events/stream", {"name": "tsugumi.handoff.requested"}, session)[1]["error"]["code"] == -32026
     catalog = rpc("tools/list", {}, session)[1]["result"]["tools"]
     assert {"tsugumi_open","tsugumi_close","project_inspect","agent_decision_list"} <= {t["name"] for t in catalog}
     assert "agent_decision_resolve" not in {t["name"] for t in catalog}

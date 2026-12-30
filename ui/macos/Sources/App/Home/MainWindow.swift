@@ -47,7 +47,7 @@ struct MainWindow: View {
     // Closing it while a run goes would stop the run: like leaving the project, not until it ended.
     .windowDismissBehavior(workspace.session?.runActive == true ? .disabled : .automatic)
     .tsugumiLoading(model.preparing)
-    // Tsugumi flies over the whole window (from its corner or the chat).
+    // Tsugumi flies over the whole window.
     .modifier(GuideWindowLayer(project: workspace.session?.identity.url.path))
     // The guide's buttons act in this window.
     .environment(\.guideWindow, guideActions)
@@ -81,18 +81,6 @@ struct MainWindow: View {
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       Task { await CorePreferences.shared.reload() }
     }
-    // Right after the user's first key (or sign-in): Tsugumi asks once, in one window, whether to show the demo.
-    .sheet(isPresented: Binding(get: { GuideController.shared.demoInvite == workspace.id },
-                                set: { if !$0, GuideController.shared.demoInvite == workspace.id { GuideController.shared.demoInvite = nil } })) {
-      GuideInviteView(see: {
-        GuideController.shared.demoInvite = nil
-        GuidePerformer(model: model, window: guideActions, session: workspace.session, tab: workspace.active,
-                       openWindow: openWindow, openSettings: openSettings)(GuideAction(kind: .openDemo, label: "", demo: "report"))
-      }, later: {
-        GuideController.shared.demoInvite = nil
-        GuideController.shared.answerDemoOffer()
-      })
-    }
     .alert("Tsugumi のプロジェクトではありません", isPresented: Binding(get: { workspace.notAProject != nil },
                                                              set: { if !$0 { workspace.notAProject = nil } })) {
       Button("ここに新規プロジェクトを作成…") {
@@ -121,7 +109,6 @@ struct MainWindow: View {
       openProject: { model.openProject($0, from: workspace, openWindow: openWindow) },
       home: { model.leaveProject(in: workspace) },
       newProject: { model.newProject(from: workspace, openWindow: openWindow) },
-      showChat: { workspace.showChat = true },
       showPanel: { p in workspace.bottomPanel = p; workspace.showBottom = true })
   }
 }
@@ -159,7 +146,6 @@ struct WorkflowWindow: View {
           didRevealSelection = true
           DispatchQueue.main.async { NotificationCenter.default.post(name: .canvasReveal, object: tab.id, userInfo: ["card": selected]) }
         }
-        workspace.showChat = false
       } catch { self.error = "\(error)" }
     }
     .modifier(ClosesWithProject(session: workspace.session))

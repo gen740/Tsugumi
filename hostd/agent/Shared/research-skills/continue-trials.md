@@ -9,8 +9,8 @@ Read the requested Run. If its ID is missing, use `runs / history` to list Runs 
 
 For an independent repeat, check the current definition and inputs against the baseline. If they match, start a Workflow run from that definition. Several Runs may share a commit. When randomness matters, distinguish repeating the same seed from taking another sample with a different seed.
 
-To revise the current definition, edit the affected Cards in the same project. Save the changes and start the next Run so both trials remain in the history.
+To revise the current definition, edit the affected Cards in the same project. For a quick check, use `reference:run-trial.md` to test one Card on the baseline inputs. A new Run preserves both trials in history.
 
 To try an alternative based on an older version, use the baseline commit with `versions / checkout` and inspect the returned definition before editing. Changing and running a version before the tip creates a branch in the version history. Reading historical values alone requires no checkout.
 
-Identify the version to use, the conditions to change and the inputs to keep. Use the mode selection in `run-trial` when starting the trial.
+Compare the same subjects and conditions using `reference:trace-evidence.md`.

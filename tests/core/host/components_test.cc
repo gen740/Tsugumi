@@ -6,11 +6,7 @@
 #include <set>
 
 #include "../agent_fixture_server.hh"
-#include "agent/provider.hh"
-#include "agent/store.hh"
-#include "host/conversation_host.hh"
 #include "host/decisions.hh"
-#include "host/credentials.hh"
 #include "host/demo_references.hh"
 #include "host/failure.hh"
 #include "host/registry.hh"
@@ -45,10 +41,8 @@ TEST(HostComponents, HostStoreKeepsOnePrivateWalDatabaseForHostTransactions) {
   ASSERT_TRUE(journal.step());
   EXPECT_EQ(journal.text(0), "wal");
   for (const auto* table :
-       {"projects", "folders", "decisions", "providers", "credentials", "environment_projects", "project_paths",
-        "skill_catalogs", "model_lists",
-        "setting_values", "settings_revision", "accounts",
-        "oauth_hosts"}) {
+       {"projects", "folders", "decisions", "environment_projects", "project_paths",
+        "mcp_calls", "mcp_handoffs", "setting_values", "settings_revision", "secrets"}) {
     auto query = store.db.prepare(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
     query.bind(1, table);
@@ -68,32 +62,11 @@ TEST(HostComponents, HostStoreKeepsOnePrivateWalDatabaseForHostTransactions) {
     EXPECT_EQ(query.i64(0), 0) << table;
   }
 }
-TEST(HostComponents, RetiringTheSettingsDatabaseLeavesOnlyNewKeysUsable) {
-  TemporaryDirectory directory;
-  const auto retired_path = directory.path / "host-settings.sqlite";
-  {
-    sql::Db retired(retired_path.string());
-    retired.exec("CREATE TABLE secrets(id TEXT PRIMARY KEY, value TEXT);"
-                 "INSERT INTO secrets VALUES('desktop:anthropic','old-key')");
-  }
-  host::HostStore store(directory.path);
-  host::StateGate gate;
-  host::Credentials credentials(gate, store.db, {});
-  host::Settings settings(directory.path, credentials, nullptr);
-  const auto resolve = [&] {
-    return settings.Resolve(
-        {.provider_id = Tsugumi::Service::ProviderId::anthropic});
-  };
-  EXPECT_THROW(resolve(), std::runtime_error);
-  ASSERT_TRUE(std::filesystem::remove(retired_path));
-  store.db.exec("INSERT INTO secrets VALUES('desktop:anthropic','new-key')");
-  EXPECT_EQ(resolve().credential, "new-key");
-}
 TEST(HostComponents, SaveLocksFollowActiveProjectsOnly) {
   TemporaryDirectory directory;
   host::HostStore store(directory.path);
   host::StateGate gate;
-  host::ProjectRegistry registry(gate, store.db, {});
+  host::ProjectRegistry registry(gate, store.db);
   std::weak_ptr<std::mutex> prior;
   {
     const auto first = registry.SaveMutex("first");
@@ -109,16 +82,9 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   TemporaryDirectory directory;
   host::HostStore store(directory.path);
   host::StateGate gate;
-  host::ProjectRegistry registry(gate, store.db,
-                                 [](const auto&) { return std::nullopt; });
-  agent::ConversationStore conversations(
-      gate, host::ConversationHostFor(store.db, registry),
-      directory.path / "sessions",
-      [](auto value) { return value; },
-      [](const auto&) { return false; });
-  bool stopping = false;
-  host::Decisions decisions(gate, store.db, registry, stopping,
-                            {[](const auto&, const auto&) {}});
+  host::ProjectRegistry registry(gate, store.db);
+  host::Decisions decisions{store.db, registry,
+                            [](const auto&, const auto&) {}};
   std::lock_guard lock(gate.mutex);
   Tsugumi::HostState::OperationApprovalT approval;
   approval.project = "project";
@@ -126,23 +92,21 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   approval.permissions = {"network fetch"};
   approval.tool = "old request";
   for (int i = 0; i < 501; ++i)
-    decisions.Request("project", "conversation", std::to_string(i), "digest",
-                      approval);
+    decisions.Request("session", std::to_string(i), approval);
   store.db.exec("UPDATE decisions SET state='allowed'");
   approval.tool.assign(480 * 1024, 'p');
   for (int i = 0; i < 40; ++i) {
-    const auto decision = decisions.Request("project", "conversation",
+    const auto decision = decisions.Request("session",
                                             "large-call-" + std::to_string(i),
-                                            "digest", approval);
+                                            approval);
     if (i == 0) {
       auto answer =
           store.db.prepare("UPDATE decisions SET state='allowed' WHERE id=?");
-      answer.bind(1, decision.id).run();
+      answer.bind(1, decision).run();
     }
   }
   approval.tool = "preview";
-  const auto recent = decisions.Request("project", "conversation",
-                                        "operation-call", "digest", approval);
+  const auto recent = decisions.Request("session", "operation-call", approval);
   const auto list = [&](A::DecisionListRequestT value) {
     flatbuffers::FlatBufferBuilder b;
     const auto request =
@@ -183,10 +147,10 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
     } while (filter.cursor);
     EXPECT_GT(pages, 1u);
     EXPECT_EQ(ids.size(), pending_only ? 40u : 542u);
-    EXPECT_TRUE(ids.contains(recent.id));
+    EXPECT_TRUE(ids.contains(recent));
   }
   A::DecisionListRequestT filter;
-  filter.request_id = recent.id;
+  filter.request_id = recent;
   const auto exact = list(filter);
   const auto* listed = parse(exact);
   ASSERT_EQ(listed->decisions()->size(), 1u);
@@ -195,17 +159,41 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   const auto global = list({});
   EXPECT_NE(parse(global)->next_cursor(), 0);
   // What waits is named for an agent without a UI.
-  std::unique_lock wait(gate.mutex);
   try {
-    decisions.Wait(wait, recent.id, false, {});
-    ADD_FAILURE() << "A pending decision did not wait";
+    decisions.Claim(recent);
+    ADD_FAILURE() << "A pending decision was claimed";
   } catch (const host::Failure& failure) {
     EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::decision_required);
-    EXPECT_EQ(failure.request_id, recent.id);
+    EXPECT_EQ(failure.request_id, recent);
     EXPECT_TRUE(
         std::string(failure.what()).contains("approval in Tsugumi: preview"))
         << failure.what();
   }
+}
+
+TEST(HostComponents, OnlyAnIdenticalRetryCanClaimAnApprovalOnce) {
+  TemporaryDirectory directory;
+  host::HostStore store(directory.path);
+  host::StateGate gate;
+  host::ProjectRegistry registry(gate, store.db);
+  std::lock_guard lock(gate.mutex);
+  int notifications = 0;
+  host::Decisions decisions{store.db, registry,
+                            [&](const auto&, const auto&) { ++notifications; }};
+  Tsugumi::HostState::OperationApprovalT approval;
+  approval.tool = "project_save";
+  approval.project = "project";
+  approval.arguments_digest = "digest";
+  approval.permissions = {"network fetch"};
+  const auto id = decisions.Request("session", "call", approval);
+  EXPECT_THROW(decisions.Claim(id), host::Failure);
+  store.db.exec("UPDATE decisions SET state='allowed'");
+  EXPECT_EQ(decisions.Request("session", "call", approval), id);
+  approval.permissions.push_back("host_folder_read fetch data");
+  EXPECT_THROW(decisions.Request("session", "call", approval), host::Failure);
+  EXPECT_EQ(notifications, 1);
+  EXPECT_NO_THROW(decisions.Claim(id));
+  EXPECT_THROW(decisions.Claim(id), host::Failure);
 }
 
 TEST(HostComponents, DecisionSummaryNamesWhatWaits) {
@@ -216,240 +204,6 @@ TEST(HostComponents, DecisionSummaryNamesWhatWaits) {
             "project_save gives Cards: network fetch, secret fetch token");
 }
 
-TEST(HostComponents, RetiringUnlinkedOAuthCredentialsKeepsCurrentAccounts) {
-  TemporaryDirectory directory;
-  const auto retired_path = directory.path / "host-settings.sqlite";
-  {
-    sql::Db retired(retired_path.string());
-    retired.exec(
-        "CREATE TABLE accounts(profile TEXT,id TEXT,json TEXT NOT NULL,"
-        "PRIMARY KEY(profile,id));"
-        "INSERT INTO accounts VALUES('desktop','retired','{}')");
-  }
-  ASSERT_TRUE(std::filesystem::remove(retired_path));
-  host::HostStore store(directory.path);
-  host::StateGate gate;
-  host::Credentials credentials(gate, store.db, {});
-  credentials.Save("retired", {.refresh_token = "old"});
-  credentials.Save("current", {.refresh_token = "new"});
-  store.db.prepare("INSERT INTO accounts VALUES('web','current',?)").bind_blob(1, flat::encode<HS::Account>({})).run();
-  ASSERT_NO_THROW(credentials.Get("retired"));
-
-  // Apply the offline retirement procedure documented in security.md.
-  store.db.exec(
-      "PRAGMA secure_delete = ON;"
-      "DELETE FROM credentials WHERE NOT EXISTS "
-      "(SELECT 1 FROM accounts WHERE accounts.id = credentials.id);"
-      "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
-  EXPECT_THROW(credentials.Get("retired"), host::Failure);
-  EXPECT_EQ(credentials.Get("current").refresh_token, "new");
-}
-TEST(HostComponents, CredentialsKeepCachedTokensAndConcurrentRefreshRechecks) {
-  TemporaryDirectory directory;
-  host::HostStore store(directory.path);
-  host::StateGate gate;
-  std::stop_source shutdown;
-  host::Credentials credentials(gate, store.db, shutdown.get_token());
-  EXPECT_THROW(credentials.Get("absent"), host::Failure);
-  credentials.Save(
-      "account",
-      {.access_token = "current", .refresh_token = "refresh",
-       .id_token = "identity", .expires_at_ms = 9999999999999,
-       .scope = "chatgpt.tokens.use.direct"});
-  EXPECT_EQ(credentials.AccessToken("account", ""), "current");
-  // Another caller already replaced the rejected token: return the saved one
-  // even if expired, exactly as the original refresh recheck did.
-  auto expired = credentials.Get("account");
-  expired.expires_at_ms = 0;
-  credentials.Save("account", expired);
-  EXPECT_EQ(credentials.AccessToken("account", "previous"), "current");
-  const auto secrets = credentials.Secrets();
-  EXPECT_EQ(secrets,
-            (std::vector<std::string>{"current", "refresh", "identity"}));
-  {
-    std::lock_guard lock(gate.mutex);
-    EXPECT_EQ(credentials.Get("account"), expired);
-  }
-}
-class CredentialRefreshTest : public testing::Test {
- protected:
-  TemporaryDirectory directory;
-  host::HostStore store{directory.path};
-  host::StateGate gate;
-  ModelServer endpoint;
-  host::Credentials credentials{gate, store.db, {}};
-  host::Settings settings{directory.path, credentials, nullptr};
-  std::function<std::string(std::string_view)> access_token;
-
-  CredentialRefreshTest() {
-    HS::CredentialT value;
-    value.access_token = "old-access";
-    value.refresh_token = "old-refresh";
-    value.id_token = "old-id";
-    value.scope = "openid chatgpt.tokens.use.direct";
-    value.resource = "https://api.openai.com/v1";
-    value.token_endpoint = endpoint.URL();
-    credentials.Save("account", value);
-    store.db.prepare("INSERT INTO accounts VALUES('desktop','account',?)")
-        .bind_blob(1, flat::encode<HS::Account>({.resource = "https://api.openai.com/v1",
-                                                .signed_in = true,
-                                                .plan_enabled = true, .active = true})).run();
-    access_token =
-        settings.Resolve({.provider_id = Tsugumi::Service::ProviderId::chatgpt})
-            .access_token;
-  }
-  auto Account() -> HS::AccountT {
-    auto q =
-        store.db.prepare("SELECT record FROM accounts WHERE id='account'");
-    if (!q.step()) throw std::runtime_error("missing test account");
-    return flat::decode<HS::Account>(q.blob(0)).value();
-  }
-  auto Status() -> std::unique_ptr<Tsugumi::Host::ProviderStatusT> {
-    namespace H = Tsugumi::Host;
-    flatbuffers::FlatBufferBuilder b;
-    auto value = H::CreateProviderStatusRequest(
-        b, b.CreateString("desktop"), Tsugumi::Service::ProviderId::chatgpt);
-    auto request = H::CreateRequest(b, H::RequestPayload::ProviderStatusRequest,
-                                    value.Union());
-    H::FinishMessageBuffer(
-        b, H::CreateMessage(b, 1, H::Payload::Request, request.Union()));
-    const auto reply = settings.Handle(
-        *H::GetMessage(b.GetBufferPointer())->payload_as_Request(), 1);
-    return std::unique_ptr<H::ProviderStatusT>(H::GetMessage(reply.data())
-                                                   ->payload_as_Reply()
-                                                   ->value_as_ProviderStatus()
-                                                   ->UnPack());
-  }
-};
-TEST_F(CredentialRefreshTest,
-       NarrowedScopePersistsAllRotatedTokensBeforeRefusal) {
-  endpoint.QueueHTTP(
-      R"({"access_token":"rotated-access","refresh_token":"rotated-refresh","id_token":"rotated-id","expires_in":7200,"scope":"openid"})");
-  EXPECT_THROW(access_token(""), agent::ProviderError);
-  const auto saved = credentials.Get("account");
-  EXPECT_EQ(saved.access_token, "rotated-access");
-  EXPECT_EQ(saved.refresh_token, "rotated-refresh");
-  EXPECT_EQ(saved.id_token, "rotated-id");
-  EXPECT_GT(saved.expires_at_ms,
-            0u);
-  EXPECT_EQ(saved.scope, "openid");
-  EXPECT_TRUE(
-      Account().signed_in);
-  EXPECT_FALSE(
-      Account().plan_enabled);
-  EXPECT_FALSE(Status()->configured);
-  EXPECT_FALSE(Status()->message.empty());
-  EXPECT_THROW(access_token(""), agent::ProviderError);
-  EXPECT_EQ(endpoint.Requests().size(), 1u);
-}
-TEST_F(CredentialRefreshTest,
-       OmittedScopeInheritsAndUsesReplacementOnNextRefresh) {
-  endpoint.QueueHTTP(
-      R"({"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":0})");
-  EXPECT_EQ(access_token(""), "rotated-access");
-  EXPECT_EQ(credentials.Get("account").scope,
-            "openid chatgpt.tokens.use.direct");
-  endpoint.QueueHTTP(R"({"access_token":"latest-access","expires_in":3600})");
-  EXPECT_EQ(access_token(""), "latest-access");
-  ASSERT_EQ(endpoint.Requests().size(), 2u);
-  EXPECT_TRUE(endpoint.Requests()[1].contains("refresh_token=rotated-refresh"));
-  EXPECT_EQ(credentials.Get("account").id_token,
-            "old-id");
-  EXPECT_TRUE(Status()->configured);
-}
-TEST_F(CredentialRefreshTest, ExplicitEmptyScopeDisablesPlanAndKeepsTokens) {
-  endpoint.QueueHTTP(
-      R"({"access_token":"rotated-access","refresh_token":"rotated-refresh","scope":""})");
-  EXPECT_THROW(access_token(""), agent::ProviderError);
-  EXPECT_EQ(credentials.Get("account").refresh_token,
-            "rotated-refresh");
-  EXPECT_EQ(credentials.Get("account").scope, "");
-  EXPECT_FALSE(Status()->configured);
-}
-TEST_F(CredentialRefreshTest,
-       TerminalCodesRequireSignInAndNeverRetryConsumedTokens) {
-  for (const auto* code :
-       {"invalid_grant", "invalid_refresh_token", "token_expired",
-        "refresh_token_expired", "refresh_token_invalidated",
-        "refresh_token_reused", "refresh_token_revoked"}) {
-    SCOPED_TRACE(code);
-    auto value = credentials.Get("account");
-    value.refresh_token = "old-refresh";
-    credentials.Save("account", value);
-    endpoint.QueueHTTP("{\"error\":{\"code\":" + Quote(code) +
-                           ",\"message\":\"old-refresh\"}}",
-                       400);
-    testing::internal::CaptureStderr();
-    try {
-      access_token("");
-      ADD_FAILURE() << "Terminal refresh was accepted";
-    } catch (const agent::ProviderError& error) {
-      EXPECT_FALSE(std::string(error.what()).empty());
-      EXPECT_EQ(error.code, code);
-      EXPECT_FALSE(error.retryable);
-    }
-    const auto log = testing::internal::GetCapturedStderr();
-    EXPECT_FALSE(log.contains("old-refresh"));
-    EXPECT_TRUE(log.contains(code));
-    EXPECT_FALSE(
-        Account().signed_in);
-    EXPECT_FALSE(Status()->configured);
-    EXPECT_FALSE(Status()->message.empty());
-    const auto requests = endpoint.Requests().size();
-    EXPECT_THROW(access_token(""), agent::ProviderError);
-    EXPECT_EQ(endpoint.Requests().size(), requests);
-  }
-}
-TEST_F(CredentialRefreshTest, RefreshFailureDoesNotOverwriteNewSignIn) {
-  auto refresh = std::async(std::launch::async, [&] {
-    EXPECT_THROW(access_token(""), agent::ProviderError);
-  });
-  EXPECT_TRUE(endpoint.WaitForRequests(1, std::chrono::seconds(10)));
-  auto sign_in = std::async(std::launch::async, [&] {
-    std::lock_guard operation(credentials.credential_mutex);
-    std::lock_guard lock(gate.mutex);
-    sql::Transaction tx(store.db);
-    EXPECT_FALSE(Status()->configured);
-    auto value = credentials.Get("account");
-    value.access_token = "new-access";
-    value.refresh_token = "new-refresh";
-    value.expires_at_ms = 9999999999999;
-    credentials.Save("account", value);
-    auto account = Account();
-    account.signed_in = true;
-    store.db.prepare("UPDATE accounts SET record=?")
-        .bind_blob(1, flat::encode<HS::Account>(account)).run();
-    tx.commit();
-  });
-  endpoint.QueueHTTP(R"({"error":"invalid_grant"})", 400);
-  refresh.get();
-  sign_in.get();
-  EXPECT_TRUE(Status()->configured);
-  EXPECT_EQ(access_token(""), "new-access");
-}
-TEST_F(CredentialRefreshTest,
-       TemporaryFailuresKeepCredentialsAndConfiguration) {
-  const auto before = credentials.Get("account");
-  for (const auto status : {503, 429}) {
-    endpoint.QueueHTTP(
-        R"({"error":"invalid_grant","error_description":"temporarily unavailable old-refresh"})",
-        status);
-    try {
-      access_token("");
-      ADD_FAILURE() << "Temporary refresh was accepted";
-    } catch (const agent::ProviderError& error) {
-      EXPECT_TRUE(error.retryable);
-      EXPECT_EQ(error.status, status);
-    }
-    EXPECT_EQ(credentials.Get("account"), before);
-    EXPECT_TRUE(Status()->configured);
-    EXPECT_TRUE(
-        Account().signed_in);
-  }
-  endpoint.QueueHTTP(
-      R"({"access_token":"recovered","refresh_token":"replacement"})");
-  EXPECT_EQ(access_token(""), "recovered");
-}
 TEST(HostComponents, DemoReferencesKeepTheConfiguredRootAndReadLimit) {
   host::DemoReferences absent({});
   EXPECT_EQ(absent.List(), "[]");
@@ -479,30 +233,6 @@ TEST(HostComponents, DemoReferencesKeepTheConfiguredRootAndReadLimit) {
     EXPECT_EQ(error.code, Tsugumi::Service::FailureCode::limit_exceeded);
   }
 }
-TEST(HostComponents, ProvidersKeepConversationSelectionsAndHelperProfiles) {
-  TemporaryDirectory directory;
-  host::HostStore store(directory.path);
-  host::StateGate gate;
-  host::Credentials credentials{gate, store.db, {}};
-  host::Settings settings(directory.path, credentials, nullptr);
-  auto providers = host::ProviderHostFor(store.db, settings);
-  std::lock_guard lock(gate.mutex);
-  EXPECT_TRUE(providers.selection("absent").profile.empty());
-  const Tsugumi::Service::ProviderSelectionT selection{.profile = "alternate",
-      .provider_id = Tsugumi::Service::ProviderId::fixture,
-      .model = "selected"};
-  host::ConfigureProvider(store.db, "conversation", selection);
-  EXPECT_EQ(providers.selection("conversation"), selection);
-  const auto config = providers.ForConversation("conversation");
-  EXPECT_EQ(config.auth, agent::ProviderAuth::None);
-  EXPECT_EQ(config.model, "selected");
-  host::ConfigureProvider(
-      store.db, "other",
-      {.provider_id = Tsugumi::Service::ProviderId::fixture});
-  EXPECT_TRUE(providers.selection("other").profile.empty());
-  EXPECT_EQ(providers.ForConversation("other").model, "fixture");
-  EXPECT_EQ(providers.selection("conversation"), selection);
-}
 TEST(HostComponents,
      RegistryKeepsEnvironmentRegistrationAtomicAndRetainsLocations) {
   TemporaryDirectory directory;
@@ -512,11 +242,7 @@ TEST(HostComponents,
   Write(other / ".tsugumi/project-id", "other");
   host::HostStore store(directory.path);
   host::StateGate gate;
-  host::ProjectRegistry registry(
-      gate, store.db,
-      [](const std::string&) -> std::optional<std::filesystem::path> {
-        return std::nullopt;
-      });
+  host::ProjectRegistry registry(gate, store.db);
   std::lock_guard lock(gate.mutex);
   Tsugumi::Host::EnvironmentStateT ready;
   ready.key = "env";
@@ -532,7 +258,7 @@ TEST(HostComponents,
   ready.attached_roots.push_back(std::move(attached));
   registry.RegisterReady(ready);
   EXPECT_EQ(registry.AttachedRoot("project", "/etc"), mounted);
-  host::ProjectRegistry restored(gate, store.db, {});
+  host::ProjectRegistry restored(gate, store.db);
   EXPECT_EQ(restored.AttachedRoot("project", "/etc"), mounted);
   EXPECT_THROW(registry.AttachedRoot("project", "/unmounted"), host::Failure);
   EXPECT_EQ(registry.Lookup("project").endpoint, "unix:/tmp/project.sock");
@@ -564,9 +290,7 @@ TEST(HostComponents, RegistryReplacesCanonicalPathAtRegistration) {
   Write(root / ".tsugumi/project-id", "old");
   host::HostStore store(directory.path);
   host::StateGate gate;
-  host::ProjectRegistry registry(gate, store.db, [](const auto&) {
-    return std::optional<std::filesystem::path>{};
-  });
+  host::ProjectRegistry registry(gate, store.db);
   const auto register_project = [&](const std::string& id,
                                     const std::filesystem::path& path) {
     H::RegisterProjectRequestT request;
@@ -580,12 +304,12 @@ TEST(HostComponents, RegistryReplacesCanonicalPathAtRegistration) {
   };
   register_project("old", root);
   Write(root / ".tsugumi/project-id", "new");
-  host::ProjectRegistry restored(gate, store.db, {});
+  host::ProjectRegistry restored(gate, store.db);
   EXPECT_NO_THROW(restored.Lookup("old"));
   const auto alias = directory.path / "alias";
   std::filesystem::create_directory_symlink(root, alias);
   register_project("new", alias);
-  EXPECT_EQ(restored.Locations(), std::vector<std::string>{"new"});
+  EXPECT_FALSE(restored.Location("old").has_value());
   EXPECT_EQ(restored.Root("new"), std::filesystem::canonical(root));
   EXPECT_THROW(restored.Lookup("old"), host::Failure);
 }
@@ -600,9 +324,7 @@ TEST(HostComponents,
   Write(other / ".tsugumi/project-id", "other");
   host::HostStore store(directory.path);
   host::StateGate gate;
-  std::optional<std::filesystem::path> opened;
-  host::ProjectRegistry registry(gate, store.db,
-                                 [&](const std::string&) { return opened; });
+  host::ProjectRegistry registry(gate, store.db);
   std::lock_guard lock(gate.mutex);
   const auto register_project = [&](const H::RegisterProjectRequestT& input) {
     flatbuffers::FlatBufferBuilder builder;
@@ -621,9 +343,6 @@ TEST(HostComponents,
   EXPECT_EQ(registry.Lookup("project").token, "secret");
   project.path = other.string();
   EXPECT_THROW(register_project(project), host::Failure);
-  opened = other / ".tsugumi";
-  EXPECT_THROW(registry.ReserveLocation("project", root), host::Failure);
-  opened.reset();
   // A copied folder with the same identity is refused, naming the folder
   // that holds the registration.
   try {

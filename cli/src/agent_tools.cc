@@ -1,8 +1,8 @@
 #include "agent_tools.hh"
 
 #include <algorithm>
+#include <charconv>
 
-#include "agent_catalog.hh"
 #include "rpc.hh"
 #include "tsugumi/util/json_object.hh"
 #include "tsugumi/util/process.hh"
@@ -43,15 +43,7 @@ auto FailureContent(const std::string& kind, const std::string& diagnostic) -> C
           {}};
 }
 
-AgentTools::AgentTools(Launch launch) : launch_(std::move(launch)) {
-  const auto [schema, size] = AgentSchema();
-  encoder_.opts.strict_json = true;
-  decoder_.opts.strict_json = true;
-  decoder_.opts.output_default_scalars_in_json = true;
-  decoder_.opts.indent_step = -1;
-  if (!encoder_.Deserialize(schema, size) || !decoder_.Deserialize(schema, size))
-    throw std::runtime_error("cannot load the Agent schema");
-}
+AgentTools::AgentTools(Launch launch) : launch_(std::move(launch)) {}
 
 // Starting waits on connect_ alone: callers that only read state go on.
 auto AgentTools::Agent() -> std::shared_ptr<C::Connection> {
@@ -86,20 +78,25 @@ auto AgentTools::Agent() -> std::shared_ptr<C::Connection> {
   return agent;
 }
 
-// External clients handle their own delegation. Publish only the Agent
-// operations for reading decisions and conversations alongside project tools.
-auto AgentTools::Catalog() -> std::vector<ToolInfo> {
+auto AgentTools::Catalog(bool scoped) -> std::vector<ToolInfo> {
   std::vector<ToolInfo> tools;
-  const auto catalog = AgentCall<A::ToolCatalog>(*Agent(), A::ToolCatalogRequestT{});
+  A::ToolCatalogRequestT request;
+  request.scoped = scoped;
+  const auto catalog = AgentCall<A::ToolCatalog>(*Agent(), std::move(request));
   if (catalog.view->tools())
     for (const auto* tool : *catalog.view->tools()) {
-      if (tool->name()->string_view() == "delegate") continue;
       tools.push_back({tool->name()->str(), tool->description() ? tool->description()->str() : "",
                        tool->input_schema_json() ? tool->input_schema_json()->str() : "{}"});
     }
-  for (const auto& op : AgentOperations())
-    if (std::ranges::contains(kAgentReads, op.tool))
-      tools.push_back({op.tool, op.description, op.input_schema});
+  if (!scoped)
+    tools.push_back({
+        std::string(kDecisionList),
+        "Check approval using the arguments from decision_required. "
+        "Pass next_cursor back with the same filters to continue.",
+        R"({"type":"object","properties":{"conversation_id":{"type":"string"},)"
+        R"("request_id":{"type":"string"},"project_id":{"type":"string"},)"
+        R"("pending_only":{"type":"boolean"},"cursor":{"type":"string","pattern":"^[0-9]+$"}},)"
+        R"("required":["conversation_id"],"additionalProperties":false})"});
   return tools;
 }
 
@@ -144,6 +141,17 @@ auto AgentTools::Current() -> std::optional<Shown> {
   return current_;
 }
 
+auto AgentTools::Handoffs(const std::string& project, std::optional<uint64_t> after)
+    -> A::HandoffPageT {
+  A::HandoffReadRequestT request;
+  request.project_id = project;
+  request.after = after;
+  auto reply = AgentCall<A::HandoffPage>(*Agent(), std::move(request));
+  A::HandoffPageT page;
+  reply.view->UnPackTo(&page);
+  return page;
+}
+
 auto AgentTools::Close() -> std::optional<Closed> {
   const auto project = Current();
   if (!project) return std::nullopt;
@@ -158,9 +166,9 @@ auto AgentTools::Close() -> std::optional<Closed> {
 auto AgentTools::Call(const std::string& name, const std::string& arguments,
                       const Track& track, const A::HelperScopeT* scope,
                       const std::string& session) -> Content {
+  if (!scope && name == kDecisionList)
+    return {Decisions(arguments, track), false, {}};
   if (name.starts_with("agent_")) {
-    for (const auto& op : AgentOperations())
-      if (op.tool == name) return {Request(op.request, arguments, track), false, {}};
     throw std::runtime_error("Unknown Agent operation: " + name);
   }
   const auto project = Current();
@@ -173,18 +181,11 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments,
   auto& agent = *connection;
   const auto conversation =
       "external-" + project->project_id + (scope ? "-helper-" + session : "");
-  A::CallIdRequestT reserve;
-  reserve.conversation_id = conversation;
-  reserve.project_id = project->project_id;
-  reserve.name = name;
-  reserve.arguments_json = arguments;
-  const auto op = AgentCall<A::CallId>(agent, std::move(reserve)).view->id()->str();
   A::ToolCallRequestT call;
   call.conversation_id = conversation;
   call.project_id = project->project_id;
   call.name = name;
   call.arguments_json = arguments;
-  call.op_id = op;
   if (scope) call.scope = std::make_unique<A::HelperScopeT>(*scope);
   try {
     const auto result = AgentCall<A::ToolResult>(agent, std::move(call), [&](uint64_t request) {
@@ -200,7 +201,7 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments,
     if (e.code != FailureCode::decision_required || e.request_id.empty()) throw;
     // The status call tells when the person has answered.
     const auto status = json::Encode(json::Members{
-        {"tool", json::Quote("agent_decision_list")},
+        {"tool", json::Quote(kDecisionList)},
         {"arguments", json::Encode(json::Members{{"conversation_id", json::Quote(conversation)},
                                                  {"request_id", json::Quote(e.request_id)}})},
         {"answered", json::Quote("its state is allowed or denied; after allowed, the same call with the same "
@@ -215,43 +216,51 @@ auto AgentTools::Call(const std::string& name, const std::string& arguments,
   }
 }
 
-auto AgentTools::Request(const std::string& request, const std::string& arguments, const Track& track)
+auto AgentTools::Decisions(const std::string& arguments, const Track& track)
     -> std::string {
+  A::DecisionListRequestT request;
+  for (const auto& [key, raw] : json::Object(arguments)) {
+    if (key == "cursor") {
+      const auto value = json::String(raw, raw);
+      const auto end = value.data() + value.size();
+      const auto [pos, error] = std::from_chars(value.data(), end, request.cursor);
+      if (error == std::errc{} && pos == end && request.cursor >= 0) continue;
+    } else if (key == "pending_only" && (raw == "true" || raw == "false")) {
+      request.pending_only = raw == "true";
+      continue;
+    } else if (raw.starts_with('"')) {
+      if (key == "conversation_id") request.conversation_id = json::String(raw);
+      else if (key == "request_id") request.request_id = json::String(raw);
+      else if (key == "project_id") request.project_id = json::String(raw);
+      else throw std::runtime_error("Unknown field: " + key);
+      continue;
+    }
+    throw std::runtime_error("Invalid decision filter: " + key);
+  }
   const auto connection = Agent();
-  auto& agent = *connection;
-  const auto frame = [&](uint64_t id) {
-    const auto text = "{\"request_id\":" + std::to_string(id) +
-                      ",\"payload_type\":\"Request\",\"payload\":{\"value_type\":" + json::Quote(request) +
-                      ",\"value\":" + arguments + "}}";
-    std::lock_guard lock(codec_);
-    if (!encoder_.ParseJson(text.c_str())) throw std::runtime_error("invalid arguments: " + encoder_.error_);
-    const auto* begin = encoder_.builder_.GetBufferPointer();
-    return C::Bytes(begin, begin + encoder_.builder_.GetSize());
-  };
-  frame(1);  // the arguments are checked before anything is sent
-  uint64_t request_id = 0;
-  auto pending = agent.Call([&](uint64_t id) {
-    request_id = id;
-    return frame(id);
-  });
-  if (track && request_id) track(connection, request_id);
-  auto result = pending.get();
-  if (result.error) throw std::runtime_error("Tsugumi host connection: " + result.error.message);
-  std::string text;
-  {
-    std::lock_guard lock(codec_);
-    if (const auto* failed = flatbuffers::GenerateText(decoder_, result.bytes.data(), &text))
-      throw std::runtime_error(std::string("cannot read the reply: ") + failed);
+  const auto page = AgentCall<A::DecisionList>(*connection, std::move(request),
+      [&](uint64_t id) { if (track) track(connection, id); });
+  std::vector<std::string> rows;
+  if (const auto* entries = page.view->decisions()) {
+    for (const auto* item : *entries) {
+      auto text = [](auto* field) { return json::Quote(flatbuffers::GetString(field)); };
+      json::Members row{{"id", text(item->id())},
+                        {"project_id", text(item->project_id())},
+                        {"conversation_id", text(item->conversation_id())},
+                        {"call_id", text(item->call_id())},
+                        {"state", json::Quote(A::EnumNameDecisionState(item->state()))}};
+      if (item->project_path()) row["project_path"] = text(item->project_path());
+      if (item->unavailable_reason()) row["unavailable_reason"] = text(item->unavailable_reason());
+      std::vector<std::string> asked;
+      if (item->asked())
+        for (auto* line : *item->asked()) asked.push_back(text(line));
+      row["asked"] = json::Encode(asked);
+      rows.push_back(json::Encode(row));
+    }
   }
-  const auto payload = json::Object(json::Get(json::Object(text), "payload", "{}"));
-  const auto value = json::Get(payload, "value", "{}");
-  if (json::Text(payload, "value_type") == "Failure") {
-    const auto failure = json::Object(value);
-    throw RpcFailure(FailureCodeNamed(json::Text(failure, "code")),
-                     json::Text(failure, "message"),
-                     json::Text(failure, "request_id"));
-  }
-  return value;
+  return json::Encode(json::Members{
+      {"decisions", json::Encode(rows)},
+      {"next_cursor", std::to_string(page.view->next_cursor())}});
 }
 
 auto AgentTools::Cancel(const std::weak_ptr<C::Connection>& weak, uint64_t request) -> void {

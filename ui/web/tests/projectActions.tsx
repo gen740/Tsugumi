@@ -8,7 +8,7 @@ import type { Workspace } from '../src/model/workspace'
 import { ProjectActions } from '../src/ui/canvasWorkspace'
 import { tip } from '../src/model/prefs'
 
-const workspace = { showChat: true, set() {} } as unknown as Workspace
+const workspace = { showMcpActivity: true, set() {} } as unknown as Workspace
 const render = (runActive: boolean, onSwitchProject?: () => void) => create(
   <ProjectActions workspace={workspace} session={{ runActive } as unknown as ProjectSession} onSwitchProject={onSwitchProject} />)
 const label = tip(L('Home へ戻る'), 'home')

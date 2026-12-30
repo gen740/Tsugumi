@@ -27,6 +27,7 @@ Zero timeouts or sandbox limits mean unlimited. Record settings and the optional
 project with "project" and override with "on" or "off". pushOutputs controls publishing built Nix outputs. A Code Card
 may declare a probe derivation from default.nix. The worker runs bin/probe in the Card sandbox. Its last line of output
 ranks eligible workers. The highest positive score wins. Invocation history includes the scores and output.
+For a temporary script on recorded inputs, use `runs/probe` as described in `reference:run-trial.md`. This needs no worker ranking derivation.
 
 The root project's runWorkerLimit counts worker invocations across the whole run. A batch must fit in the remaining
 budget. The root project's maxConcurrency (1..64) limits the invocations running at once; a run reads it when it starts.

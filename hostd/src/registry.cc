@@ -1,15 +1,15 @@
 #include "host/registry.hh"
 
 #include <utility>
+#include <vector>
 
 #include "host/failure.hh"
 #include "host/projects.hh"
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
-ProjectRegistry::ProjectRegistry(StateGate& g, sql::Db& database,
-                                 ConversationPath opened)
-    : gate(g), db(database), conversation_path(std::move(opened)) {}
+ProjectRegistry::ProjectRegistry(StateGate& g, sql::Db& database)
+    : gate(g), db(database) {}
 
 auto ProjectRegistry::ValidateLocation(const std::string& project,
                                        const std::filesystem::path& path)
@@ -18,19 +18,13 @@ auto ProjectRegistry::ValidateLocation(const std::string& project,
     if ((id == project) != (location.folder == path))
       throw Failure(FailureCode::conflict,
                     "This project identity or folder is being started");
-  if (auto opened = conversation_path(project);
-      opened && *opened != path / ".tsugumi")
-    throw Failure(
-        FailureCode::conflict,
-        "This project identity has conversations open in another folder");
-  auto old = db.prepare("SELECT path FROM project_paths WHERE id=?");
-  old.bind(1, project);
-  if (old.step() && std::filesystem::is_directory(old.text(0)) &&
-      std::filesystem::canonical(old.text(0)) != path)
+  const auto old = Location(project);
+  if (old && std::filesystem::is_directory(*old) &&
+      std::filesystem::canonical(*old) != path)
     throw Failure(FailureCode::conflict,
                   "This project identity (.tsugumi/project-id) is registered "
                   "in another folder: " +
-                      old.text(0));
+                      old->string());
 }
 auto ProjectRegistry::ReserveLocation(const std::string& project,
                                       const std::filesystem::path& folder)
@@ -72,28 +66,20 @@ auto ProjectRegistry::Location(const std::string& project)
   auto q = db.prepare("SELECT path FROM project_paths WHERE id=?");
   q.bind(1, project);
   if (!q.step()) return std::nullopt;
-  const std::filesystem::path path(q.text(0));
-  return path;
-}
-auto ProjectRegistry::Locations() -> std::vector<std::string> {
-  std::vector<std::string> result;
-  auto q = db.prepare("SELECT id FROM project_paths ORDER BY id");
-  while (q.step()) result.push_back(q.text(0));
-  return result;
+  return std::filesystem::path(q.text(0));
 }
 auto ProjectRegistry::Root(const std::string& project)
     -> std::filesystem::path {
   std::lock_guard lock(gate.mutex);
   Lookup(project);
-  auto path = db.prepare("SELECT path FROM project_paths WHERE id=?");
-  path.bind(1, project);
-  if (!path.step() || path.text(0).empty())
+  auto path = Location(project);
+  if (!path || path->empty())
     throw Failure(FailureCode::not_found, "Project path is not registered");
-  return path.text(0);
+  return std::move(*path);
 }
 
 // The current registration owns this canonical folder. Superseding registry
-// metadata never deletes project files or conversation records.
+// metadata never deletes project files.
 auto ProjectRegistry::ReplacePath(const std::string& project,
                                   const std::filesystem::path& folder) -> void {
   const auto path = std::filesystem::canonical(folder);

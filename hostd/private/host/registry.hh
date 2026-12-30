@@ -6,15 +6,13 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "host/state_gate.hh"
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::host {
-// Registration is serialized by the caller's shared StateGate. The callback
-// checks the identity of a conversation database that is already open.
+// Registration is serialized by the caller's shared StateGate.
 // A canonical folder has one current project identity. Registration replaces
 // older IDs for that path; reads reject identities that no longer match disk.
 struct ProjectRegistry {
@@ -22,10 +20,7 @@ struct ProjectRegistry {
     std::string endpoint;
     std::string token;
   };
-  using ConversationPath =
-      std::function<std::optional<std::filesystem::path>(const std::string&)>;
-  ProjectRegistry(StateGate& gate, sql::Db& db,
-                  ConversationPath conversation_path);
+  ProjectRegistry(StateGate& gate, sql::Db& db);
   auto ReplacePath(const std::string& project,
                    const std::filesystem::path& folder) -> void;
   auto Lookup(std::string_view id) -> Project;
@@ -34,7 +29,6 @@ struct ProjectRegistry {
   auto SaveMutex(const std::string& project) -> std::shared_ptr<std::mutex>;
   auto Location(const std::string& project)
       -> std::optional<std::filesystem::path>;
-  auto Locations() -> std::vector<std::string>;
   auto Root(const std::string& project) -> std::filesystem::path;
   auto ReserveLocation(const std::string& project,
                        const std::filesystem::path& folder)
@@ -52,7 +46,6 @@ struct ProjectRegistry {
 
   StateGate& gate;
   sql::Db& db;
-  ConversationPath conversation_path;
 
  private:
   auto ValidateLocation(const std::string& project,

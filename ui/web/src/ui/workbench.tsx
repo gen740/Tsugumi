@@ -1,21 +1,21 @@
 // Tabs of one project (the root workflow and opened child workflows) and the
 // workbench of the active tab: the sidebar, the canvas with the log/timeline/
-// terminal panel under it, and the chat beside it. While the environment
+// terminal panel under it, and the MCP activity panel. While the environment
 // starts the loading screen covers the window; when it stopped or failed a
 // problem page takes the canvas's place.
 import { ReactNode, useEffect, useRef, useState } from 'react'
 import { app } from '../model/app'
 import { useObserve } from './useObserve'
-import { prefs, ShortcutAction } from '../model/prefs'
 import { CardKey, diagnosticCodeName, key, path } from '../model/documentValues'
 import { ProjectSession } from '../model/session'
-import { cardState, runState } from '../model/cardRunState'
-import { canvasFor } from '../model/canvas'
-import { BOTTOM_ICONS, BOTTOM_PANELS, BOTTOM_TITLES, BottomPanel, Workspace, WorkflowTab } from '../model/workspace'
-import { D } from '../wire/rpc'
+import { cardState } from '../model/cardRunState'
 import { failureText } from '../model/workerSelection'
+import { canvasFor } from '../model/canvas'
+import { Workspace, WorkflowTab } from '../model/workspace'
+import { D } from '../wire/rpc'
 import { CanvasWorkspace } from './canvasWorkspace'
-import { ChatPanel, PermissionHost, PermissionPrompt } from './chat'
+import { McpActivity } from '../model/toolCall'
+import { McpPanel, PermissionHost, PermissionPrompt } from './toolCall'
 import { guide, OPEN_PANELS } from '../model/guide'
 import { Button, Confirm, copyText, dragResize, Empty, Popover, Spinner, Value } from './controls'
 import { LoadingContent, TsugumiLoadingView } from './home'
@@ -35,7 +35,7 @@ const readWidth = (k: string, fallback: number) => {
   }
 }
 
-/** A column beside the content with a draggable edge (the sidebar, the chat). */
+/** A column beside the content with a draggable edge (the sidebar and MCP activity). */
 function SidePane({ side, storageKey, initial, min, max, className, children }: {
   side: 'left' | 'right'; storageKey: string; initial: number; min: number; max: number; className?: string; children: ReactNode
 }) {
@@ -77,17 +77,17 @@ export function WorkflowTabs({ workspace, session, onSwitchProject }: { workspac
     document.title = session.scopeName([])
   })
   const problem = hasProblem(session)
-  // A demo tour: Tsugumi of this chat leads it, following the real runs.
+  const [activity] = useState(() => new McpActivity())
+  useEffect(() => {
+    if (session.projectId) return activity.observe(session.projectId)
+  }, [activity, session.projectId])
+  // A scripted demo follows the project's real runs.
   const runKey = guide.runKey(session)
   useEffect(() => {
-    if (onSwitchProject) guide.observe(session)
-  }, [runKey, session, tab, guide.tour?.path, guide.tour?.started])
-  useEffect(() => {
-    if (onSwitchProject) guide.setContext(session, tab)
-  }, [session, tab])
-  useEffect(() => {
-    if (onSwitchProject && guide.touring(session)) workspace.set('showChat', true)
-  }, [session])
+    if (!onSwitchProject) return
+    guide.setContext(session, tab)
+    guide.observe(session)
+  }, [runKey, session, tab, session.runActive, guide.tour?.path, guide.tour?.started, onSwitchProject])
   // Tsugumi opens what it shows (a panel under the canvas, the versions, a Card's settings), and points into a Card in Card
   // (or back at a root Card): the canvas shows that workflow.
   useObserve(guide)
@@ -126,7 +126,7 @@ export function WorkflowTabs({ workspace, session, onSwitchProject }: { workspac
   return (
     <div className="window workflow-window">
       {session.projectTrust === 0 && <Confirm title={L('このプロジェクトを信頼しますか？')}
-        message={L('信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。')} confirm={L('信頼する')}
+        message={L('信頼すると、MCP でこのプロジェクトの Skill を自動で参照してよいことを伝えます。使うかどうかは外部クライアントが決めます。')} confirm={L('信頼する')}
         onConfirm={() => void session.setProjectTrust(true)} onCancel={() => void session.setProjectTrust(false)} cancel={L('信頼しない')} dismissOnConfirm={false} />}
       {workspace.showSidebar && tab && (
         <SidePane side="left" storageKey="tsugumi.sidebar.width" initial={250} min={200} max={380} className="sidebar-pane">
@@ -154,17 +154,15 @@ export function WorkflowTabs({ workspace, session, onSwitchProject }: { workspac
           </>
         )}
       </div>
-      {!problem && workspace.showChat && (
-        // Wider by default; the width the user gives it is kept (per browser).
-        // The chat is Tsugumi: the bird waits at its top left (GuideNest).
-        <SidePane side="right" storageKey="chat.width" initial={480} min={320} max={900} className="chat-pane">
-          <ChatPanel session={session} chat={app.chat(session)} detached={false} tab={tab} />
+      {!problem && workspace.showMcpActivity && (
+        <SidePane side="right" storageKey="mcp.width" initial={360} min={300} max={900} className="mcp-pane">
+          <McpPanel workspace={workspace} session={session} activity={activity} />
         </SidePane>
       )}
       <LoadingOverlay content={loadingContent(session)} onCancel={
         ['starting', 'reconnecting'].includes(session.environment.state) ? () => void session.stopEnvironment() : undefined
       } />
-      {onSwitchProject && <PermissionHost session={session} />}
+      {onSwitchProject && <PermissionHost activity={activity} session={session} />}
     </div>
   )
 }
@@ -181,7 +179,7 @@ function TabButton({ t, active, session, workspace }: { t: WorkflowTab; active: 
 }
 
 /** Canvas and the log/timeline/terminal panel of one tab (the sidebar and
- *  the chat belong to the window). */
+ *  MCP activity belong to the window). */
 function Workbench({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   useObserve(workspace, tab)
   useEffect(() => {
@@ -191,7 +189,7 @@ function Workbench({ workspace, session, tab }: { workspace: Workspace; session:
     <div className="workbench">
       <div className="workbench-canvas">
         <CanvasWorkspace workspace={workspace} session={session} tab={tab} onSwitchProject={workspace.switchProject}
-          bottomTrailing={<StatusBar workspace={workspace} session={session} tab={tab} />} />
+          bottomTrailing={<StatusBar workspace={workspace} session={session} />} />
       </div>
       {workspace.showBottom && <LogTimelinePanel workspace={workspace} session={session} tab={tab} />}
     </div>
@@ -378,8 +376,6 @@ function EnvironmentProblemView({ session, onSwitchProject }: { session: Project
 
 // ---- Status bar --------------------------------------------------------------------
 
-const PANEL_SHORTCUT: Record<BottomPanel, ShortcutAction> = { log: 'toggleLog', timeline: 'toggleTimeline', terminal: 'toggleTerminal' }
-
 /** A status bar control that looks pressable: a light background, stronger
  *  on hover and when pressed (plain status texts have none). */
 const StatusButton = ({ selected, help, onClick, children, label, buttonRef, guide }: {
@@ -391,22 +387,13 @@ const StatusButton = ({ selected, help, onClick, children, label, buttonRef, gui
   </button>
 )
 
-/** Floating bar at the canvas's bottom right: run state and save/sync state
- *  shown separately, counts, and the toggles of the log/timeline/terminal
- *  panels. It takes shorter forms when room is short (never overlapping). */
-function StatusBar({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
-  useObserve(workspace, session, tab, prefs)
+/** Saved projects leave the canvas clear. Keep recovery and permission prompts available. */
+function StatusBar({ workspace, session }: { workspace: Workspace; session: ProjectSession }) {
+  useObserve(workspace, session)
   const [showSync, setShowSync] = useState(false)
-  const [showIssues, setShowIssues] = useState(false)
-  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const syncRef = useRef<HTMLButtonElement>(null)
-  const issueRef = useRef<HTMLButtonElement>(null)
-  const st = session.runStatus?.state ?? D.RunState.idle
-  const rs = runState(st)
-  const failure = session.runStatus?.failure
   const sync = session.syncState
-  const errors = session.diagnostics.filter((d) => d.error).length
-  const warnings = session.diagnostics.length - errors
+  if (sync.kind === 'saved' && !workspace.showSidebar && !showSync && !session.restartingEnvironment && !session.notice && !session.reloadApproval) return null
   return (
     <div className="statusbar-wrap">
       <div className="statusbar material">
@@ -418,14 +405,6 @@ function StatusBar({ workspace, session, tab }: { workspace: Workspace; session:
             <span className="vdivider sb-not-min" />
           </>
         )}
-        <span className="label nowrap" title={rs.label}>
-          <Icon name={rs.icon} style={{ color: `var(--${rs.color})` }} />
-          <span className="sb-long">{L('実行: {0}', rs.label)}</span><span className="sb-short">{rs.label}</span>
-          {st === D.RunState.failed && failure && (
-            <span className="sb-long sb-full secondary ellipsis" style={{ maxWidth: 260 }}> · {failureText(failure) ?? D.FailureKind[failure.kind]}</span>
-          )}
-        </span>
-        <span className="vdivider sb-not-min" />
         <StatusButton buttonRef={syncRef} help={L('保存・同期の詳細')} guide="save" onClick={() => setShowSync(!showSync)}>
           {sync.kind === 'saved' && <><Icon name="checkmark.icloud" style={{ color: 'var(--green)' }} /><span>{L('保存済み')}</span></>}
           {sync.kind === 'saving' && <><Spinner small /><span>{L('保存中…')}</span></>}
@@ -446,7 +425,7 @@ function StatusBar({ workspace, session, tab }: { workspace: Workspace; session:
             <Value label={L('確定 revision')} value={String(session.rev)} />
             <Value label={L('実行 revision')} value={String(session.executionRev)} />
             {sync.kind === 'failed' && <div className="selectable wrap-pre" style={{ color: 'var(--red)' }}>{sync.message}</div>}
-            <div className="callout secondary">{L('変更は操作するたびに保存されます。チャットや別のウインドウでの変更もすぐに反映されます。')}</div>
+            <div className="callout secondary">{L('変更は操作するたびに保存されます。MCP や別のウインドウでの変更もすぐに反映されます。')}</div>
             <div className="row gap8 wrap">
               <Button disabled={!session.connected || session.reloadingExternal || !!session.reloadApproval} help={L('Tsugumi の外で編集されたファイルを取り込みます')} onClick={() => void session.reloadExternal()}>{L('外部の変更を再読込')}</Button>
               <Button icon="point.3.connected.trianglepath.dotted" help={L('実行ごとに残った版（git）を枝・タグ・実行結果と一緒に見ます')}
@@ -454,38 +433,13 @@ function StatusBar({ workspace, session, tab }: { workspace: Workspace; session:
             </div>
           </div>
         </Popover>
-        <span className="vdivider sb-full" />
-        <span className="row center gap8 sb-full nowrap">
-          <StatusButton buttonRef={issueRef} help={L('問題一覧')} onClick={() => setShowIssues(!showIssues)}>
-            <span className="label" style={{ color: errors ? 'var(--red)' : 'var(--secondary)' }}><Icon name="xmark.octagon" />{errors}</span>
-            <span className="label" style={{ color: warnings ? 'var(--yellow)' : 'var(--secondary)' }}><Icon name="exclamationmark.triangle" />{warnings}</span>
-          </StatusButton>
-        </span>
-        <Popover open={showIssues} onClose={() => setShowIssues(false)} anchor={issueRef} width={460} height={320}>
-          <IssueList workspace={workspace} session={session} tab={tab} onDone={() => setShowIssues(false)} />
-        </Popover>
-        <span className="spacer" />
         {session.notice && (
-          <span className="row center gap4 sb-full min0">
+          <span className="row center gap4 min0">
             <span className="label secondary ellipsis notice" title={session.notice}><Icon name="info.circle" /><span className="ellipsis">{session.notice}</span></span>
             <Button kind="borderless" small iconOnly icon="xmark" help={L('閉じる')} onClick={() => { session.notice = undefined; session.changed() }} />
           </span>
         )}
-        <span className="row gap2 nowrap">
-          {BOTTOM_PANELS.map((p) => {
-            const open = workspace.showBottom && workspace.bottomPanel === p
-            return (
-              <span key={p} data-guide={p === 'log' ? 'logs' : p}><StatusButton selected={open} label={BOTTOM_TITLES[p]} help={L('{0}（{1}）', BOTTOM_TITLES[p], prefs.label(PANEL_SHORTCUT[p]))} onClick={() => workspace.togglePanel(p)}>
-                <Icon name={BOTTOM_ICONS[p]} />
-              </StatusButton></span>
-            )
-          })}
-        </span>
       </div>
-      {confirmDiscard && (
-        <Confirm title={L('保存できない変更を破棄して、保存済みの内容に戻しますか？')} message={L('破棄した変更は取り消せません。')}
-          confirm={L('変更を破棄')} onCancel={() => setConfirmDiscard(false)} onConfirm={() => session.discardDraft()} />
-      )}
     </div>
   )
 }
@@ -499,6 +453,11 @@ export function IssueList({ workspace, session, tab, onDone }: { workspace: Work
       issues.push({ id: 'run:' + k, error: c.state === D.CardState.failed, title: `${session.displayName(k)}: ${cardState(c.state).label}`, detail: c.failure ?? '', card: path(k), run: true })
     }
   }
+  const failure = session.runStatus?.failure
+  if (failure && !issues.some(i => i.error)) {
+    issues.unshift({ id: 'run', error: true, title: L('失敗'), detail: failureText(failure) ?? D.FailureKind[failure.kind], run: true })
+  }
+  issues.sort((a, b) => Number(b.error) - Number(a.error))
   for (const d of session.diagnostics) {
     issues.push({ id: d.id, error: d.error, title: d.code === D.DiagnosticCode.unreachable_card ? L('Trigger からこの Card に到達する経路がありません。') : d.message, detail: [d.card ? session.displayPath(d.card) : undefined, d.path, diagnosticCodeName(d.code)].filter(Boolean).join(' · '), card: d.card, run: false })
   }
@@ -518,12 +477,11 @@ export function IssueList({ workspace, session, tab, onDone }: { workspace: Work
             <div className="selectable">{i.title}</div>
             {i.detail && <div className="caption secondary clamp3">{i.detail}</div>}
           </div>
-          {i.card && (
-            <>
-              <Button kind="borderless" small onClick={() => reveal(i.card!)}>{L('表示')}</Button>
-              {i.run && <Button kind="borderless" small onClick={() => { workspace.showLog(key(i.card!)); onDone?.() }}>{L('ログ')}</Button>}
-            </>
-          )}
+          {i.card && <Button kind="borderless" small onClick={() => reveal(i.card!)}>{L('表示')}</Button>}
+          {i.run && <Button kind="borderless" small onClick={() => {
+            workspace.showLog(i.card ? key(i.card) : undefined, undefined, undefined, session.currentRunId)
+            onDone?.()
+          }}>{L('ログ')}</Button>}
         </div>
       ))}
     </div>

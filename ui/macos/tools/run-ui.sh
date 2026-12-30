@@ -8,9 +8,8 @@
 # taken all the same, with the window in its inactive colors.
 #
 # Settings after the project folder are passed as arguments, which UserDefaults
-# reads before the saved ones and never saves. The Agent's settings (provider,
-# model) live in the host service: set them from the script with
-# `setting <key> <json>`, which saves them.
+# reads before the saved ones and never saves. Set host preferences with
+# the script command "setting <key> <json>", which saves them.
 # TSUGUMI_UI_TRUSTED_FOLDER=/absolute/folder registers that folder before opening
 # projects. Like `setting`, this saves a host setting (remove it in Settings).
 # TSUGUMI_HOST_STATE can select a separate host state for isolated trials.

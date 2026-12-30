@@ -2,8 +2,7 @@ import AppKit
 import SwiftUI
 import TsugumiRPC
 
-/// Bottom panel: the whole run log, the run's Cards on a time axis, or a
-/// terminal in the project's environment.
+/// The timeline, logs and artifacts share a run selection. The terminal belongs to the project.
 struct LogTimelinePanel: View {
   @Bindable var workspace: Workspace
   let session: ProjectSession
@@ -12,38 +11,52 @@ struct LogTimelinePanel: View {
   private var runId: String? { workspace.logRunId }
 
   var body: some View {
-    if workspace.bottomPanel == .terminal {
-      ProjectTerminalPanel(session: session, onClose: { workspace.showBottom = false })
-    } else {
-      runPanel
-    }
-  }
-
-  private var runPanel: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 10) {
-        Label(workspace.bottomPanel.title, systemImage: workspace.bottomPanel.symbol)
-          .font(.callout.weight(.medium))
-        Picker("実行", selection: Binding(get: { runId }, set: selectRun)) {
-          if runs.isEmpty { Text("実行履歴なし").tag(String?.none) }
-          ForEach(runs, id: \.status.runId) { r in
-            Text("\(formatMillis(r.status.acceptedAt)) · \(r.status.state.label)").tag(Optional(r.status.runId))
+      HStack(spacing: 8) {
+        ForEach(BottomPanel.allCases) { panel in
+          let selected = workspace.bottomPanel == panel
+          Button {
+            if panel == .artifacts, workspace.logCard == nil, tab.selection.count == 1 {
+              workspace.logCard = tab.selection.first
+              workspace.logInvocation = nil
+              workspace.logStage = nil
+            }
+            workspace.bottomPanel = panel
+          } label: {
+            Image(systemName: panel.symbol).frame(width: 21, height: 17)
           }
+          .buttonStyle(StatusButtonStyle(selected: selected))
+          .accessibilityLabel(panel.title).help(panel.title)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+          .guideTarget(panel == .log ? "logs" : panel.rawValue)
         }
-        .frame(maxWidth: 320)
-        if workspace.bottomPanel == .log {
-          Picker("Card", selection: Binding(get: { workspace.logCard }, set: {
-            workspace.logInvocation = nil
-            workspace.logCard = $0
-          })) {
-            Text("全体").tag(CardKey?.none)
-            ForEach(session.resolution.keys.sorted(), id: \.self) { k in Text(k).tag(Optional(k)) }
+        if workspace.bottomPanel != .terminal {
+          Picker("実行", selection: Binding(get: { runId }, set: selectRun)) {
+            if let runId, !runs.contains(where: { $0.status.runId == runId }) {
+              Text("実行 ID \(runId)").tag(Optional(runId))
+            } else if runs.isEmpty { Text("実行履歴なし").tag(String?.none) }
+            ForEach(runs, id: \.status.runId) { r in
+              Text("\(formatMillis(r.status.acceptedAt)) · \(r.status.state.label)").tag(Optional(r.status.runId))
+            }
           }
-          .frame(maxWidth: 240)
+          .frame(maxWidth: 320)
+          if workspace.bottomPanel == .log || workspace.bottomPanel == .artifacts {
+            Picker("Card", selection: Binding(get: { workspace.logCard }, set: {
+              workspace.logInvocation = nil
+              workspace.logStage = nil
+              workspace.logCard = $0
+            })) {
+              Text(workspace.bottomPanel == .artifacts ? "Card を選択してください" : "全体").tag(CardKey?.none)
+              ForEach(session.resolution.keys.sorted(), id: \.self) { k in Text(k).tag(Optional(k)) }
+            }
+            .frame(maxWidth: 240)
+          }
         }
         Spacer()
         Button { workspace.showBottom = false } label: { Image(systemName: "xmark").font(.caption) }
-          .buttonStyle(.borderless).help("閉じる（下部のアイコンでも開閉できます）")
+          .buttonStyle(.borderless)
+          .help(workspace.bottomPanel == .terminal ? String(localized: "パネルを隠します（ターミナルは開いたままで、実行中のコマンドは続きます）")
+                                                : String(localized: "閉じる"))
       }
       .padding(6)
       Divider()
@@ -62,10 +75,17 @@ struct LogTimelinePanel: View {
           let scope = Array(path(k).dropLast())
           tab.enter(scope)
           tab.selection = [k]
-          workspace.showLog(for: k, invocation: invocation, runId: invocation != nil ? runId : nil)
+          NotificationCenter.default.post(name: .canvasReveal, object: tab.id, userInfo: ["card": k])
+          workspace.showLog(for: k, invocation: invocation, runId: runId)
         })
+      case .artifacts:
+        if let runId, let card = workspace.logCard {
+          ArtifactFilesView(session: session, cardKey: card, runId: runId).id([runId, card])
+        } else {
+          ContentUnavailableView("Card を選択してください", systemImage: "shippingbox")
+        }
       case .terminal:
-        EmptyView()
+        ProjectTerminalPanel(session: session)
       }
     }
     .task(id: session.lastFinished) { await loadRuns() }
@@ -79,13 +99,15 @@ struct LogTimelinePanel: View {
 
   private func loadRuns() async {
     guard let rpc = session.rpc else { return }
-    runs = (try? await rpc.history(limit: 50).runs.compactMap { $0 }) ?? []
-    if runId == nil || !runs.contains(where: { $0.status.runId == runId }) { selectRun(session.currentRunId ?? runs.first?.status.runId) }
+    guard let page = try? await rpc.history(limit: 50), !Task.isCancelled else { return }
+    runs = page.runs.compactMap { $0 }
+    if runId == nil { selectRun(session.currentRunId ?? runs.first?.status.runId) }
   }
 
   private func selectRun(_ id: String?) {
     guard workspace.logRunId != id else { return }
     workspace.logInvocation = nil
+    workspace.logStage = nil
     workspace.logRunId = id
   }
 }
@@ -147,7 +169,7 @@ struct RunTimelineView: View {
   let runId: String?
   /// Status of the chosen run (past runs); the current run uses the session's.
   var run: Tsugumi_RPC_RunStatusT?
-  /// A Card, and the invocation when a checkpoint's flag was clicked.
+  /// The Card and invocation under a timeline bar or a checkpoint flag.
   let onSelect: (CardKey, UInt64?) -> Void
   @State private var entries: [CardKey: [TimelineEntry]] = [:]
   /// The checkpoints a past run reached; the current run's are the session's.
@@ -196,7 +218,7 @@ struct RunTimelineView: View {
             Text(formatDuration(shown.lowerBound / 1000)).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
               .frame(width: Self.labelWidth, alignment: .trailing)
             Spacer()
-            Text("ドラッグで範囲を拡大・横スクロールで移動").font(.caption2).foregroundStyle(.tertiary)
+
             Button("全体") { window = nil }.controlSize(.small).disabled(window == nil)
               .help("Run 全体（受付から終了まで \(formatDuration(total / 1000))）を表示")
             Text(formatDuration(shown.upperBound / 1000) + (live && window == nil ? String(localized: "（実行中）") : ""))
@@ -209,7 +231,7 @@ struct RunTimelineView: View {
                 ForEach(rows, id: \.self) { k in
                   let n = list[k]?.count ?? 0
                   HStack(spacing: 4) {
-                    Text(session.displayName(k)).lineLimit(1)
+                    Text(session.displayPath(path(k))).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 2)
                     if n > 1 { Text("×\(n)").foregroundStyle(.secondary).monospacedDigit() }
                   }
@@ -323,7 +345,7 @@ struct RunTimelineView: View {
         dragFrom = nil
         dragTo = nil
       })
-    .onTapGesture { if let h = hovered { onSelect(h.card, nil) } }
+    .onTapGesture { if let h = hovered { onSelect(h.card, h.invocation) } }
     .overlay(HorizontalScrollCatcher { dx in
       // Sideways scroll moves along time (only when zoomed in).
       guard let w = window else { return }

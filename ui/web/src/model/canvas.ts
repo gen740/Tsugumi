@@ -25,6 +25,9 @@ export type WireStyle = 'normal' | 'carried' | 'active' | 'selected'
 export interface RoutedWire {
   /** Index in the scope's connections (undefined: boundary wire). */
   connection?: number
+  from?: CardKey
+  to?: CardKey
+  branches?: number[]
   d: string
   fork?: Pt
   pts: Pt[]
@@ -254,7 +257,7 @@ export class Scene {
         else branches.set(id, [ends.length])
       }
       ends.push({ a: junction ?? this.portWorld(fk, fp, true), b: this.portWorld(tk, tp, false), wire: {
-        connection: i, style: i === this.selectedConnection ? 'selected' : style,
+        from: fk, to: tk, connection: i, style: i === this.selectedConnection ? 'selected' : style,
         dotted: isDraftWire(kind, fk, tk), ...s.executionWire(fk, fp),
       } })
     })
@@ -263,13 +266,13 @@ export class Scene {
         if (!p.inner || !s.instance(p.inner[0])) continue
         const upstream = s.boundaryInputSource(this.scope, p.name)
         ends.push({ a: p.point, b: this.portWorld(p.inner[0], p.inner[1], false), wire: {
-          style: 'normal', dotted: isDraftWire(kind, p.inner[0]), ...(upstream ? s.executionWire(...upstream) : s.executionWire(...p.inner, false)),
+          to: p.inner[0], style: 'normal', dotted: isDraftWire(kind, p.inner[0]), ...(upstream ? s.executionWire(...upstream) : s.executionWire(...p.inner, false)),
         } })
       }
       for (const p of b.outputs) {
         if (!p.inner || !s.instance(p.inner[0])) continue
         ends.push({ a: this.portWorld(p.inner[0], p.inner[1], true), b: p.point, wire: {
-          style: this.style(p.inner[0], p.inner[1], undefined), dotted: isDraftWire(kind, p.inner[0]), ...s.executionWire(...p.inner),
+          from: p.inner[0], style: this.style(p.inner[0], p.inner[1], undefined), dotted: isDraftWire(kind, p.inner[0]), ...s.executionWire(...p.inner),
         } })
       }
     }
@@ -278,7 +281,7 @@ export class Scene {
       if (!members) continue
       const trunk = branchTrunk(at, members.map(i => ends[i].b), obstacles)
       members.forEach((i, n) => { ends[i].a = trunk.starts[n] })
-      const wire = { style: this.style(card, port, undefined), dotted: isDraftWire(kind, card), executionList: s.executionWire(card, port).executionList }
+      const wire = { from: card, branches: members, style: this.style(card, port, undefined), dotted: isDraftWire(kind, card), executionList: s.executionWire(card, port).executionList }
       ends.push({ a: this.portWorld(card, port, true), b: at, wire })
       for (const segment of trunk.segments) ends.push({ ...segment, wire: { ...wire, fork: segment.b } })
     }
@@ -414,6 +417,7 @@ export interface CanvasOverlay {
 export class CanvasController extends Observable implements CanvasOverlay {
   viewport?: Rect
   size = { width: 0, height: 0 }
+  zoomGesture = 0
   editingNote?: string
   editingGroup?: string
   findText?: string
@@ -475,6 +479,7 @@ export class CanvasController extends Observable implements CanvasOverlay {
     const c = this.camera
     const p = around ?? this.center
     const nz = Math.max(0.2, Math.min(3, z))
+    if (nz !== c.zoom) this.zoomGesture++
     this.setCamera({ x: p.x - ((p.x - c.x) * nz) / c.zoom, y: p.y - ((p.y - c.y) * nz) / c.zoom, zoom: nz }, save)
   }
 
@@ -492,13 +497,6 @@ export class CanvasController extends Observable implements CanvasOverlay {
 
   actualSize() {
     this.setZoom(1)
-  }
-
-  /** The zoom buttons scale around the origin of the view, as in the macOS controls. */
-  zoomFromControls(z: number) {
-    const c = this.camera
-    const nz = Math.max(0.2, Math.min(3, z))
-    this.setCamera({ x: (c.x * nz) / c.zoom, y: (c.y * nz) / c.zoom, zoom: nz })
   }
 
   /** Frames everything shown in the scope in the part of the canvas its floating controls leave free. */

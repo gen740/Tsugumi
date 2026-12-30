@@ -81,13 +81,6 @@ struct TsugumiApp: App {
       .defaultSize(width: 460, height: 420)
       .windowResizability(.contentSize)
       .restorationBehavior(.disabled)
-    WindowGroup("チャット", id: "chat", for: ProjectRef.self) { $ref in
-      if let ref {
-        DetailHost(path: ref.path) { s in DetachedChatPanel(session: s, chat: AppModel.shared.chat(for: s)) }
-      }
-    }
-    .defaultSize(width: 460, height: 720)
-    .restorationBehavior(.disabled)
 
     Settings {
       // The connection and storage panes read the open projects from the model.
@@ -150,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var signalSources: [DispatchSourceSignal] = []
   @MainActor var terminationReply: (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
   /// Only an update stops the host under other clients and asks first. Quit
-  /// releases it: runs, Agent turns and other clients' work go on, and the
+  /// releases it: runs and other clients' work go on, and the
   /// host ends when nobody uses it.
   @MainActor var activityBeforeQuit: () async throws -> Bool = {
     guard Updater.shared.installing else { return false }
@@ -161,7 +154,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   @MainActor var localActivityBeforeQuit: () -> Bool = {
     guard Updater.shared.installing else { return false }
     return AppModel.shared.sessions.values.contains { $0.runActive || $0.dirty || $0.draftFinishTask != nil }
-      || AppModel.shared.openChats.contains { $0.busy }
   }
   @MainActor var stopRuntime: () async -> Void = {
     if Updater.shared.installing {
@@ -193,7 +185,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settleEdits: { self.signalled ? true : await self.settleEdits() },
         stop: {
           for session in self.openSessions() { session.endForQuit() }
-          await ChatGPTSignInModel.cancelPendingSignIns()
           await self.stopRuntime()
         },
         reply: { allowed in
@@ -404,24 +395,18 @@ struct WorkbenchCommands: Commands {
         Divider()
         Button("Draft Card を追加") { post(.canvasAddDraft) }
           .shortcut(.addDraft).disabled(!onCanvas || !(session?.isEditable ?? false))
-        Button("Draft から Card を生成") {
-          guard let s = session, let t = tab else { return }
-          let drafts = s.cards(in: t.scope).compactMap { $0["id"]?.string }.map { key(t.scope + [$0]) }.filter { s.kind($0) == .draft }
-          let chosen = drafts.filter { t.selection.contains($0) }
-          workspace?.showChat = true
-          AppModel.shared.chat(for: s).generateDrafts(scope: t.scope, cards: chosen.isEmpty ? drafts : chosen)
-        }
-        .shortcut(.generateDrafts).disabled(!onCanvas || (session?.dirty ?? true) || (session?.runActive ?? true))
+        let request = session.flatMap { s in tab.flatMap { McpHandoff(.draft, session: s, tab: $0) } }
+        Button("Draft の実装を依頼…") { workspace?.handoff = request }
+          .shortcut(.generateDrafts).disabled(!onCanvas || request == nil)
       }
       Divider()
       Button("付箋を追加") { post(.canvasAddNote) }
         .shortcut(.addNote)
-      Button("チャットの表示切替") { workspace?.showChat.toggle() }
-        .shortcut(.toggleChat)
-      // In a project Tsugumi is the chat; on Home, its panel in the corner.
-      Button("ガイドのツグミに聞く") { if let w = workspace { w.showChat.toggle() } else { GuideController.shared.toggleFromMenu() } }
+      Button("MCP の操作履歴") { workspace?.showMcpActivity.toggle() }
+        .shortcut(.toggleMcpActivity)
+        .disabled(workspace == nil)
+      Button("デモガイドを表示") { GuideController.shared.toggleFromMenu(session: session) }
         .shortcut(.toggleGuide)
-        .disabled(!GuideController.shared.available)
       Button("ログの表示切替") { workspace?.togglePanel(.log) }
         .shortcut(.toggleLog)
       Button("タイムラインの表示切替") { workspace?.togglePanel(.timeline) }

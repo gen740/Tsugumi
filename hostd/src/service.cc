@@ -13,16 +13,13 @@
 #include <thread>
 #include <vector>
 
-#include "agent/link_codec.hh"
+#include "agent/dispatch.hh"
 #include "agent/scrub.hh"
 #include "agent/tools.hh"
 #include "agent/wire.hh"
 #include "host/agent_exclude.hh"
-#include "host/agent_process.hh"
-#include "host/conversation_host.hh"
 #include "host/decisions.hh"
 #include "host/binary_caches.hh"
-#include "host/credentials.hh"
 #include "host/debug_trace.hh"
 #include "host/demo_references.hh"
 #include "host/document_edits.hh"
@@ -34,7 +31,6 @@
 #include "host/guide.hh"
 #include "host/identifiers.hh"
 #include "host/layout_service.hh"
-#include "host/models.hh"
 #include "host/permission_kinds.hh"
 #include "host/projects.hh"
 #include "host/registry.hh"
@@ -54,7 +50,6 @@
 
 namespace tsugumi::host {
 namespace A = Tsugumi::Agent;
-using Method = Tsugumi::AgentLink::Method;
 namespace H = Tsugumi::Host;
 namespace S = Tsugumi::Service;
 namespace R = Tsugumi::RPC;
@@ -90,12 +85,7 @@ struct Service::State {
       : options(std::move(o)),
         host_store(options.state_dir, HostStore::Open::DeferSchemaCheck),
         db(host_store.db),
-        credentials(state_gate, db, shutdown.get_token()),
-        registry(state_gate, db,
-                 [this](const std::string& project)
-                     -> std::optional<std::filesystem::path> {
-                   return OpenedProject(project);
-                 }),
+        registry(state_gate, db),
         host_projects(options.state_dir, options.demos_dir, &db),
         demo_references(options.demos_dir),
         host_templates((options.vm.support.empty()
@@ -147,23 +137,20 @@ struct Service::State {
 
   auto StartServices() -> void {
     host_settings = std::make_unique<host::Settings>(
-        options.state_dir, credentials, nullptr,
+        options.state_dir, state_gate, db, nullptr,
         [this](std::string event) {
           requests.submit([this, event = std::move(event)]() {
             std::lock_guard lock(mutex);
             events->Publish(event);
           });
         });
-    host_providers = host::ProviderHostFor(db, *host_settings);
     decisions = std::make_unique<host::Decisions>(
-        state_gate, db, registry, stopping,
-        host::Decisions::Dependencies{
-            .event = [this](const auto& id, A::EventT event) {
-              Event(id, std::move(event));
-            }});
+        db, registry,
+        [this](const auto& id, A::EventT event) { Event(id, std::move(event)); });
     tools = std::make_unique<Tools>(
         state_gate, db, *host_settings, demo_references, shutdown, *decisions,
         Tools::Dependencies{
+            .scrub = [this](auto text) { return Scrub(std::move(text)); },
             .host_templates = host_templates,
             .view_windows =
                 [this](const auto& project) { return views.List(project); },
@@ -171,29 +158,10 @@ struct Service::State {
                 [this](const auto& request, auto stop) {
                   return ExecuteViewAction(request, stop);
                 }});
-    tool_host = host::ToolHostFor(db, *tools);
-    agent = std::make_unique<host::AgentProcess>(
-        host::AgentProcess::Options{
-            .executable = options.agent_executable,
-            .home_sessions = options.state_dir / "sessions",
-            .application = options.application},
-        [this](Method method, const std::string& body,
-               std::stop_token stop) { return AgentCall(method, body, stop); },
-        [this] {
-          // Its project locks went with it.
-          std::lock_guard guard(opened_mutex);
-          opened.clear();
-        });
-    try {
-      agent->Start();
-    } catch (const std::exception& error) {
-      log::error(std::string("The Agent process did not start: ") +
-                 error.what());
-    }
+    dispatch = std::make_unique<agent::ToolDispatch>(
+        *tools,
+        [this](const auto& id, A::EventT event) { Event(id, std::move(event)); });
     skills_service = std::make_unique<host::SkillsService>(db);
-    models = std::make_unique<host::Models>(
-        db, *host_settings, shutdown.get_token(),
-        [this] { return RedactionStrings(); });
     if (!options.broker_socket.empty())
       execution_broker = std::make_unique<host::ExecutionBroker>(
           options.state_dir, options.broker_socket,
@@ -367,23 +335,16 @@ struct Service::State {
   bool startup_failed = false;
   sql::Db& db;
   std::stop_source shutdown;
-  host::Credentials credentials;
   host::ProjectRegistry registry;
   host::Projects host_projects;
   host::DemoReferences demo_references;
   const std::filesystem::path host_templates;
   host::Guide guide;
   std::unique_ptr<host::Settings> host_settings;
-  agent::ProviderHost host_providers;
   std::unique_ptr<Tools> tools;
-  agent::ToolHost tool_host;
-  // The Agent process and the project folders whose conversations it holds.
-  std::unique_ptr<host::AgentProcess> agent;
-  std::mutex opened_mutex;
-  std::map<std::string, std::filesystem::path> opened;
+  std::unique_ptr<agent::ToolDispatch> dispatch;
   std::unique_ptr<host::Decisions> decisions;
   std::unique_ptr<host::SkillsService> skills_service;
-  std::unique_ptr<host::Models> models;
   std::unique_ptr<host::HostEvents> events;
   std::unique_ptr<host::WebPages> web;
   // The project each Agent client connection showed last (ShowRequest),
@@ -436,14 +397,6 @@ struct Service::State {
     {
       std::lock_guard guard(holds_mutex);
       if (!agent_holds.empty()) return true;
-    }
-    try {
-      if (agent)
-        if (const auto busy = agent->CallRunning(Method::agent_busy);
-            busy && json::Bool(*busy))
-          return true;
-    } catch (const std::exception&) {
-      return true;  // unknown activity counts as running
     }
     std::set<ConnId> except;
     {
@@ -566,222 +519,20 @@ struct Service::State {
       events->Publish(wire::HostEvent(std::move(stopped)));
     }
   }
-  auto RedactionStrings() -> std::vector<std::string> {
-    auto secrets = host_settings ? host_settings->RedactionStrings()
-                                 : std::vector<std::string>{};
-    auto credential_secrets = credentials.Secrets();
-    for (auto& secret : credential_secrets)
-      secrets.push_back(std::move(secret));
-    return secrets;
-  }
   auto Scrub(std::string raw) -> std::string {
     std::lock_guard guard(mutex);
-    return agent::ScrubSecrets(std::move(raw), RedactionStrings());
+    if (!host_settings) return raw;
+    return agent::ScrubSecrets(std::move(raw), host_settings->RedactionStrings());
   }
-  // A host event for a conversation (decisions): the Agent records it. Never
-  // waits on the Agent while the state gate may be held.
+  // Decisions and visible MCP activity share the existing UI event cursor.
   auto Event(const std::string& id, A::EventT event) -> void {
-    auto body = json::Encode(json::Members{
-        {"conversation", json::Quote(id)}, {"event", agent::link::Encode(event)}});
-    requests.submit([this, body = std::move(body)]() mutable {
-      try {
-        if (agent) agent->Call(Method::agent_event, std::move(body));
-      } catch (const std::exception& error) {
-        log::warn(std::string("Cannot record a conversation event: ") +
-                  error.what());
-      }
-    });
-  }
-  auto OpenedProject(const std::string& project)
-      -> std::optional<std::filesystem::path> {
-    std::lock_guard guard(opened_mutex);
-    if (const auto found = opened.find(project); found != opened.end())
-      return found->second;
-    return std::nullopt;
-  }
-  auto Locked(auto&& work) {
     std::lock_guard lock(mutex);
-    return work();
-  }
-  // The Agent's calls to the host. Calls that wait on projects, the network
-  // or the person run without the state gate, as they did in one process.
-  auto AgentCall(Method method, const std::string& body,
-                 std::stop_token stop) -> std::string {
-    namespace L = agent::link;
-    const auto in = json::Object(body.empty() ? "{}" : body);
-    const auto text = [&](std::string_view key) { return json::Text(in, key); };
-    if (method >= Method::conversation_location &&
-        method <= Method::conversation_opened) {
-      auto host = host::ConversationHostFor(db, registry);
-      if (method == Method::conversation_location)
-        return L::OptionalString(Locked([&] {
-          return host.location(text("project"));
-        }));
-      if (method == Method::conversation_locations)
-        return L::Strings(Locked([&] { return host.locations(); }));
-      if (method == Method::conversation_lookup) {
-        Locked([&] { host.lookup(text("project")); return 0; });
-        return "{}";
-      }
-      if (method == Method::conversation_allocate_id)
-        return json::Quote(Locked([&] { return host.allocate_id(); }));
-      if (method == Method::conversation_approvals)
-        return L::Encode(
-            Locked([&] { return host.approvals(text("conversation")); }));
-      if (method == Method::conversation_forget) {
-        Locked([&] { host.forget(text("conversation")); return 0; });
-        return "{}";
-      }
-      if (method == Method::conversation_opened) {
-        const auto path = L::DecodeOptionalString(json::Get(in, "path"));
-        std::lock_guard guard(opened_mutex);
-        if (path)
-          opened[text("project")] = *path;
-        else
-          opened.erase(text("project"));
-        return "{}";
-      }
-    }
-    if (method == Method::provider_selection)
-      return L::Encode(Locked(
-          [&] { return host_providers.selection(text("conversation")); }));
-    if (method == Method::provider_resolve) {
-      const auto selection = L::DecodeSelection(json::Get(in, "selection"));
-      return L::Encode(Locked([&] { return host_providers.resolve(selection); }));
-    }
-    if (method == Method::provider_token) {
-      const auto selection = L::DecodeSelection(json::Get(in, "selection"));
-      const auto config =
-          Locked([&] { return host_providers.resolve(selection); });
-      if (!config.access_token)
-        throw Failure(FailureCode::unavailable,
-                      "This provider has no account token");
-      return json::Quote(config.access_token(text("refused")));
-    }
-    if (method >= Method::turn_exclusions &&
-        method <= Method::turn_set_run_wake) {
-      if (method == Method::turn_exclusions) {
-        const auto policy = tools->Exclusions(text("project"), stop);
-        (void)policy;
-        std::string root, document = R"({"agentExclude":[]})";
-        if (!text("project").empty()) {
-          const auto base = host::CaptureSaveBase(
-              tools->InspectProject(text("project"), stop));
-          if (const auto found = base.files.find("tsugumi.json");
-              found != base.files.end())
-            document = found->second;
-          root = Locked([&] { return registry.Root(text("project")).string(); });
-        } else {
-          root = std::filesystem::current_path().string();
-        }
-        return json::Encode(json::Members{{"root", json::Quote(root)},
-                                          {"document", json::Quote(document)}});
-      }
-      auto host = host::TurnHostFor(db);
-      if (method == Method::turn_skill_sources)
-        return L::Encode(Locked([&] {
-          return host.skill_sources(text("conversation"), text("project"));
-        }));
-      if (method == Method::turn_project_trusted)
-        return Locked([&] { return host.project_trusted(text("path")); })
-                   ? "true"
-                   : "false";
-      if (method == Method::turn_folder_id)
-        return L::OptionalString(Locked(
-            [&] { return host.folder_id(text("project"), text("path")); }));
-      if (method == Method::turn_folder_path)
-        return L::OptionalString(Locked(
-            [&] { return host.folder_path(text("project"), text("id")); }));
-      if (method == Method::turn_run_wake)
-        return Locked([&] { return host.run_wake(text("conversation")); })
-                   ? "true"
-                   : "false";
-      if (method == Method::turn_set_run_wake) {
-        Locked([&] {
-          host.set_run_wake(text("conversation"),
-                            json::Bool(json::Get(in, "on")));
-          return 0;
-        });
-        return "{}";
-      }
-    }
-    if (method == Method::tool_run) {
-      const auto request = L::DecodeProjectCall(body);
-      // The receipt lives in the Agent's conversation file.
-      agent::CallRecord record;
-      const auto conversation = request.conversation;
-      const auto call = request.call.id;
-      record.receipt = [this, conversation, call]()
-          -> std::optional<agent::StoredReceipt> {
-        const auto reply = agent->Call(
-            Method::record_receipt,
-            json::Encode(json::Members{{"conversation", json::Quote(conversation)},
-                                       {"call", json::Quote(call)}}));
-        if (reply == "null") return std::nullopt;
-        return L::DecodeReceipt(reply);
-      };
-      record.put = [this, conversation](const agent::StoredReceipt& receipt) {
-        agent->Call(Method::record_put, json::Encode(json::Members{
-                                      {"conversation", json::Quote(conversation)},
-                                      {"receipt", L::Encode(receipt)}}));
-      };
-      record.remember = [this, conversation](const std::string& resource) {
-        agent->Call(Method::record_remember,
-                    json::Encode(json::Members{
-                        {"conversation", json::Quote(conversation)},
-                        {"resource", json::Quote(resource)}}));
-      };
-      return L::Encode(tool_host.run_project_tool(request, record, stop));
-    }
-    if (method == Method::tool_open_scope) {
-      tool_host.open_scope(text("conversation"), text("project"),
-                           text("identity"),
-                           L::DecodeTask(json::Get(in, "task")),
-                           json::Bool(json::Get(in, "direct")),
-                           L::DecodeStrings(json::Get(in, "completed", "[]")));
-      return "{}";
-    }
-    if (method == Method::tool_close_scope) {
-      tool_host.close_scope(text("conversation"), text("identity"));
-      return "{}";
-    }
-    if (method == Method::tool_scoped_reconcile)
-      return L::Encode(tool_host.scoped_reconcile(
-          text("conversation"), text("project"), text("identity"),
-          L::DecodeCall(json::Get(in, "call", "{}")),
-          L::DecodeOptionalResult(json::Get(in, "stored"))));
-    if (method == Method::tool_pending_approval)
-      return Locked([&] {
-               return tool_host.pending_approval(text("conversation"),
-                                                 text("call"));
-             })
-                 ? "true"
-                 : "false";
-    if (method == Method::tool_allow_unscoped)
-      return tool_host.allow_unscoped() ? "true" : "false";
-    if (method == Method::host_secrets)
-      return L::Strings(Locked([&] { return RedactionStrings(); }));
-    if (method == Method::host_changed) {
-      H::ConversationChangedT notification;
-      notification.conversation_id = text("conversation");
-      notification.answered_decision = text("answered");
-      std::lock_guard lock(mutex);
-      events->Publish(wire::HostEvent(std::move(notification)));
-      return "{}";
-    }
-    if (method == Method::host_project_call)
-      return json::Quote(tools->RawProjectCall(text("project"), text("name"),
-                                               text("arguments"), stop));
-    throw Failure(FailureCode::invalid_request,
-                  "Unknown host link method " +
-                      std::string(Tsugumi::AgentLink::EnumNameMethod(method)));
-  }
-  // An Agent RPC request answered by the Agent process, whole frames.
-  auto Relay(const RequestIn& request, bool human) -> std::string {
-    std::string body(1, human ? 1 : 0);
-    body += *request.frame;
-    return agent->Call(Method::agent_request, std::move(body),
-                       request.connection_stop);
+    H::ConversationChangedT notification;
+    notification.conversation_id = id;
+    if (event.kind == A::EventKind::decisionAnswered)
+      notification.answered_decision = event.id;
+    dispatch->Record(id, std::move(event));
+    events->Publish(wire::HostEvent(std::move(notification)));
   }
 
   static auto SameFolder(const std::string& a, const std::string& b) -> bool {
@@ -918,23 +669,6 @@ struct Service::State {
 
   auto Handle(const RequestIn& request, bool human) -> std::string {
     const auto* r = A::GetMessage(request.frame->data())->payload_as_Request();
-    // Ask the Agent about a conversation before taking the state gate.
-    if (const auto* list = r->value_as_DecisionListRequest();
-        list && list->conversation_id() && list->conversation_id()->size())
-      agent->Call(Method::agent_own,
-                  json::Encode(json::Members{
-                      {"conversation",
-                       json::Quote(list->conversation_id()->str())},
-                      {"human", human ? "true" : "false"}}));
-    std::string role;
-    if (const auto* configure = r->value_as_ConfigureRequest(); configure && human)
-      role = json::Text(
-          json::Object(agent->Call(
-              Method::agent_conversation,
-              json::Encode(json::Members{
-                  {"conversation",
-                   json::Quote(configure->conversation_id()->str())}}))),
-          "role");
     std::unique_lock lock(mutex);
     if (stopping)
       throw Failure(FailureCode::unavailable, "Host service is stopping");
@@ -943,36 +677,21 @@ struct Service::State {
     const auto* show = r->value_as_ShowRequest();
     if (!(show && (!show->path() || !show->path()->size()))) CheckStores();
     switch (r->value_type()) {
-      case A::RequestPayload::ConfigureRequest: {
-        Human(human);
-        const auto* p = r->value_as_ConfigureRequest();
-        S::ProviderSelectionT selection;
-        p->provider()->UnPackTo(&selection);
-        if (role == "guide") selection.purpose = S::ModelPurpose::guide;
-        host::ConfigureProvider(db, p->conversation_id()->str(), selection);
-        return wire::AgentReply(request.request_id, S::AcknowledgementT{});
-      }
-      case A::RequestPayload::ConversationCreateRequest:
-      case A::RequestPayload::ConversationGetRequest:
-      case A::RequestPayload::ConversationListRequest:
-      case A::RequestPayload::ConversationDeleteRequest:
-      case A::RequestPayload::ConversationSendRequest:
-      case A::RequestPayload::ConversationActionRequest:
-      case A::RequestPayload::ConversationCancelRequest:
-      case A::RequestPayload::ConversationRunWakeRequest:
-      case A::RequestPayload::ConversationSummarizeRequest:
+      case A::RequestPayload::HandoffRequest:
+      case A::RequestPayload::HandoffReadRequest:
       case A::RequestPayload::EventsRequest:
-      case A::RequestPayload::CallIdRequest:
       case A::RequestPayload::ToolCatalogRequest:
       case A::RequestPayload::ToolCallRequest:
-        lock.unlock();
-        return Relay(request, human);
+        return dispatch->Handle(request, human, lock);
       case A::RequestPayload::ShowRequest:
         return Show(request, *r->value_as_ShowRequest(), human, lock);
       case A::RequestPayload::CloseRequest:
         return Close(request, *r->value_as_CloseRequest(), lock);
       case A::RequestPayload::DecisionResolveRequest:
       case A::RequestPayload::DecisionListRequest:
+        if (const auto* list = r->value_as_DecisionListRequest(); !human && list &&
+            (!list->conversation_id() || !list->conversation_id()->string_view().starts_with("external-")))
+          throw Failure(FailureCode::permission_denied, "Expected an external session");
         return decisions->Handle(request, human);
       default:
         throw Failure(FailureCode::invalid_request,
@@ -1002,14 +721,6 @@ struct Service::State {
                       !wait_requests.idle() || !terminal_requests.idle();
       auto* active = environments.get();
       lock.unlock();
-      if (!activity.busy && agent) {
-        try {
-          const auto busy = agent->CallRunning(Method::agent_busy);
-          activity.busy = busy && json::Bool(*busy);
-        } catch (const std::exception&) {
-          activity.busy = true;
-        }
-      }
       if (!activity.busy && active) activity.busy = active->Busy();
       return wire::HostReply(request.request_id, activity);
     }
@@ -1131,17 +842,7 @@ struct Service::State {
               .bind(1, std::filesystem::canonical(environment->project()->str())
                            .string())
               .bind(2, folder->str());
-          while (forget.step())
-            requests.submit([this, project = forget.text(0)] {
-              try {
-                if (agent)
-                  agent->CallRunning(
-                      Method::agent_stop_project_calls,
-                      json::Encode(json::Members{
-                          {"project", json::Quote(project)}}));
-              } catch (const std::exception&) {
-              }
-            });
+          while (forget.step()) dispatch->StopProjectCalls(forget.text(0));
         }
       }
       auto input =
@@ -1390,8 +1091,6 @@ struct Service::State {
       case H::RequestPayload::ProjectTrustRequest:
       case H::RequestPayload::SkillsListRequest:
         return skills_service->Handle(request, human, lock);
-      case H::RequestPayload::ModelsListRequest:
-        return models->Handle(request, human, lock);
       default:
         throw Failure(FailureCode::invalid_request, "Unsupported Host request");
     }
@@ -1427,12 +1126,10 @@ auto Service::Shutdown() -> void {
     state_->stopping = true;
     state_->shutdown.request_stop();
   }
-  // The Agent ends its turns, which stay interrupted in their files.
-  if (state_->agent) state_->agent->Stop();
+
   // No Release creates a watcher once stopping is set.
   state_->release_watch.request_stop();
   if (state_->release_watch.joinable()) state_->release_watch.join();
-  if (state_->decisions) state_->decisions->changed.notify_all();
   if (state_->web) state_->web->Stop();
   if (state_->environments) state_->environments->Shutdown();
   if (state_->execution_broker) state_->execution_broker->Stop();
@@ -1579,28 +1276,9 @@ auto Service::dispatch(RequestIn request) -> void {
                    {});
     } catch (const host::ProjectFailure& e) {
       bytes = fail(request.request_id, e.code, state_->Scrub(e.what()), {});
-    } catch (const host::ConversationLockFailure& e) {
-      S::FailureT failure;
-      failure.code = e.code;
-      failure.message = state_->Scrub(e.what());
-      failure.conversation_lock = std::make_unique<S::ConversationLockT>();
-      if (e.holder) {
-        failure.conversation_lock->pid = e.holder->pid;
-        failure.conversation_lock->application =
-            state_->Scrub(e.holder->application);
-      }
-      bytes = host ? wire::HostReply(request.request_id, std::move(failure))
-                   : wire::AgentReply(request.request_id, std::move(failure));
     } catch (const Failure& e) {
       bytes = fail(request.request_id, e.code, state_->Scrub(e.what()),
                    e.request_id);
-    } catch (const agent::ProviderError& e) {
-      S::FailureT failure;
-      failure.code = e.reason_code();
-      failure.message = state_->Scrub(e.what());
-      failure.provider_code = state_->Scrub(e.provider_code());
-      bytes = host ? wire::HostReply(request.request_id, std::move(failure))
-                   : wire::AgentReply(request.request_id, std::move(failure));
     } catch (const std::exception& e) {
       bytes = fail(request.request_id, FailureCode::invalid_request,
                    state_->Scrub(e.what()), {});

@@ -2,7 +2,7 @@ import Foundation
 @_exported import TsugumiVMTypes
 
 /// Which build of the app this is. A release (built by the release workflow
-/// and installed from GitHub Releases) keeps its VM, store and chats in
+/// and installed from GitHub Releases) keeps its VM and store in
 /// `~/Library/Application Support/Tsugumi` and updates itself. A build from
 /// source (`ui/macos/build-app.sh` without `--release`, `swift run`, tests) is
 /// dev: it keeps everything in `Tsugumi-dev` instead and has its own bundle

@@ -15,7 +15,7 @@ TEST_F(AgentProjectFixture,
   StartProject(
       false,
       R"({"name":"PRIVATE_PROJECT_SENTINEL","agentExclude":[],"nixPath": [],"canvas":{"cards":[],"connections":[]}})");
-  const auto conversation = Conversation("save-policy");
+  const auto conversation = Session();
   auto inspect = [&] {
     return json::Object(json::Get(
         json::Object(JsonString(Inspect(conversation).View(), "/text")),
@@ -97,7 +97,7 @@ TEST_F(AgentProjectFixture, ReadsTheConfirmedExternalDefinitionUntilReload) {
   Write(directory.path / "project/definitions/outer/_card.json",
         R"({"type":"subgraph","symbol":"link"})");
   StartProject();
-  const auto conversation = Conversation("read-confirmed-document");
+  const auto conversation = Session();
   ASSERT_TRUE(Inspect(conversation).Code().empty());
   Write(definition, ::tsugumi::test::FixtureCodeCard(
                         R"({"grants":{"network":true,"gui":false}})"));
@@ -124,7 +124,7 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
   StartProject(
       false,
       R"({"nixPath": [],"agentExclude":["definitions/start/_card.json","externals/private/definitions/leaf/_card.json"],"canvas":{"cards":[{"id":"start"},{"id":"private"}],"connections":[]}})");
-  const auto conversation = Conversation("confirmed-exclusions");
+  const auto conversation = Session();
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
   const auto request =
@@ -238,7 +238,7 @@ TEST_F(AgentProjectFixture, ExclusionsUseAcceptedAndRecordedDefinitionPaths) {
 
 TEST_F(AgentProjectFixture, StaleWholeDocumentSaveRefusesAndKeepsInput) {
   StartProject();
-  const auto conversation = Conversation("stale-save");
+  const auto conversation = Session();
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
@@ -287,28 +287,13 @@ TEST_F(AgentProjectFixture, NestedScopedCreatorCannotRewriteAGraphWithHiddenCard
   Write(directory.path / "project/definitions/outer/_card.json",
         R"({"type":"subgraph","symbol":"link"})");
   StartProject();
-  const auto conversation = Conversation("nested-creator");
+  const auto conversation = Session();
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
   const auto rev = json::Get(snapshot, "rev");
-  ModelServer model;
-  Configure(model);
-  model.Queue(AnthropicTool(
-      "reserve", "tools",
-      Family("project", "card_id",
-             R"({"name":"Nested helper","project_path":"externals/outer/"})")));
-  auto delegated = std::async(std::launch::async, [&] {
-    return Tool(
-        conversation, "delegate",
-        R"({"tasks":[{"name":"nested","instruction":"Add a Card wired to upstream.","read_cards":["outer/upstream"],"write_cards":["outer/upstream"],"run_cards":[]}]})",
-        "nested-delegate");
-  });
-  const std::shared_ptr<void> finish(
-      &model, [&](void*) { model.Queue(AnthropicText("End.")); });
-  ASSERT_TRUE(model.WaitForRequests(2));
-  const auto reserved =
-      JsonString(model.Requests()[1], "/messages/2/content/0/content");
+  const auto reserved = JsonString(ScopedTool({"outer/upstream"}, "card_id",
+      R"({"name":"Nested helper","project_path":"externals/outer/"})").View(), "/text");
   ASSERT_TRUE(reserved.starts_with('{')) << reserved;
   const auto id = JsonString(reserved, "/value/id");
   ASSERT_FALSE(id.empty());
@@ -331,11 +316,8 @@ TEST_F(AgentProjectFixture, NestedScopedCreatorCannotRewriteAGraphWithHiddenCard
            put("externals/outer/tsugumi.json", json::Encode(project)),
            put("externals/outer/definitions/" + id + "/_card.json",
                R"({"type":"draft","symbol":"pencil.and.outline"})")})}});
-  model.Queue(AnthropicTool("save", "tools", Family("project", "save", args)));
-  model.Queue(AnthropicText("Refused."));
-  ASSERT_TRUE(delegated.get().Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(3));
-  EXPECT_TRUE(JsonBool(model.Requests()[2], "/messages/4/content/0/is_error"));
+  const auto denied = ScopedTool({"outer/upstream"}, "project_save", args);
+  EXPECT_EQ(denied.Code(), "permission_denied");
   const auto final = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
@@ -374,43 +356,21 @@ TEST_P(ScopedSourceOperation, SourceEditsLeaveLayoutsUntouched) {
   StartProject(
       false,
       R"({"name":"Scoped","nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"outer"}],"connections":[]}})");
-  const auto conversation = Conversation("source-only-scoped");
+  const auto conversation = Session();
   const auto snapshot = json::Object(
       json::Get(json::Object(JsonString(Inspect(conversation).View(), "/text")),
                 "value"));
   EXPECT_EQ(Read(root / "layout.bin"), FixtureLayout("{}"));
-  ModelServer model;
-  Configure(model);
+  const std::vector<std::string> allowed{"a","outer/a"};
   if (GetParam()) {
-    model.Queue(AnthropicTool(
-        "edit-root", "edit",
-        R"json({"path":"definitions/a/code.py","old_string":"print(0)","new_string":"print(1)"})json"));
-    model.Queue(AnthropicTool(
-        "edit-outer", "edit",
-        R"json({"path":"externals/outer/definitions/a/code.py","old_string":"print(0)","new_string":"print(2)"})json"));
+    EXPECT_TRUE(ScopedTool(allowed, "edit", R"json({"path":"definitions/a/code.py","old_string":"print(0)","new_string":"print(1)"})json").Code().empty());
+    EXPECT_TRUE(ScopedTool(allowed, "edit", R"json({"path":"externals/outer/definitions/a/code.py","old_string":"print(0)","new_string":"print(2)"})json").Code().empty());
   } else {
-    // The whole-document save is the project family's save action.
-    model.Queue(AnthropicTool(
-        "save", "tools",
-        Family("project", "save",
-               json::Encode(json::Members{
-                   {"base_rev", json::Get(snapshot, "rev")},
-                   {"changes",
-                    R"json([{"value_type":"PutSource","value":{"path":"definitions/a/code.py","bytes":"print(1)"}},{"value_type":"PutSource","value":{"path":"externals/outer/definitions/a/code.py","bytes":"print(2)"}}])json"}}))));
+    const auto args = json::Encode(json::Members{
+        {"base_rev", json::Get(snapshot, "rev")},
+        {"changes", R"json([{"value_type":"PutSource","value":{"path":"definitions/a/code.py","bytes":"print(1)"}},{"value_type":"PutSource","value":{"path":"externals/outer/definitions/a/code.py","bytes":"print(2)"}}])json"}});
+    EXPECT_TRUE(ScopedTool(allowed, "project_save", args).Code().empty());
   }
-  model.Queue(AnthropicText("Saved."));
-  const auto delegated = Delegate(
-      conversation,
-      R"({"tasks":[{"name":"source","instruction":"Save the supplied source edits.","read_cards":["a","outer/a"],"write_cards":["a","outer/a"],"run_cards":[]}]})",
-      "source-delegate");
-  ASSERT_TRUE(delegated.Code().empty()) << delegated.Code();
-  const size_t calls = GetParam() ? 2 : 1;
-  ASSERT_TRUE(model.WaitForRequests(calls + 1));
-  for (size_t call = 0; call < calls; ++call)
-    EXPECT_FALSE(JsonBool(model.Requests()[1 + call],
-                          "/messages/" + std::to_string(2 + 2 * call) +
-                              "/content/0/is_error"))
-        << model.Requests()[1 + call];
   for (const auto& prefix : {std::string{}, std::string{"externals/outer/"}}) {
     EXPECT_EQ(Read(root / prefix / "definitions/a/code.py"),
               prefix.empty() ? "print(1)" : "print(2)");

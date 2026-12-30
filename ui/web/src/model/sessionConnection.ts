@@ -64,7 +64,7 @@ export abstract class SessionConnection extends Observable {
   private reconnecting = false
   private environmentChange?: Promise<unknown>
   /** Hostd is restarting the environment to change its shared folders: the
-   *  window keeps the project and the chat and shows the restart as a status. */
+   *  window keeps the project and shows the restart as a status. */
   restartingEnvironment = false
   /** Last user-facing problem of an action (run refused, import failed, ...). */
   notice?: string

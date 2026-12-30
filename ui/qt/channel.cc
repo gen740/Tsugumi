@@ -1,14 +1,9 @@
-#include <QDesktopServices>
 #include <QJsonDocument>
 #include <utility>
 
 #include "session.hh"
 
 namespace tsugumi::qt {
-
-void Session::observeAccounts() {
-  if (canConnect()) accounts_.open(cli_, {"desktop", "chatgpt"});
-}
 
 void Session::observeDecisions() {
   if (canConnect() && !directory().isEmpty())
@@ -37,8 +32,6 @@ void DesktopChannel::close() {
   auto* child = std::exchange(process_, nullptr);
   if (!child) return;
   child->disconnect(this);
-  // The desktop adapter cancels its own pending sign-in on EOF, including
-  // one whose browser URL has not yet arrived.
   child->closeWriteChannel();
   if (child->state() == QProcess::NotRunning)
     child->deleteLater();
@@ -55,7 +48,7 @@ void DesktopChannel::open(const QString& cli, const QStringList& args) {
   close();
   auto* child = new QProcess(this);
   process_ = child;
-  pending_ = changed_ = browser_ = false;
+  pending_ = changed_ = false;
   connect(child, &QProcess::readyReadStandardOutput, this,
           [this, child] { read(child); });
   connect(child, &QProcess::finished, this, [this] { fail(); });
@@ -76,14 +69,12 @@ void DesktopChannel::send(const QVariantMap& data) {
     }
     // A click may coincide with a background read. Keep one explicit
     // operation and check its target against the reply before sending.
-    if (queued_.isEmpty() || data.value("action") == "cancel")
+    if (queued_.isEmpty())
       queued_ = data;
     else
       fail();
     return;
   }
-  browser_ = data.value("action") == "begin" &&
-             process_->arguments().last() == "chatgpt";
   pending_ = true;
   process_->write(
       QJsonDocument::fromVariant(data).toJson(QJsonDocument::Compact) + '\n');
@@ -100,27 +91,11 @@ void DesktopChannel::read(QProcess* child) {
         refresh_.start(150);
       continue;
     }
-    if (value.contains("url")) {
-      // No URLs or browser state enter QML, argv, settings or error text.
-      const QUrl url(value["url"].toString(), QUrl::StrictMode);
-      if (queued_.value("action") == "cancel") {
-        browser_ = false;
-        continue;
-      }
-      if (!std::exchange(browser_, false) || !url.isValid() ||
-          url.scheme() != "https" || url.host() != "auth.openai.com" ||
-          !url.userInfo().isEmpty() || url.port(443) != 443 ||
-          url.path() != "/api/accounts/authorize" ||
-          !QDesktopServices::openUrl(url))
-        return fail();
-      continue;
-    }
     pending_ = false;
     if (!queued_.isEmpty() && !value["offline"].toBool()) {
       auto next = std::exchange(queued_, {});
-      if (!next.contains("allow") ||
-          next.value("id").toString() ==
-              value["decision"].toObject()["id"].toString()) {
+      if (next.value("id").toString() ==
+          value["decision"].toObject()["id"].toString()) {
         send(next);
         continue;
       }

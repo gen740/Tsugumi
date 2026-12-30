@@ -10,7 +10,8 @@ import { ProjectSession } from '../model/session'
 import { cardState, executionActivityText, runState, StageRecord, stageRecords } from '../model/cardRunState'
 import { formatDuration, formatMillis, formatShortDuration } from '../model/format'
 import { mountTimeline, type TimelineOptions } from './dom/timeline'
-import { BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
+import { ArtifactFilesView } from './history'
+import { BOTTOM_PANELS, BOTTOM_ICONS, BOTTOM_TITLES, Workspace, WorkflowTab } from '../model/workspace'
 import { D, R, RPCFailure, s, rpcErrorText } from '../wire/rpc'
 import { buildDiagnosticText, failureText } from '../model/workerSelection'
 import { Button, download, Empty, Select } from './controls'
@@ -55,9 +56,7 @@ export function LogTimelinePanel({ workspace, session, tab }: { workspace: Works
   return (
     <div className="bottom-panel" style={{ height }}>
       <div className="vsplit-handle" onMouseDown={resize} />
-      {workspace.bottomPanel === 'terminal'
-        ? <ProjectTerminalPanel session={session} onClose={() => workspace.set('showBottom', false)} />
-        : <RunPanel workspace={workspace} session={session} tab={tab} />}
+      <RunPanel workspace={workspace} session={session} tab={tab} />
     </div>
   )
 }
@@ -67,45 +66,58 @@ function RunPanel({ workspace, session, tab }: { workspace: Workspace; session: 
   const runId = workspace.logRunId
   const selectRun = (id: string | undefined) => {
     if (workspace.logRunId === id) return
+    workspace.set('logStage', undefined)
     workspace.set('logInvocation', undefined)
     workspace.set('logRunId', id)
   }
-  const load = async () => {
+  const previousRun = useRef(session.currentRunId)
+  useEffect(() => {
     const rpc = session.rpc
     if (!rpc) return
-    const list = (await rpc.history(null, false, 50).catch(() => undefined))?.runs ?? []
-    setRuns(list)
-    const current = workspace.logRunId
-    if (!current || !list.some((r) => s(r.status!.runId) === current)) {
-      selectRun(session.currentRunId ?? (list[0] ? s(list[0].status!.runId) : undefined))
-    }
-  }
-  useEffect(() => {
-    void load()
-  }, [session.lastFinished, session.connected])
-  useEffect(() => {
     const id = session.currentRunId
-    if (id) {
-      selectRun(id)
-      void load()
-    }
-  }, [session.currentRunId])
+    if (id && previousRun.current !== id) selectRun(id)
+    previousRun.current = id
+    let active = true
+    void rpc.history(null, false, 50).then(page => {
+      if (!active) return
+      const list = page.runs
+      setRuns(list)
+      if (!workspace.logRunId) selectRun(id ?? (list[0] ? s(list[0].status!.runId) : undefined))
+    }).catch(() => { if (active) setRuns([]) })
+    return () => { active = false }
+  }, [session.lastFinished, session.rpc, session.currentRunId])
   const p = workspace.bottomPanel
-  const cards = p === 'log' ? [...session.resolution.keys()].sort() : []
+  const showCard = p === 'log' || p === 'artifacts'
+  const cards = showCard ? [...session.resolution.keys()].sort() : []
+  const options = runs.map(r => ({ value: s(r.status!.runId), label: `${formatMillis(r.status!.acceptedAt)} · ${runState(r.status!.state).label}` }))
+  if (runId && !options.some(o => o.value === runId)) options.unshift({ value: runId, label: runId })
   return (
     <>
       <div className="panel-bar">
-        <span className="label headline callout"><Icon name={BOTTOM_ICONS[p]} />{BOTTOM_TITLES[p]}</span>
-        <Select label={L('実行')} value={runId ?? ''} onChange={(v) => selectRun(v || undefined)} style={{ maxWidth: 320 }}
-          options={runs.length ? runs.map((r) => ({ value: s(r.status!.runId), label: `${formatMillis(r.status!.acceptedAt)} · ${runState(r.status!.state).label}` })) : [{ value: '', label: L('実行履歴なし') }]} />
-        {p === 'log' && (
-          <Select label="Card" value={workspace.logCard ?? ''} onChange={(v) => { workspace.set('logInvocation', undefined); workspace.set('logCard', v || undefined) }} style={{ maxWidth: 240 }}
-            options={[{ value: '', label: L('全体') }, ...cards.map((k) => ({ value: k, label: k }))]} />
+        {BOTTOM_PANELS.map(panel => <Button key={panel} small kind="borderless" iconOnly icon={BOTTOM_ICONS[panel]}
+          help={BOTTOM_TITLES[panel]} guide={panel === 'log' ? 'logs' : panel} pressed={panel === p}
+          onClick={() => {
+            if (panel === 'artifacts' && !workspace.logCard && tab.selection.size === 1) workspace.logCard = [...tab.selection][0]
+            workspace.set('bottomPanel', panel)
+          }} />)}
+        <span className="headline callout">{BOTTOM_TITLES[p]}</span>
+        {p !== 'terminal' && <Select label={L('実行')} value={runId ?? ''} onChange={(v) => selectRun(v || undefined)} style={{ maxWidth: 320 }}
+          options={options.length ? options : [{ value: '', label: L('実行履歴なし') }]} />}
+        {showCard && (
+          <Select label="Card" value={workspace.logCard ?? ''} onChange={(v) => {
+            workspace.logStage = workspace.logInvocation = undefined
+            workspace.set('logCard', v || undefined)
+          }} style={{ maxWidth: 240 }}
+            options={[{ value: '', label: p === 'log' ? L('全体') : L('Card を選択してください') }, ...cards.map(k => ({ value: k, label: k }))]} />
         )}
         <span className="spacer" />
-        <Button kind="borderless" small iconOnly icon="xmark" help={L('閉じる（下部のアイコンでも開閉できます）')} onClick={() => workspace.set('showBottom', false)} />
+        <Button kind="borderless" small iconOnly icon="xmark" help={L('閉じる')} onClick={() => workspace.set('showBottom', false)} />
       </div>
-      {p === 'log' ? (
+      {p === 'terminal' ? <ProjectTerminalPanel session={session} />
+        : p === 'artifacts' ? (workspace.logCard && runId
+          ? <ArtifactFilesView key={runId + '/' + workspace.logCard} session={session} runId={runId} cardKey={workspace.logCard} />
+          : <Empty title={runId ? L('Card を選択してください') : L('実行履歴はありません')} icon="shippingbox" />)
+        : p === 'log' ? (
         runId && workspace.logCard ? (
           <StageLogView session={session} runId={runId} card={path(workspace.logCard)} invocation={workspace.logInvocation} focus={workspace.logStage} />
         ) : runId ? (
@@ -119,7 +131,7 @@ function RunPanel({ workspace, session, tab }: { workspace: Workspace; session: 
           onSelect={(k, invocation) => {
             tab.enter(path(k).slice(0, -1))
             tab.setSelection([k])
-            workspace.showLog(k, undefined, invocation, invocation !== undefined ? runId : undefined)
+            workspace.showLog(k, undefined, invocation, runId)
           }} />
       )}
     </>

@@ -9,6 +9,7 @@ struct CanvasWorkspace: View {
   let session: ProjectSession
   @Bindable var tab: WorkflowTab
   let showsCardViews: Bool
+  @State private var displayedZoom: Double?
   @State private var bottomControlsHeight: CGFloat = 0
   @State private var topControlsHeight: CGFloat = 0
 
@@ -19,7 +20,8 @@ struct CanvasWorkspace: View {
     // canvas shows there but is not panned from there.
     ZStack {
       GraphCanvas(workspace: workspace, session: session, tab: tab, showsCardViews: showsCardViews,
-                  topControlsHeight: topControlsHeight, bottomControlsHeight: bottomControlsHeight)
+                  topControlsHeight: topControlsHeight, bottomControlsHeight: bottomControlsHeight,
+                  onZoom: { displayedZoom = $0 })
         .ignoresSafeArea(.container, edges: .top)
       Color.clear
         .overlay(alignment: .topTrailing) {
@@ -74,21 +76,25 @@ struct CanvasWorkspace: View {
   }
 
   private var viewControls: some View {
-    let zoom = session.cameras[key(tab.scope)]?.zoom ?? 1
-    return HStack(spacing: 2) {
-      Text("\(Int((zoom * 100).rounded()))%").monospacedDigit().frame(minWidth: 42)
-      Button { Task { await session.arrange(tab.scope) } } label: { Image(systemName: "rectangle.grid.2x2") }
-        .help("整列（配置だけを変更）")
-    }
-    .buttonStyle(.borderless)
-    .padding(.horizontal, 10).padding(.vertical, 5)
-    .background(.regularMaterial, in: Capsule())
-    .guideTarget("view", radius: 14)
+    let zoom = displayedZoom ?? 1
+    return Text("\(Int((zoom * 100).rounded()))%").monospacedDigit().frame(minWidth: 42)
+      .padding(.horizontal, 10).padding(.vertical, 5)
+      .background(.regularMaterial, in: Capsule())
+      .opacity(displayedZoom == nil ? 0 : 1)
+      .allowsHitTesting(false)
+      .accessibilityHidden(displayedZoom == nil)
+      .task(id: displayedZoom) {
+        guard displayedZoom != nil else { return }
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        displayedZoom = nil
+      }
+      .guideTarget("view", radius: 14)
   }
 }
 
 /// The project's title and where the canvas is (Card in Card), in one place.
 struct CanvasBreadcrumbs: View {
+  let workspace: Workspace
   let session: ProjectSession
   @Bindable var tab: WorkflowTab
 
@@ -99,7 +105,7 @@ struct CanvasBreadcrumbs: View {
           .buttonStyle(.borderless)
           .help("戻る")
       }
-      Button { tab.enter([]) } label: {
+      Button { if tab.scope.isEmpty { workspace.showSidebar.toggle() } else { tab.enter([]) } } label: {
         // The whole name when it fits; cut in the middle only when it does not.
         ViewThatFits(in: .horizontal) {
           Text(session.scopeName([])).fontWeight(.semibold).fixedSize()
@@ -111,6 +117,10 @@ struct CanvasBreadcrumbs: View {
       }
         .buttonStyle(.plain)
         .help(session.identity.url.path)
+      if tab.scope.isEmpty {
+        Button { workspace.showSidebar.toggle() } label: { Image(systemName: "chevron.down").font(.caption2) }
+          .buttonStyle(.borderless).accessibilityLabel("Card を検索（名前・説明）")
+      }
       ForEach(Array(tab.scope.enumerated()), id: \.offset) { i, _ in
         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
         Button { tab.enter(Array(tab.scope.prefix(i + 1))) } label: {
@@ -262,32 +272,13 @@ private struct CardViewDragHandle: NSViewRepresentable {
   }
 }
 
-struct ChatToggle: View {
-  let open: Bool
-  let action: () -> Void
-  @Environment(GuideStage.self) private var stage: GuideStage?
-  @State private var guideFrame = CGRect.zero
-
-  var body: some View {
-    Button(action: action) { Image(systemName: "bubble.left.and.text.bubble.right") }
-      .help(open ? "チャットを閉じる（\(AppPreferences.shared.shortcut(.toggleChat).label)）"
-                 : "チャットを開く（\(AppPreferences.shared.shortcut(.toggleChat).label)）")
-      .accessibilityLabel(open ? "チャットを閉じる" : "チャットを開く")
-      .guideTarget("chat", radius: open ? 8 : TopStrip.capsuleHeight / 2)
-      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-        guideFrame = frame
-        stage?.corner = frame
-      }
-      .onDisappear { if stage?.corner == guideFrame { stage?.corner = .zero } }
-  }
-}
-
 /// The run's state and its elapsed time. A run starts and stops from the start
 /// Card's button and the Workflow menu (⌘R, ⌘.). Per-Card counts and details
 /// are on the Cards, in the history and on the timeline (a share of finished
 /// Cards says nothing about a run with loops, so there is no progress bar).
 struct CanvasRunControl: View {
   let session: ProjectSession
+  var openResults: () -> Void = {}
   /// Shown as running: from the start, and for a moment after a quick run,
   /// so a short run reads as one step instead of a flicker.
   @State private var shownActive = false
@@ -299,19 +290,27 @@ struct CanvasRunControl: View {
     let label = session.stopRequested ? String(localized: "停止を要求中")
       : (shownActive && !session.runActive ? Tsugumi_Data_RunState.running.label : state.label)
     HStack(spacing: 8) {
-      HStack(spacing: 6) {
-        if state == .preparing, let activity {
-          Text(activity).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
-        }
-        RunStateIndicator(active: shownActive, waiting: session.runActive && session.runOnlyWaits, state: state)
-        SwiftUI.TimelineView(.periodic(from: .now, by: session.runActive ? 0.03 : 1)) { _ in
-          Text(elapsed).monospacedDigit().foregroundStyle(.secondary).fixedSize()
-        }
+      Button(action: openResults) {
+        HStack(spacing: 6) {
+          if state == .preparing, let activity {
+            Text(activity).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220)
+          }
+          RunStateIndicator(active: shownActive, waiting: session.runActive && session.runOnlyWaits, state: state)
+          SwiftUI.TimelineView(.periodic(from: .now, by: session.runActive ? 0.03 : 1)) { _ in
+            Text(elapsed).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+          }
+          if let status = session.runStatus {
+            if status.partialRun { Text("実験モード") }
+            if status.usesPartialResult { Text("再利用あり") }
+          }
+          Image(systemName: "chevron.down").font(.caption2)
+        }.lineLimit(1)
       }
+      .buttonStyle(.plain)
       .help(label + (shownActive && !session.stopRequested ? activity.map { " · " + $0 } ?? "" : ""))
       .accessibilityElement(children: .combine)
-      .accessibilityLabel(label)
-      .accessibilityValue(elapsed)
+      .accessibilityLabel(Text("実行結果"))
+      .accessibilityValue(([label, elapsed] + [runMark(session.runStatus)].compactMap { $0 }).joined(separator: " · "))
       Button { session.reuseWorkflowOutputs.toggle() } label: {
         Group {
           if session.reuseWorkflowOutputs {
@@ -435,30 +434,22 @@ struct RunStateIndicator: View {
   }
 }
 
-/// Shown when the current scope has Draft Cards: generate them with the chat.
-/// Shown when Cards of the current scope have open comments: the selected ones
-/// (or all of them) go to the chat.
+/// Offer the selected Cards with open requests, or all eligible Cards in the scope.
 struct CanvasCommentControls: View {
-  @Environment(AppModel.self) private var model
   @Bindable var workspace: Workspace
   let session: ProjectSession
   let tab: WorkflowTab
 
   var body: some View {
-    let cards = session.cardsWithOpenComments(in: tab.scope)
+    let cards = McpHandoff.targets(.comments, session: session, tab: tab)
     if !cards.isEmpty {
-      let chosen = cards.filter { tab.selection.contains($0) }
-      let asked = chosen.isEmpty ? cards : chosen
-      let count = asked.reduce(0) { $0 + session.changeRequests($1).count }
+      let count = cards.reduce(0) { $0 + session.changeRequests($1).count }
       Button {
-        workspace.showChat = true
-        model.chat(for: session).generateFromComments(scope: tab.scope, cards: asked)
-      } label: { Label("コメントから生成（\(count)）", systemImage: "bubble.left") }
+        workspace.handoff = McpHandoff(.comments, session: session, tab: tab)
+      } label: { Label("コメントの反映を依頼（\(count)）", systemImage: "bubble.left") }
         .guideTarget("from_comments")
-        .disabled(session.dirty || !session.connected || model.chat(for: session).busy)
-        .help(session.dirty ? "先に変更を保存してください" :
-                chosen.isEmpty ? "この階層の Card の未解決のコメントに従って、チャットで Card を書き換えます（コメントが求めれば Card を足します）。進捗はチャットに表示されます。"
-                : "選択した Card の未解決のコメントに従って、チャットで Card を書き換えます（コメントが求めれば Card を足します）。進捗はチャットに表示されます。")
+        .disabled(session.dirty || !session.connected)
+        .help(session.dirty ? "先に変更を保存してください" : "未解決のコメントを反映する依頼文を作ります。")
         .font(.callout)
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(.regularMaterial, in: Capsule())
@@ -467,23 +458,18 @@ struct CanvasCommentControls: View {
 }
 
 struct CanvasDraftControls: View {
-  @Environment(AppModel.self) private var model
   @Bindable var workspace: Workspace
   let session: ProjectSession
   let tab: WorkflowTab
 
   var body: some View {
-    let drafts = session.cards(in: tab.scope).compactMap { $0["id"]?.string }.map { key(tab.scope + [$0]) }
-      .filter { session.kind($0) == .draft }
-    if !drafts.isEmpty {
+    if !McpHandoff.targets(.draft, session: session, tab: tab).isEmpty {
       Button {
-        workspace.showChat = true
-        model.chat(for: session).generateDrafts(scope: tab.scope, cards: drafts)
-      } label: { Label("Card を生成", systemImage: "wand.and.stars") }
+        workspace.handoff = McpHandoff(.draft, session: session, tab: tab)
+      } label: { Label("Draft の実装を依頼…", systemImage: "doc.on.clipboard") }
         .guideTarget("generate")
-        .disabled(session.dirty || !session.connected || session.runActive || model.chat(for: session).busy)
-        .help(session.dirty ? "先に変更を保存してください（配線と Draft の内容を確定してから生成します）" :
-                "この階層の Draft をチャットで実装します。進捗はチャットに表示されます。")
+        .disabled(session.dirty || !session.connected || session.runActive)
+        .help(session.dirty ? "先に変更を保存してください" : "Draft を実装する依頼文を作ります。")
         .font(.callout)
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(.regularMaterial, in: Capsule())

@@ -20,7 +20,15 @@ struct WorkflowRef: Codable, Hashable {
 
 enum CardEditorCategory: String, Codable, CaseIterable, Identifiable {
   // In the sidebar's order. The Nix definition is edited in Source.
-  case general, source, ports, log, dependencies, executions, artifacts, notes
+  case general, source, dependencies, ports, executions, log, artifacts, notes
+  var section: Self {
+    switch self {
+    case .dependencies: return .source
+    case .log, .artifacts: return .executions
+    default: return self
+    }
+  }
+  var sectionTitle: String { self == .executions ? String(localized: "実行結果") : title }
   var id: String { rawValue }
 
   var title: String {
@@ -31,7 +39,7 @@ enum CardEditorCategory: String, Codable, CaseIterable, Identifiable {
     case .log: return String(localized: "ログ")
     case .dependencies: return String(localized: "依存")
     case .executions: return String(localized: "実行履歴")
-    case .artifacts: return "Artifacts"
+    case .artifacts: return String(localized: "成果物")
     case .notes: return String(localized: "コメント")
     }
   }
@@ -108,12 +116,13 @@ final class WorkflowTab: Identifiable {
 }
 
 enum BottomPanel: String, CaseIterable, Identifiable {
-  case log, timeline, terminal
+  case timeline, log, artifacts, terminal
   var id: String { rawValue }
   var title: String {
     switch self {
     case .log: return String(localized: "ログ")
     case .timeline: return String(localized: "タイムライン")
+    case .artifacts: return String(localized: "成果物")
     case .terminal: return String(localized: "ターミナル")
     }
   }
@@ -121,6 +130,7 @@ enum BottomPanel: String, CaseIterable, Identifiable {
     switch self {
     case .log: return "text.alignleft"
     case .timeline: return "chart.bar.xaxis"
+    case .artifacts: return "shippingbox"
     case .terminal: return "terminal"
     }
   }
@@ -156,10 +166,11 @@ final class Workspace {
   var unsavedReason: String?
   var tabs: [WorkflowTab] = []
   var activeTab: UUID?
-  var showChat = true
-  var showSidebar = true
+  var showMcpActivity = false
+  var handoff: McpHandoff?
+  var showSidebar = false
   var showBottom = false
-  var bottomPanel: BottomPanel = .log
+  var bottomPanel: BottomPanel = .timeline
   /// Log filter chosen from elsewhere (an issue, a Card menu, a stage icon).
   var logCard: CardKey?
   var logRunId: String?
@@ -173,8 +184,12 @@ final class Workspace {
 
   func open(_ s: ProjectSession) {
     if session !== s {
+      handoff = nil
+      showMcpActivity = false
       logRunId = nil
       logInvocation = nil
+      logCard = nil
+      logStage = nil
     }
     session = s
     let tab = WorkflowTab(scope: s.initialScope, selection: s.initialSelection)
@@ -184,6 +199,8 @@ final class Workspace {
 
   func close() {
     session = nil
+    handoff = nil
+    showMcpActivity = false
     tabs = []
     activeTab = nil
   }
