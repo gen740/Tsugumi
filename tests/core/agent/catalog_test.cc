@@ -370,10 +370,21 @@ TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
   EXPECT_EQ(catalog.FamilyTool("project", "add_note", ModelRole::Main),
             "add_note");
   std::vector<std::string> scoped;
-  for (const auto& spec : catalog.ModelSpecs(ModelRole::ScopedHelper))
+  for (const auto& spec : catalog.ModelSpecs(ModelRole::ScopedHelper)) {
     scoped.push_back(spec.name);
+    if (spec.name == "read") {
+      for (const auto* path : {"artifact:", "result:", "/attached/"})
+        EXPECT_FALSE(spec.input_schema.contains(path)) << path;
+      EXPECT_TRUE(spec.input_schema.contains("run:"));
+    }
+  }
   EXPECT_TRUE(std::ranges::contains(scoped, "read"));
   EXPECT_TRUE(std::ranges::contains(scoped, "edit"));
+  EXPECT_FALSE(std::ranges::contains(scoped, "project_shell"));
+  for (const auto* blocked : {"project_shell", "project_copy",
+                              "attached_folder_read", "tool_result_read",
+                              "artifact_read"})
+    EXPECT_FALSE(catalog.Allows(blocked, ModelRole::ScopedHelper)) << blocked;
   EXPECT_THROW(catalog.FamilyTool("project", "add_note", ModelRole::ScopedHelper),
                host::Failure);
 }

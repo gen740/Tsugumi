@@ -63,8 +63,9 @@ import Testing
         let actual = try request(encoded), expected = try request(golden)
         #expect(actual.type == expected.type, "\(method)")
         switch (actual.value, expected.value) {
-        case let (a as Tsugumi_Agent_CallIdRequestT, b as Tsugumi_Agent_CallIdRequestT):
+        case let (a as Tsugumi_Agent_EventsRequestT, b as Tsugumi_Agent_EventsRequestT):
           #expect(a.conversationId == b.conversationId)
+          #expect(a.afterSeq == b.afterSeq && a.limit == b.limit)
         case let (a as Tsugumi_Agent_HandoffRequestT, b as Tsugumi_Agent_HandoffRequestT):
           #expect(a.projectId == b.projectId)
           #expect(a.kind == b.kind)

@@ -3,7 +3,6 @@
 #include "tsugumi/protocol/agent_generated.h"
 
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <stop_token>
@@ -27,10 +26,8 @@
 namespace tsugumi::host {
 class Settings;
 struct DemoReferences;
-}  // namespace tsugumi::host
-namespace tsugumi::host {
 struct Decisions;
-}
+}  // namespace tsugumi::host
 namespace tsugumi::agent {
 // The project's files tsugumi.json lists in trackedPaths, apart from the
 // areas a shell command saves (tsugumi.json, definitions/, externals/) and
@@ -44,35 +41,17 @@ inline constexpr uint64_t kMaxRunWaitSeconds = 1800;
 inline constexpr size_t kFailedCardsShown = 5;
 inline constexpr size_t kFinishedCardsShown = 32;
 inline constexpr uint32_t kFailedLogTailBytes = 2048;
-// What a project tool call needs from the conversation that made it: its
-// receipt, read before and written as the call proceeds, and the resources it
-// reached. The host's executor reaches the conversation only through these.
-struct CallRecord {
-  std::function<std::optional<StoredReceipt>()> receipt;
-  std::function<void(const StoredReceipt&)> put;
-  std::function<void(const std::string&)> remember;
-};
+// Borrowed for one synchronous call. The MCP session owns the Card scope.
 struct ProjectToolCall {
-  std::string conversation;
-  std::string project;
-  ModelRole role = ModelRole::Main;
-  ToolCall call;  // resolved for the role
-  json::Members args;
-  bool wait = false;
-  // A helper's scope, opened with Tools::OpenScope; empty for none.
-  std::string scope;
+  const std::string& session;
+  const std::string& project;
+  const ToolCall& call;
+  json::Members& args;
+  const std::string& digest;  // Empty for a read without a durable receipt.
 };
-struct ProjectToolOutcome {
-  ToolResult output;
-  std::string result;     // the reply before the model's projection
-  bool receipt = false;   // complete the call's receipt with this result
-  bool cached = false;    // the receipt already held the result
-};
-// The host's tool executor: project tools, approvals, Card scopes, file
-// staging and model-facing results. It reaches a conversation only through
-// the CallRecord of a call; the conversation's side is ToolDispatch.
 struct Tools {
   struct Dependencies {
+    std::function<std::string(std::string)> scrub;
     std::filesystem::path host_templates = {};
     std::function<Tsugumi::Host::ViewWindowsT(const std::string&)> view_windows;
     std::function<Tsugumi::Host::ViewActionResultT(
@@ -115,23 +94,18 @@ struct Tools {
                    const std::string& arguments, std::stop_token stop = {},
                    const host::SaveBase* inspected = nullptr,
                    bool complete_graph = false) -> std::string;
-  auto FileOperation(const std::string& conversation,
-                     const std::string& project, const std::string& name,
-                     json::Members& args, const std::string& operation,
-                     HelperScope* boundary, std::stop_token stop,
-                     std::vector<std::string>& resources) -> std::string;
+  auto FileOperation(const std::string& session, const std::string& project,
+                     const std::string& name, json::Members& args,
+                     const std::string& operation, std::stop_token stop)
+      -> std::string;
   auto RawProjectCall(const std::string& project, const std::string& name,
                       const std::string& arguments, std::stop_token stop = {},
                       std::string* raw = nullptr) -> std::string;
-  auto Prefetch(const ProjectToolCall& request, const CallRecord& record,
-                const std::string& digest, const std::string& operation,
-                std::stop_token stop) -> std::string;
-  auto ApproveOperation(const std::string& project,
-                        const std::string& conversation, const ToolCall& call,
-                        const std::string& digest, bool wait,
-                        std::stop_token stop,
+  auto Prefetch(const ProjectToolCall& request,
+                const std::string& operation, std::stop_token stop) -> std::string;
+  auto ApproveOperation(const ProjectToolCall& request,
                         const std::vector<std::string>& permissions,
-                        const CallRecord& record) -> void;
+                        std::stop_token stop) -> void;
   auto HelperReader(const std::string& project, std::stop_token stop,
                     const std::string& revision = {},
                     const host::SaveBase* inspected = nullptr)
@@ -141,20 +115,8 @@ struct Tools {
   /** A failed run's result with its failed Cards and their log tails. */
   auto WithRunCards(const std::string& project, std::string result,
                        std::stop_token stop) -> std::string;
-  // A helper's Card scope is the host's: opened when the helper starts, with
-  // the results of its completed receipts, and closed when it ends.
-  auto OpenScope(const std::string& conversation, const std::string& project,
-                 const std::string& identity,
-                 const Tsugumi::Agent::HelperScopeT& cards,
-                 const std::vector<std::string>& completed)
-      -> std::shared_ptr<HelperScope>;
-  auto CloseScope(const std::string& conversation,
-                  const std::string& identity) -> void;
-  auto FindScope(const std::string& conversation, const std::string& identity)
-      -> std::shared_ptr<HelperScope>;
-  // Runs a project tool in the host. Touches no conversation records.
-  auto RunProjectTool(const ProjectToolCall& request, const CallRecord& record,
-                      std::stop_token stop) -> ProjectToolOutcome;
+  auto RunProjectTool(const ProjectToolCall& request, HelperScope* boundary,
+                      std::stop_token stop) -> ToolResult;
 
   std::recursive_mutex& mutex;
   sql::Db& db;
@@ -165,7 +127,5 @@ struct Tools {
   host::Decisions& decisions;
   Dependencies dependencies;
   Catalog catalog;
-  std::map<std::pair<std::string, std::string>, std::shared_ptr<HelperScope>>
-      scopes;
 };
 }  // namespace tsugumi::agent

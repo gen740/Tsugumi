@@ -83,9 +83,8 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   host::HostStore store(directory.path);
   host::StateGate gate;
   host::ProjectRegistry registry(gate, store.db);
-  bool stopping = false;
-  host::Decisions decisions(gate, store.db, registry, stopping,
-                            {[](const auto&, const auto&) {}});
+  host::Decisions decisions{store.db, registry,
+                            [](const auto&, const auto&) {}};
   std::lock_guard lock(gate.mutex);
   Tsugumi::HostState::OperationApprovalT approval;
   approval.project = "project";
@@ -93,23 +92,21 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   approval.permissions = {"network fetch"};
   approval.tool = "old request";
   for (int i = 0; i < 501; ++i)
-    decisions.Request("project", "conversation", std::to_string(i), "digest",
-                      approval);
+    decisions.Request("session", std::to_string(i), approval);
   store.db.exec("UPDATE decisions SET state='allowed'");
   approval.tool.assign(480 * 1024, 'p');
   for (int i = 0; i < 40; ++i) {
-    const auto decision = decisions.Request("project", "conversation",
+    const auto decision = decisions.Request("session",
                                             "large-call-" + std::to_string(i),
-                                            "digest", approval);
+                                            approval);
     if (i == 0) {
       auto answer =
           store.db.prepare("UPDATE decisions SET state='allowed' WHERE id=?");
-      answer.bind(1, decision.id).run();
+      answer.bind(1, decision).run();
     }
   }
   approval.tool = "preview";
-  const auto recent = decisions.Request("project", "conversation",
-                                        "operation-call", "digest", approval);
+  const auto recent = decisions.Request("session", "operation-call", approval);
   const auto list = [&](A::DecisionListRequestT value) {
     flatbuffers::FlatBufferBuilder b;
     const auto request =
@@ -150,10 +147,10 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
     } while (filter.cursor);
     EXPECT_GT(pages, 1u);
     EXPECT_EQ(ids.size(), pending_only ? 40u : 542u);
-    EXPECT_TRUE(ids.contains(recent.id));
+    EXPECT_TRUE(ids.contains(recent));
   }
   A::DecisionListRequestT filter;
-  filter.request_id = recent.id;
+  filter.request_id = recent;
   const auto exact = list(filter);
   const auto* listed = parse(exact);
   ASSERT_EQ(listed->decisions()->size(), 1u);
@@ -162,17 +159,41 @@ TEST(HostComponents, LargeApprovalListsPageWithinTheRpcFrame) {
   const auto global = list({});
   EXPECT_NE(parse(global)->next_cursor(), 0);
   // What waits is named for an agent without a UI.
-  std::unique_lock wait(gate.mutex);
   try {
-    decisions.Wait(wait, recent.id, false, {});
-    ADD_FAILURE() << "A pending decision did not wait";
+    decisions.Claim(recent);
+    ADD_FAILURE() << "A pending decision was claimed";
   } catch (const host::Failure& failure) {
     EXPECT_EQ(failure.code, Tsugumi::Service::FailureCode::decision_required);
-    EXPECT_EQ(failure.request_id, recent.id);
+    EXPECT_EQ(failure.request_id, recent);
     EXPECT_TRUE(
         std::string(failure.what()).contains("approval in Tsugumi: preview"))
         << failure.what();
   }
+}
+
+TEST(HostComponents, OnlyAnIdenticalRetryCanClaimAnApprovalOnce) {
+  TemporaryDirectory directory;
+  host::HostStore store(directory.path);
+  host::StateGate gate;
+  host::ProjectRegistry registry(gate, store.db);
+  std::lock_guard lock(gate.mutex);
+  int notifications = 0;
+  host::Decisions decisions{store.db, registry,
+                            [&](const auto&, const auto&) { ++notifications; }};
+  Tsugumi::HostState::OperationApprovalT approval;
+  approval.tool = "project_save";
+  approval.project = "project";
+  approval.arguments_digest = "digest";
+  approval.permissions = {"network fetch"};
+  const auto id = decisions.Request("session", "call", approval);
+  EXPECT_THROW(decisions.Claim(id), host::Failure);
+  store.db.exec("UPDATE decisions SET state='allowed'");
+  EXPECT_EQ(decisions.Request("session", "call", approval), id);
+  approval.permissions.push_back("host_folder_read fetch data");
+  EXPECT_THROW(decisions.Request("session", "call", approval), host::Failure);
+  EXPECT_EQ(notifications, 1);
+  EXPECT_NO_THROW(decisions.Claim(id));
+  EXPECT_THROW(decisions.Claim(id), host::Failure);
 }
 
 TEST(HostComponents, DecisionSummaryNamesWhatWaits) {
@@ -288,7 +309,7 @@ TEST(HostComponents, RegistryReplacesCanonicalPathAtRegistration) {
   const auto alias = directory.path / "alias";
   std::filesystem::create_directory_symlink(root, alias);
   register_project("new", alias);
-  EXPECT_EQ(restored.Locations(), std::vector<std::string>{"new"});
+  EXPECT_FALSE(restored.Location("old").has_value());
   EXPECT_EQ(restored.Root("new"), std::filesystem::canonical(root));
   EXPECT_THROW(restored.Lookup("old"), host::Failure);
 }

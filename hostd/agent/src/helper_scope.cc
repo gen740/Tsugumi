@@ -150,12 +150,10 @@ auto Set(const std::unique_ptr<Cards>& cards, const std::string& field)
 }
 }  // namespace
 
-HelperScope::HelperScope(const Tsugumi::Agent::HelperScopeT& cards,
-                         std::string scratch_identity)
+HelperScope::HelperScope(const Tsugumi::Agent::HelperScopeT& cards)
     : reads_(Set(cards.read_cards, "read_cards")),
       writes_(Set(cards.write_cards, "write_cards")),
-      runs_(Set(cards.run_cards, "run_cards")),
-      scratch_identity_(std::move(scratch_identity)) {}
+      runs_(Set(cards.run_cards, "run_cards")) {}
 
 auto HelperScope::Require(const std::string& card, bool writing) const -> void {
   if (!(writing ? writes_ : reads_).contains(card))
@@ -682,10 +680,6 @@ auto HelperScope::CheckSourceChange(const Tsugumi::HostSave::SaveValueUnion& v,
 auto HelperScope::Check(const std::string& tool, const json::Members& args,
                         const Reader& read) const -> void {
   if (!widened_) return Reading(read).Check(tool, args, read);
-  if (tool == "project_copy" || tool == "project_shell" ||
-      tool == "attached_folder_read")
-    return;  // Tools::FileOperation checks each materialized
-             // source/destination.
   if (tool == "project_inspect" || tool == "output_types" ||
       tool == "project_file_format")
     return;

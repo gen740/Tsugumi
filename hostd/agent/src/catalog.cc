@@ -58,8 +58,7 @@ auto Name(std::string name) -> std::string {
   return out;
 }
 
-// Shared JSON keeps readable indentation on disk. Provider request builders
-// embed schemas verbatim, so remove formatting outside JSON strings once here.
+// MCP embeds schemas verbatim. Strip indentation once when loading them.
 auto CompactSchema(std::string_view raw) -> std::string {
   std::string out;
   bool quoted = false, escaped = false;
@@ -796,7 +795,7 @@ Catalog::Catalog() {
       const auto name = tool->name()->str();
       if (Find(name)) throw std::runtime_error("duplicate host tool: " + name);
       tools_.push_back({{name, tool->description()->str(),
-                         CompactSchema(SharedToolSchema(name))},
+                         SharedToolSchema(name)},
                         name,
                         false,
                         tool->mutating(),
@@ -804,42 +803,6 @@ Catalog::Catalog() {
     }
   for (auto& tool : tools_)
     tool.spec.input_schema = CompactSchema(tool.spec.input_schema);
-  const std::vector<std::string> editing{
-      "project_edit",         "project_connect", "project_make_subgraph",
-      "project_layout",       "project_delete_cards", "project_copy",
-      "project_save"};
-  auto rank = [&](const CatalogTool& tool) {
-    return std::find(editing.begin(), editing.end(), tool.spec.name) -
-           editing.begin();
-  };
-  std::stable_sort(tools_.begin(), tools_.end(),
-                   [&](const auto& a, const auto& b) {
-                     const auto ar = rank(a), br = rank(b);
-                     if (ar == static_cast<decltype(ar)>(editing.size()))
-                       return br != static_cast<decltype(br)>(editing.size());
-                     if (br == static_cast<decltype(br)>(editing.size()))
-                       return false;
-                     return ar < br;
-                   });
-}
-
-auto Catalog::AllSpecs() const -> std::vector<ToolSpec> {
-  std::vector<ToolSpec> specs;
-  for (const auto& tool : tools()) specs.push_back(tool.spec);
-  specs.push_back(
-      {"demo_list",
-       "List bundled demos with their paths, names and descriptions.",
-       R"({"type":"object","properties":{},"additionalProperties":false})"});
-  specs.push_back(
-      {"demo_read",
-       "Read a bundled demo file by its path relative to the demos folder.",
-       R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
-  specs.push_back(
-      {"reference_read",
-       "Read a bundled reference by file name.",
-       R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
-  for (auto& spec : specs) spec.input_schema = CompactSchema(spec.input_schema);
-  return specs;
 }
 
 namespace {
@@ -853,16 +816,19 @@ auto ContainsName(
 }
 // The families by name, as the model sees them: sorted, with their actions
 // sorted.
-auto Families() -> std::map<std::string, std::map<std::string, std::string>> {
-  std::map<std::string, std::map<std::string, std::string>> out;
-  if (const auto* families = SharedCatalog().modelTools()->families())
-    for (const auto* family : *families) {
-      auto& actions = out[family->name()->str()];
-      if (family->actions())
-        for (const auto* action : *family->actions())
-          actions[action->name()->str()] = action->tool()->str();
-    }
-  return out;
+auto Families() -> const auto& {
+  static const auto index = [] {
+    std::map<std::string, std::map<std::string, std::string>> out;
+    if (const auto* families = SharedCatalog().modelTools()->families())
+      for (const auto* family : *families) {
+        auto& actions = out[family->name()->str()];
+        if (family->actions())
+          for (const auto* action : *family->actions())
+            actions[action->name()->str()] = action->tool()->str();
+      }
+    return out;
+  }();
+  return index;
 }
 }  // namespace
 
@@ -874,27 +840,23 @@ auto Catalog::Allows(std::string_view name, ModelRole role) const -> bool {
 
 auto Catalog::FamilySpecs(std::string_view family, ModelRole role) const
     -> std::vector<ToolSpec> {
-  const auto families = Families();
+  const auto& families = Families();
   const auto found = families.find(std::string(family));
   if (found == families.end())
     throw host::Failure(FailureCode::invalid_request, "Unknown tool family");
-  const auto all = AllSpecs();
   std::vector<ToolSpec> result;
   for (const auto& [action, name] : found->second) {
     if (!Allows(name, role)) continue;
-    const auto spec =
-        std::find_if(all.begin(), all.end(),
-                     [&](const auto& tool) { return tool.name == name; });
-    if (spec == all.end())
-      throw std::runtime_error("Unknown family tool: " + name);
-    result.push_back({action, spec->description, spec->input_schema});
+    const auto* tool = Find(name);
+    if (!tool) throw std::runtime_error("Unknown family tool: " + name);
+    result.push_back({action, tool->spec.description, tool->spec.input_schema});
   }
   return result;
 }
 
 auto Catalog::FamilyTool(std::string_view family, std::string_view action,
                          ModelRole role) const -> std::string {
-  const auto families = Families();
+  const auto& families = Families();
   const auto actions = families.find(std::string(family));
   if (actions == families.end())
     throw host::Failure(FailureCode::invalid_request,
@@ -1041,32 +1003,34 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
 
 auto Catalog::ModelSpecs(ModelRole role) const
     -> std::vector<ToolSpec> {
-  const auto all = AllSpecs();
   std::vector<ToolSpec> result;
   for (const auto* entry : *SharedCatalog().modelTools()->core()) {
     const auto name = entry->str();
     if (!Allows(name, role)) continue;
-    const auto found =
-        std::find_if(all.begin(), all.end(),
-                     [&](const auto& tool) { return tool.name == name; });
-    if (found == all.end())
-      throw std::runtime_error("Unknown core tool: " + name);
-    result.push_back(*found);
+    const auto* tool = Find(name);
+    if (!tool) throw std::runtime_error("Unknown core tool: " + name);
+    auto& spec = result.emplace_back(tool->spec);
+    if (role == ModelRole::ScopedHelper && name == "read") {
+      spec.description = "Read an assigned Card file, its run record or log, "
+                         "a demo or a bundled reference.";
+      auto schema = json::Object(spec.input_schema);
+      auto properties = json::Object(schema.at("properties"));
+      properties["path"] =
+          R"({"type":"string","description":"Relative Card file, run:<id>/<card>[#<n>][.log|.build], demo:[<path>] or reference:<name>.md."})";
+      schema["properties"] = json::Encode(properties);
+      spec.input_schema = json::Encode(schema);
+    }
   }
   std::vector<std::string> families;
   std::string family_index;
   for (const auto& [family, actions] : Families()) {
-    (void)actions;
-    const auto specs = FamilySpecs(family, role);
-    if (specs.empty()) continue;
+    std::string names;
+    for (const auto& [action, target] : actions)
+      if (Allows(target, role)) names += (names.empty() ? "" : ",") + action;
+    if (names.empty()) continue;
     families.push_back(json::Quote(family));
     if (!family_index.empty()) family_index += ' ';
-    family_index += family + "(";
-    for (size_t i = 0; i < specs.size(); ++i) {
-      if (i) family_index += ',';
-      family_index += specs[i].name;
-    }
-    family_index += ")";
+    family_index += family + "(" + names + ")";
   }
   const auto schema = json::Encode(json::Members{
       {"type", json::Quote("object")},
@@ -1086,12 +1050,6 @@ auto Catalog::ModelSpecs(ModelRole role) const
       schema};
   if (!families.empty()) result.push_back(index);
   return result;
-}
-
-auto Catalog::Offered(std::string_view name, ModelRole role) const -> bool {
-  return std::ranges::any_of(ModelSpecs(role), [&](const ToolSpec& spec) {
-    return spec.name == name;
-  });
 }
 
 auto Catalog::Find(std::string_view name) const -> const CatalogTool* {

@@ -13,7 +13,6 @@ namespace tsugumi::agent {
 // scoped ownership and a bounded activity stream for the project UI.
 struct ToolDispatch {
   Tools& tools;
-  std::function<std::string(std::string)> scrub;
   std::function<void(const std::string&, Tsugumi::Agent::EventT)> event;
 
   auto Handle(const RequestIn& request, bool human,
@@ -35,7 +34,7 @@ struct ToolDispatch {
   uint64_t sequence_ = 0;
 
  public:
-  ToolDispatch(Tools& executor, decltype(scrub) clean, decltype(event) publish)
-      : tools(executor), scrub(std::move(clean)), event(std::move(publish)) {}
+  ToolDispatch(Tools& executor, decltype(event) publish)
+      : tools(executor), event(std::move(publish)) {}
 };
 }  // namespace tsugumi::agent

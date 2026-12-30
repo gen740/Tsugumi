@@ -420,7 +420,7 @@ TEST_F(AgentExclusionRPC, FilesOutsideTheProjectFilesAreNamedAsSuch) {
           "is in the project folder but not among the files"))
           << Diagnostic(result);
       EXPECT_TRUE(Diagnostic(result).contains("A trackedPaths entry makes it readable"));
-      EXPECT_TRUE(Diagnostic(result).contains("Attach > Attach Folder"));
+      EXPECT_TRUE(Diagnostic(result).contains("attaches to the project"));
     }
   }
   // Paths the person hid from the Agent and absent paths stay missing.
@@ -463,7 +463,7 @@ TEST_F(AgentExclusionRPC, AnAttachedProjectFolderIsReadThroughItsAttachment) {
   EXPECT_TRUE(Diagnostic(Tool(c, "project_file_read",
                               j::Encode(j::Members{
                                   {"path", Quote("reference/other/a.md")}})))
-                  .contains("Attach > Attach Folder"));
+                  .contains("attaches to the project"));
 }
 TEST_F(AgentExclusionRPC, TrackedDataIsReadFromTheProjectFolder) {
   Write(directory.path / "project/data/tokyo.csv", "date,temp\n2025-01-01,7.5\n");

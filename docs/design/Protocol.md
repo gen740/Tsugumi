@@ -630,19 +630,18 @@ Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticat
 | --- | --- |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |
 | `EventsRequest` | `conversation_id: string` (required), `after_seq: ulong`, `limit: uint` |
-| `ToolCatalogRequest` | None |
-| `ToolCallRequest` | `conversation_id: string` (required), `project_id: string`, `name: string` (required), `arguments_json: string` (required), `op_id: string` (required), `scope: HelperScope` |
+| `ToolCatalogRequest` | `scoped: bool` |
+| `ToolCallRequest` | `conversation_id: string` (required), `project_id: string`, `name: string` (required), `arguments_json: string` (required), `op_id: string`, `scope: HelperScope` |
 | `DecisionResolveRequest` | `request_id: string` (required), `allow: bool` |
 | `DecisionListRequest` | `conversation_id: string`, `request_id: string`, `project_id: string`, `pending_only: bool`, `cursor: long` |
 | `ToolCallCancelRequest` | `request_id: ulong` |
-| `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string`, `project_id: string` |
 | `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool`, `hold_only: bool` |
 | `CloseRequest` | `path: string` (required) |
 | `SavedStateRequest` | `database: string`, `discard: [string]` |
 | `HandoffRequest` | `project_id: string` (required), `kind: string` (required), `cards: [string]` |
 | `HandoffReadRequest` | `project_id: string` (required), `after: ulong` |
 
-Reply variants: `HelloResult`, `Acknowledgement`, `HandoffPage`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`, `Closed`, `SavedState`.
+Reply variants: `HelloResult`, `Acknowledgement`, `HandoffPage`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `Failure`, `Shown`, `Closed`, `SavedState`.
 
 ### Host service
 

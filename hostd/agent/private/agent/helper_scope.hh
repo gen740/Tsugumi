@@ -20,8 +20,7 @@ class HelperScope {
  public:
   // Missing files return an empty string; transport/revision errors throw.
   using Reader = std::function<std::string(const std::string&)>;
-  explicit HelperScope(const Tsugumi::Agent::HelperScopeT& cards,
-                       std::string scratch_identity = {});
+  explicit HelperScope(const Tsugumi::Agent::HelperScopeT& cards);
   // This scope with reads widened by the Cards wired upstream of the assigned
   // Cards at the reader's revision. Methods taking a Reader apply it already.
   auto Reading(const Reader& read) const -> HelperScope;
@@ -58,10 +57,6 @@ class HelperScope {
   auto Created(const std::string& id, const std::string& project_path,
                const Reader& read) -> void;
   auto CheckPlan(const std::string& result, bool executing) const -> void;
-  auto scratch_identity() const -> const std::string& {
-    return scratch_identity_;
-  }
-
  private:
   auto ProjectPath(const std::string& card, const Reader& read) const
       -> std::string;
@@ -75,7 +70,6 @@ class HelperScope {
                          const Reader& read) const -> void;
   bool widened_ = false;
   std::set<std::string> reads_, writes_, runs_;
-  std::string scratch_identity_;
   std::map<std::string, std::string> runs_started_;
   std::map<std::string, std::string> created_;
 };

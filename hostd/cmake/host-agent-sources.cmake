@@ -3,7 +3,6 @@ set(_tsugumi_host_agent_sources
   ${_agent_prompts}
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/catalog.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tool_images.cc
-  ${PROJECT_SOURCE_DIR}/hostd/agent/src/wire.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/save_policy.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tools_files.cc
   ${PROJECT_SOURCE_DIR}/hostd/agent/src/tools_prefetch.cc

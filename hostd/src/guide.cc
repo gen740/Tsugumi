@@ -105,7 +105,7 @@ struct Progress {
   bool setup = false, offered = false;
   std::unique_ptr<H::GuideTourT> tour;
   std::string step, shown = "noConnection", seen, active_run, project;
-  bool active = false, fallback = false, fallback_here = false, in_chat = false;
+  bool active = false, fallback = false, fallback_here = false, in_project = false;
   std::set<std::string> finished;
   uint64_t revision = 0, answer_revision = 0;
 };
@@ -155,7 +155,7 @@ struct Guide::State {
       out.choices = p.fallback_here && current != script.steps.end()
                         ? current->second.show.choices
                         : std::vector<std::string>{};
-      if (p.in_chat && p.fallback_here && current != script.steps.end())
+      if (p.in_project && p.fallback_here && current != script.steps.end())
         std::erase_if(out.actions,
                       [](const auto& a) {
                         return a->kind == G::ActionKind::open_demo;
@@ -276,7 +276,7 @@ struct Guide::State {
         else {
           p.shown = "noConnection";
           p.fallback = true;
-          p.in_chat = !e.project.empty();
+          p.in_project = !e.project.empty();
           p.fallback_here = here;
           p.project = e.project;
           present = true;

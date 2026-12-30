@@ -118,23 +118,18 @@ auto ReadView(std::string_view name, const json::Members& args,
 }  // namespace
 
 static auto ForModel(const Catalog& catalog, ModelRole role,
-                     const ToolCall& requested, ToolResult result)
+                     const ToolCall& requested, const ToolCall& call,
+                     const json::Members& args, ToolResult result)
     -> ToolResult {
-  auto call = requested;
-  try {
-    call = catalog.ResolveCall(requested, role);
-  } catch (const std::exception&) {
-  }
-  const auto args = LenientObject(call.arguments).value_or(json::Members{});
+  json::Members read;
+  if (requested.name == "read") read = json::Object(requested.arguments);
   if (requested.name == "read" && call.name == "run_record" &&
       !result.is_error) {
-    const auto read =
-        LenientObject(requested.arguments).value_or(json::Members{});
     if (const auto port = RecordValueRead(json::Text(read, "path"))) {
       const auto value =
           RecordValueText(result.text, port->first, port->second);
       if (!value)
-        return {value.error(), true, {}, std::move(result.resource_ids)};
+        return {value.error(), true, {}};
       result.text = ReadLines(*value, read, {});
       return result;
     }
@@ -143,9 +138,7 @@ static auto ForModel(const Catalog& catalog, ModelRole role,
       call.name, args, std::move(result.text),
       call.name == "run_record" && catalog.Allows("run_value_read", role));
   if (requested.name == "read")
-    return ReadView(
-        call.name, LenientObject(requested.arguments).value_or(json::Members{}),
-        std::move(result));
+    return ReadView(call.name, read, std::move(result));
   return result;
 }
 
@@ -285,38 +278,10 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
         active_, [&](const auto& item) { return item.first.first == session; });
     return wire::AgentReply(request.request_id, std::move(out));
   }
-  if (const auto* input = r->value_as_CallIdRequest()) {
-    const auto id = Text(input->conversation_id());
-    const auto project = Text(input->project_id());
-    const auto scoped = check(id, project);
-    A::CallIdT result;
-    // Only retry an approval for exactly the pending call. A fresh operation
-    // gets a new id even if its arguments match an earlier completed one.
-    if (input->name() && input->arguments_json()) {
-      const auto call = catalog.ResolveCall(
-          {"", input->name()->str(), input->arguments_json()->str()},
-          scoped ? ModelRole::ScopedHelper : ModelRole::Main);
-      if (const auto* spec = catalog.Find(call.name)) {
-        auto args = json::Object(call.arguments);
-        host::StripOwnedFields(spec->mutating, args);
-        auto digest = crypto::sha256_hex(call.name + "\n" + project + "\n" +
-                                         json::Encode(args));
-        auto q = db.prepare(
-            "SELECT c.id FROM mcp_calls c JOIN decisions d ON "
-            "d.conversation=c.session AND d.call=c.id "
-            "WHERE c.session=? AND c.digest=? AND c.state='sent' "
-            "AND d.state IN ('pending','allowed') ORDER BY c.rowid DESC LIMIT "
-            "1");
-        q.bind(1, id).bind(2, digest);
-        if (q.step()) result.id = q.text(0);
-      }
-    }
-    if (result.id.empty()) result.id = crypto::uuid4();
-    return wire::AgentReply(request.request_id, std::move(result));
-  }
-  if (r->value_as_ToolCatalogRequest()) {
+  if (const auto* list = r->value_as_ToolCatalogRequest()) {
     A::ToolCatalogT result;
-    for (const auto& spec : catalog.ModelSpecs()) {
+    const auto role = list->scoped() ? ModelRole::ScopedHelper : ModelRole::Main;
+    for (const auto& spec : catalog.ModelSpecs(role)) {
       auto tool = std::make_unique<A::ToolT>();
       tool->name = spec.name;
       tool->description = spec.description;
@@ -326,7 +291,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
     return wire::AgentReply(request.request_id, std::move(result));
   }
   const auto* p = r->value_as_ToolCallRequest();
-  if (!p || !p->op_id() || !p->op_id()->size() || p->op_id()->size() > 256)
+  if (!p || (p->op_id() && (!p->op_id()->size() || p->op_id()->size() > 256)))
     throw Failure(FailureCode::invalid_request, "Invalid tool request");
   const auto id = Text(p->conversation_id()), project = Text(p->project_id());
   const bool scoped = check(id, project);
@@ -334,21 +299,39 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
     throw Failure(FailureCode::permission_denied,
                   "Invalid helper session binding");
   const auto role = scoped ? ModelRole::ScopedHelper : ModelRole::Main;
-  const ToolCall requested{p->op_id()->str(), p->name()->str(),
+  const ToolCall requested{Text(p->op_id()), p->name()->str(),
                            p->arguments_json()->str()};
-  const auto call = catalog.ResolveCall(requested, role);
-  if (scoped &&
-      ((call.name != "tools" && !catalog.Allows(call.name, role)) ||
-       call.name == "project_shell" || call.name == "attached_folder_read" ||
-       call.name == "project_copy" || call.name == "tool_result_read"))
+  auto call = catalog.ResolveCall(requested, role);
+  if (scoped && call.name != "tools" && !catalog.Allows(call.name, role))
     throw Failure(FailureCode::permission_denied,
                   "Outside the external tool scope");
-  A::HelperScopeT cards;
-  std::string identity;
+  const auto* spec = catalog.Find(call.name);
+  auto args = json::Object(call.arguments);
+  std::string digest;
+  if (spec) {
+    host::StripOwnedFields(spec->mutating, args);
+    if (spec->mutating || call.name == "prefetch" || call.name == "project_shell")
+      digest = crypto::sha256_hex(call.name + "\n" + project + "\n" +
+                                  json::Encode(args));
+  }
+  // Resolve approval retries under the same gate as active-call admission.
+  // A completed operation never absorbs a new call with identical arguments.
+  if (call.id.empty() && !digest.empty()) {
+    auto q = db.prepare(
+        "SELECT c.id FROM mcp_calls c JOIN decisions d ON "
+        "d.conversation=c.session AND d.call=c.id "
+        "WHERE c.session=? AND c.digest=? AND c.state='sent' "
+        "AND d.state IN ('pending','allowed') ORDER BY c.rowid DESC LIMIT 1");
+    q.bind(1, id).bind(2, digest);
+    if (q.step()) call.id = q.text(0);
+  }
+  if (call.id.empty()) call.id = crypto::uuid4();
+  std::optional<HelperScope> scope;
   std::vector<std::string> completed;
   if (scoped) {
+    A::HelperScopeT cards;
     p->scope()->UnPackTo(&cards);
-    identity = "mcp-" + crypto::uuid4();
+    scope.emplace(cards);
     auto q = db.prepare(
         "SELECT result FROM mcp_calls WHERE session=? AND "
         "tool IN ('card_id','run') AND state='completed' AND error=0 ORDER BY "
@@ -363,7 +346,6 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
   lock.unlock();
   auto release = [&](void*) {
     std::lock_guard guard(tools.mutex);
-    if (scoped) tools.CloseScope(id, identity);
     active_.erase(key);
   };
   std::unique_ptr<void, decltype(release)> active(this, release);
@@ -371,11 +353,14 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
                                 [&] { cancel.request_stop(); });
   std::stop_callback shutdown(tools.shutdown.get_token(),
                               [&] { cancel.request_stop(); });
-  if (scoped) tools.OpenScope(id, project, identity, cards, completed);
+  if (scope && !completed.empty()) {
+    const auto read = tools.HelperReader(project, cancel.get_token());
+    for (const auto& receipt : completed) scope->Restore(receipt, read);
+  }
+  // Keep response-only sections out of the core request.
+  json::Members::node_type sections;
+  if (call.name == "project_inspect") sections = args.extract("sections");
   const auto execute = [&]() -> ToolResult {
-    auto args = json::Object(call.arguments);
-    // A model-side view choice (ModelView), not a project request field.
-    if (call.name == "project_inspect") args.erase("sections");
     if (call.name == "tools") {
       const auto family = json::Text(args, "family");
       std::vector<std::string> specs;
@@ -384,7 +369,7 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
             json::Members{{"action", json::Quote(spec.name)},
                           {"description", json::Quote(spec.description)},
                           {"input_schema", spec.input_schema}}));
-      return {json::Encode(specs), false, {}, {}};
+      return {json::Encode(specs), false, {}};
     }
     // Model-facing defaults belong to the host. UI/core paging is unchanged.
     if (call.name == "run_value_read" || call.name == "artifact_read" ||
@@ -407,81 +392,34 @@ auto ToolDispatch::Handle(const RequestIn& request, bool human,
       if (!q.step())
         throw Failure(FailureCode::not_found, "No saved tool result");
       return {json::Encode(json::Members{{"text", json::Quote(q.text(0))}}),
-              false,
-              {},
-              {}};
+              false, {}};
     }
-    CallRecord record;
-    record.receipt = [&]() -> std::optional<StoredReceipt> {
-      std::lock_guard guard(tools.mutex);
-      auto q = db.prepare(
-          "SELECT digest,state,result,error,operation FROM mcp_calls "
-          "WHERE session=? AND id=?");
-      q.bind(1, id).bind(2, call.id);
-      if (!q.step()) return std::nullopt;
-      return StoredReceipt{call.id,          q.text(0), q.text(1), q.text(2),
-                           q.text(3) == "1", project,   q.text(4)};
-    };
-    record.put = [&](const StoredReceipt& receipt) {
-      std::lock_guard guard(tools.mutex);
-      db.prepare(
-            "INSERT INTO "
-            "mcp_calls(session,id,digest,state,result,error,project,operation,"
-            "tool) "
-            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(session,id) DO UPDATE SET "
-            "state=excluded.state,result=excluded.result,error=excluded.error,"
-            "operation=excluded.operation")
-          .bind(1, id)
-          .bind(2, call.id)
-          .bind(3, receipt.digest)
-          .bind(4, receipt.state)
-          .bind(5, receipt.result)
-          .bind(6, receipt.error ? 1 : 0)
-          .bind(7, project)
-          .bind(8, receipt.operation)
-          .bind(9, call.name)
-          .run();
-    };
-    const auto* spec = catalog.Find(call.name);
-    const bool durable = spec && (spec->mutating || call.name == "prefetch" ||
-                                  call.name == "project_shell");
-    if (!durable) {
-      record.receipt = []() -> std::optional<StoredReceipt> { return {}; };
-      record.put = [](const StoredReceipt&) {};
-    }
-    auto outcome =
-        tools.RunProjectTool({id, project, role, call, args, false, identity},
-                             record, cancel.get_token());
-    if (outcome.receipt && !outcome.cached && durable) {
-      if (auto saved = record.receipt()) {
-        saved->state = "completed";
-        saved->result = scrub(outcome.result);
-        saved->error = outcome.output.is_error;
-        record.put(*saved);
-      }
-    }
-    return std::move(outcome.output);
+    return tools.RunProjectTool({id, project, call, args, digest},
+                                scope ? &*scope : nullptr, cancel.get_token());
   };
   const bool visible =
       call.name == "run" || call.name == "run_status" ||
       call.name == "project_shell" || call.name == "project_copy" ||
       call.name == "probe" || call.name == "template_add" ||
       call.name == "template_import" ||
-      (catalog.Find(call.name) && catalog.Find(call.name)->mutating);
+      (spec && spec->mutating);
   auto notify = [&](A::EventKind kind, bool ok) {
     if (!visible) return;
-    auto update = wire::Event(kind);
+    A::EventT update;
+    update.kind = kind;
     update.id = call.id;
     update.name = call.name;
     update.ok = ok;
     if (call.arguments.size() <= 16384)
-      update.input_json = scrub(call.arguments);
+      update.input_json = tools.dependencies.scrub(call.arguments);
     event(id, std::move(update));
   };
   notify(A::EventKind::toolStarted, true);
   ToolResult result;
   try {
-    result = ForModel(catalog, role, requested, execute());
+    result = execute();
+    if (sections) args.insert(std::move(sections));
+    result = ForModel(catalog, role, requested, call, args, std::move(result));
     if (call.name == "project_inspect" && !scoped && !result.is_error) {
       // Only a person can trust project-provided instructions. Report the
       // decision without injecting any project text into the MCP rules.

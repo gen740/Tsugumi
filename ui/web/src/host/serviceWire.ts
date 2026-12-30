@@ -15,7 +15,6 @@ import { ExecutionProjectAuthorizeRequestT } from '../../shared/gen/tsugumi/host
 import { ExecutionProjectRevokeRequestT } from '../../shared/gen/tsugumi/host/execution-project-revoke-request'
 import { DemoListRequestT as HDemoListRequest } from '../../shared/gen/tsugumi/host/demo-list-request'
 import { HandoffRequestT } from '../../shared/gen/tsugumi/agent/handoff-request'
-import { CallIdRequestT } from '../../shared/gen/tsugumi/agent/call-id-request'
 import { HostRecentListRequestT as HHostRecentListRequest } from '../../shared/gen/tsugumi/host/host-recent-list-request'
 import { HostProjectDefaultsRequestT as HHostProjectDefaultsRequest } from '../../shared/gen/tsugumi/host/host-project-defaults-request'
 // Binary service adapters. Tool inputs remain open-ended JSON.
@@ -108,7 +107,6 @@ function request(method: string, v: any, host: boolean): fb.IGeneratedObject {
     case 'HostPageRequest': return new H.HostPageRequestT(v.project, !!v.detached)
   }
   else switch (method) {
-    case 'CallIdRequest': return new CallIdRequestT(v.conversation_id, v.name, v.arguments_json, v.project_id)
     case 'HandoffRequest': return new HandoffRequestT(v.project_id, v.kind, v.cards)
     case 'HelloRequest': return new AHelloRequest(v.token, Client.Web)
     case 'EventsRequest': return new AEventsRequest(v.conversation_id, BigInt(v.after_seq ?? 0), v.limit)

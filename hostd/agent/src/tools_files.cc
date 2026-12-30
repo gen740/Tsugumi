@@ -69,7 +69,7 @@ auto TrackedDataPaths(const std::string& project_json)
   return paths;
 }
 
-// Shape only the provider view. The saved transcript keeps the original bytes.
+// Keep full shell output in the receipt for paged reads.
 auto ClipMiddle(std::string_view text, size_t limit, std::string_view reference)
     -> std::string {
   if (text.size() <= limit) return std::string(text);
@@ -188,11 +188,10 @@ auto FileResultForModel(std::string_view raw, size_t limit,
   }
 }
 
-auto Tools::FileOperation(const std::string& conversation,
+auto Tools::FileOperation(const std::string& session,
                           const std::string& project, const std::string& name,
                           json::Members& args, const std::string& operation,
-                          HelperScope* boundary, std::stop_token stop,
-                          std::vector<std::string>& resources) -> std::string {
+                          std::stop_token stop) -> std::string {
   auto check_cancelled = [&] {
     if (stop.stop_requested()) throw Cancelled();
   };
@@ -282,10 +281,6 @@ auto Tools::FileOperation(const std::string& conversation,
     context.origin = "agent";
     context.authorize_file = [&](const auto& path, const auto& base) {
       host::AgentExclude(root, base.files.at("tsugumi.json")).Check(path);
-      if (version_card && boundary &&
-          (path.starts_with("definitions/") || path.starts_with("externals/")))
-        boundary->CheckFile(path, false,
-                            HelperReader(project, stop, revision, &base));
     };
     context.authorize = [&](auto& plan, const auto& base) {
       host::AgentExclude(root, base.files.at("tsugumi.json"))
@@ -293,23 +288,10 @@ auto Tools::FileOperation(const std::string& conversation,
       if (args.contains("approved_permissions"))
         for (const auto& p : json::Array(args.at("approved_permissions")))
           plan.approved_permissions.push_back(json::String(p));
-      if (boundary)
-        boundary->CheckCurrentSave(
-            plan, HelperReader(project, stop,
-                               std::to_string(base.revision), &base));
     };
     return OperateProject(request, context, stop).json;
   }
-  const auto read_scope =
-      HelperReader(project, stop, revision, &inspected);
-  auto check = [&](const std::string& path, bool writing) {
-    policy.Check(path);
-    if (boundary) boundary->CheckFile(path, writing, read_scope);
-  };
-  const auto private_path = ".tsugumi/agent-files/" + conversation +
-                            (boundary && !boundary->scratch_identity().empty()
-                                 ? "/helpers/" + boundary->scratch_identity()
-                                 : "");
+  const auto private_path = ".tsugumi/agent-files/" + session;
   const auto scratch_path = private_path + "/scratch";
   std::filesystem::create_directories(root / scratch_path);
   std::map<std::string, std::string> hashes;
@@ -346,7 +328,7 @@ auto Tools::FileOperation(const std::string& conversation,
     if (!hashes.contains(card + "/_card.json"))
       throw Failure(FailureCode::not_found,
                     "Destination Card does not exist: " + card);
-    check(path, true);
+    policy.Check(path);
     json::Members transfer{{"path", json::Quote(path)},
                            {"from", json::Quote(from)}};
     if (version) transfer["from_commit"] = json::Quote(from_commit);
@@ -380,7 +362,7 @@ auto Tools::FileOperation(const std::string& conversation,
             "Files go into an existing Card's sources "
             "(definitions/<id>/<file>); copy a whole Card with card + id: " +
                 to);
-      check(to, true);
+      policy.Check(to);
       if (source == "attached") {
         const auto folder = json::Text(args, "folder");
         std::lock_guard lock(mutex);
@@ -391,10 +373,10 @@ auto Tools::FileOperation(const std::string& conversation,
         if (CardRoot(from).empty())
           throw Failure(FailureCode::invalid_path,
                         "Choose a file inside a versioned Card");
-        check(from, false);
+        policy.Check(from);
         stage(to, from);
       } else if (source == "card") {
-        check(from, false);
+        policy.Check(from);
         if (!hashes.contains(from)) {
           if (fs::valid_relative_path(from)) {
             std::error_code error;
@@ -430,35 +412,21 @@ auto Tools::FileOperation(const std::string& conversation,
     const auto work = root / work_path;
     policy.Check(work);
     policy.Check(root / scratch_path);
-    // A command has a fresh view; scratch and full output are conversation
-    // data.
+    // Each command has its own staging area. Scratch belongs to the session.
     if (std::filesystem::exists(work))
       throw Failure(
           FailureCode::outcome_unknown,
           "This shell workspace already exists; inspect its previous outcome");
     std::filesystem::create_directories(work / "attached");
     std::filesystem::create_directories(work / "scratch");
-    if (!boundary) {
-      fs::write_atomic(work / "tsugumi.json",
-                       json::Text(snapshot, "project_json"));
-    }
+    fs::write_atomic(work / "tsugumi.json",
+                     json::Text(snapshot, "project_json"));
     // The command edits this copy; afterwards its changes are checked
     // (structural files, write scope, concurrent edits) and saved atomically.
     std::map<std::string, std::string> initial;
     for (const auto& [path, hash] : hashes) {
       if (CardRoot(path).empty() || policy.Contains(path)) continue;
-      // Write scope permits creating/replacing sources without exposing an
-      // existing file when this Card is absent from the separate read set.
-      try {
-        check(CardRoot(path) + "/source", true);
-        std::filesystem::create_directories(work / CardRoot(path));
-      } catch (const std::exception&) {
-      }
-      try {
-        check(path, false);
-      } catch (const std::exception&) {
-        continue;
-      }
+      std::filesystem::create_directories(work / CardRoot(path));
       // Copy confirmed bytes directly; even a large existing source stays out
       // of both the model context and a whole-file host buffer.
       crypto::Sha256 digest;
@@ -494,53 +462,49 @@ auto Tools::FileOperation(const std::string& conversation,
     // definitions/ and externals/ are saved back. attached/ and scratch/ are
     // the workspace's own folders.
     std::set<std::string> staged_data;
-    if (!boundary)
-      for (const auto& tracked :
-           TrackedDataPaths(json::Text(snapshot, "project_json"))) {
-        const auto first = *std::filesystem::path(tracked).begin();
-        if (first == "attached" || first == "scratch") continue;
-        std::error_code error;
-        const auto status =
-            std::filesystem::symlink_status(root / tracked, error);
-        std::vector<std::string> files;
-        if (std::filesystem::is_regular_file(status)) {
-          files.push_back(tracked);
-        } else if (std::filesystem::is_directory(status)) {
-          for (const auto& file : fs::list_beneath(root, tracked).files)
-            files.push_back(tracked + '/' + file);
-        }
-        for (const auto& file : files) {
-          check_cancelled();
-          if (policy.Contains(file) || !staged_data.insert(file).second)
-            continue;
-          const auto staged = work / file;
-          std::filesystem::create_directories(staged.parent_path());
-          if (!fs::clone_beneath(root, file, staged))
-            fs::copy_beneath(root, file, staged,
-                             [&](std::string_view) { check_cancelled(); });
-          std::filesystem::permissions(staged,
-                                       std::filesystem::perms::owner_read |
-                                           std::filesystem::perms::group_read |
-                                           std::filesystem::perms::others_read);
-        }
+    for (const auto& tracked :
+         TrackedDataPaths(json::Text(snapshot, "project_json"))) {
+      const auto first = *std::filesystem::path(tracked).begin();
+      if (first == "attached" || first == "scratch") continue;
+      std::error_code error;
+      const auto status =
+          std::filesystem::symlink_status(root / tracked, error);
+      std::vector<std::string> files;
+      if (std::filesystem::is_regular_file(status)) {
+        files.push_back(tracked);
+      } else if (std::filesystem::is_directory(status)) {
+        for (const auto& file : fs::list_beneath(root, tracked).files)
+          files.push_back(tracked + '/' + file);
       }
+      for (const auto& file : files) {
+        check_cancelled();
+        if (policy.Contains(file) || !staged_data.insert(file).second)
+          continue;
+        const auto staged = work / file;
+        std::filesystem::create_directories(staged.parent_path());
+        if (!fs::clone_beneath(root, file, staged))
+          fs::copy_beneath(root, file, staged,
+                           [&](std::string_view) { check_cancelled(); });
+        std::filesystem::permissions(staged,
+                                     std::filesystem::perms::owner_read |
+                                         std::filesystem::perms::group_read |
+                                         std::filesystem::perms::others_read);
+      }
+    }
     std::vector<std::string> mounts;
-    std::vector<std::string> folder_resources;
     {
       std::lock_guard lock(mutex);
       auto folders = db.prepare(
-          "SELECT id,path FROM folders WHERE project=? ORDER BY path");
+          "SELECT path FROM folders WHERE project=? ORDER BY path");
       folders.bind(1, project);
       while (folders.step()) {
-        const auto folder = folders.text(1);
+        const auto folder = folders.text(0);
         if (policy.Contains(folder)) continue;
         const auto tag = crypto::sha256_hex(folder).substr(0, 16);
         std::filesystem::create_directories(work / "attached" / tag);
         mounts.push_back(json::Encode(json::Members{
             {"path", json::Quote(registry.AttachedRoot(project, folder))},
             {"name", json::Quote("attached/" + tag)}}));
-        folder_resources.push_back(folders.text(0));
-        resources.push_back(folders.text(0));
       }
     }
     mounts.push_back(
@@ -605,7 +569,6 @@ auto Tools::FileOperation(const std::string& conversation,
       }
     const auto project_json = json::Text(snapshot, "project_json");
     const bool project_changed =
-        !boundary &&
         fs::read_file(work / "tsugumi.json").value_or(project_json) !=
             project_json;
     if (structural || project_changed) {
@@ -627,7 +590,7 @@ auto Tools::FileOperation(const std::string& conversation,
                           {"size_bytes", json::Quote(std::to_string(bytes.size()))}}));
       };
       for (const auto& path : changed) {
-        check(path, true);
+        policy.Check(path);
         const auto found = hashes.find(path);
         put(path, fs::read_file_or_throw(work / path),
             found == hashes.end() ? std::string() : found->second);
@@ -638,7 +601,7 @@ auto Tools::FileOperation(const std::string& conversation,
         put("tsugumi.json", fs::read_file_or_throw(work / "tsugumi.json"),
             crypto::sha256_hex(inspected.files.at("tsugumi.json")));
       for (const auto& path : removed) {
-        check(path, true);
+        policy.Check(path);
         H::ProjectFileRemoveT file;
         file.file_path = path;
         file.expected_hash = hashes.at(path);
@@ -647,7 +610,7 @@ auto Tools::FileOperation(const std::string& conversation,
             {"path", json::Quote(path)}, {"removed", "true"}}));
       }
       const auto saved = json::Object(EditProjectTool(
-          project, {"", "project_edit", "{}"}, {}, operation, boundary, false,
+          project, {"", "project_edit", "{}"}, {}, operation, nullptr, false,
           stop, &edits));
       if (json::Text(saved, "reply") == "Failure") return json::Encode(saved);
       auto output = json::Object(json::Get(shell_result, "value", "{}"));
@@ -659,7 +622,7 @@ auto Tools::FileOperation(const std::string& conversation,
     for (const auto& path : changed) stage(path, work_path + '/' + path);
     for (const auto& path : removed) {
       const auto& hash = initial.at(path);
-      check(path, true);
+      policy.Check(path);
       removals.push_back(json::Encode(json::Members{
           {"value_type", json::Quote("RemoveSource")},
           {"value",

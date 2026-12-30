@@ -183,10 +183,6 @@ enum ServiceWire {
       }
     } else {
       switch method {
-      case "CallIdRequest":
-        let v = Tsugumi_Agent_CallIdRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        return (Tsugumi_Agent_RequestPayload.callidrequest.rawValue, v)
       case "HelloRequest":
         let v = Tsugumi_Service_HelloRequestT()
         v.token = fields["token"] as? String ?? ""
@@ -369,7 +365,6 @@ enum ServiceWire {
       var out: [String: Any] = [:]
       out["accepted"] = v.accepted
       return out
-    case let v as Tsugumi_Agent_CallIdT: return ["id": v.id]
     case let v as Tsugumi_Host_DemoPathsT:
       return v.paths
     case let v as Tsugumi_Service_TextResultT:

@@ -155,15 +155,28 @@ def allow_pending_decision(mcp, name: str, arguments: dict, user: UserAgent):
     request = json.loads(text)
     assert request["code"] == "decision_required", request
     assert "approval in Tsugumi" in request["message"] and "stop here" in request["message"], request
+    repeated, error = mcp.call(name, arguments)
+    assert error and json.loads(repeated)["request_id"] == request["request_id"]
     # The status call it names tells whether the person has answered.
     status = request["status"]
     assert status["arguments"]["request_id"] == request["request_id"]
     listed, failed = mcp.call(status["tool"], status["arguments"])
     assert not failed, listed
-    assert [d["state"] for d in json.loads(listed)["decisions"]] == ["pending"]
+    page = json.loads(listed)
+    assert page["next_cursor"] == 0
+    pending, = page["decisions"]
+    assert pending["state"] == "pending" and pending["id"] == request["request_id"]
+    assert pending["conversation_id"] == status["arguments"]["conversation_id"]
+    assert pending["asked"] and pending["call_id"]
+    for args in ({"cursor": "abc"}, {"pending_only": "true"}, {"allow": True}):
+        assert mcp.call(status["tool"], {**status["arguments"], **args})[1]
     result, denied = mcp.call("agent_decision_resolve", {"request_id": request["request_id"], "allow": True})
     assert denied, result
     user.call("DecisionResolveRequest", request_id=request["request_id"], allow=True)
+    listed, failed = mcp.call(status["tool"], {**status["arguments"], "cursor": "0", "pending_only": True})
+    assert not failed and json.loads(listed)["decisions"] == []
+    listed, failed = mcp.call(status["tool"], status["arguments"])
+    assert not failed and json.loads(listed)["decisions"][0]["state"] == "allowed"
     return request["request_id"]
 
 
@@ -795,6 +808,12 @@ def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
     scope = dict(read_cards=["fit"], write_cards=["fit"], run_cards=["fit"])
     text, error = mcp.call("tsugumi_open", {**opened, "scope": scope})
     assert not error, text
+    offered = {tool["name"] for tool in mcp.request("tools/list")["result"]["tools"]}
+    assert {"read", "edit", "tools", "run", "run_status", "tsugumi_close"} <= offered
+    assert offered.isdisjoint({"project_shell", "agent_decision_list", "tsugumi_open",
+                               "tsugumi_projects", "tsugumi_workers", "tsugumi_worker_put"})
+    actions, error = mcp.call("tools", {"family": "project"})
+    assert not error and "copy" not in {item["action"] for item in json.loads(actions)}
     text, error = mcp.call("project_inspect", {})
     assert not error and "fit" in text and "other" not in text, text
     rev = json.loads(text)["value"]["rev"]
@@ -812,7 +831,8 @@ def test_external_helper_scope_is_sticky_and_enforced_per_session(plugin):
         assert not error, text
     for name, args in [
             ("tsugumi_open", opened), ("tsugumi_projects", {}), ("tsugumi_workers", {}),
-            ("agent_conversation_list", {}), ("project_shell", {"command": "true"}),
+            ("agent_decision_list", {}), ("project_shell", {"command": "true"}),
+            ("tools", {"family": "project", "action": "copy", "arguments": {}}),
             ("read", {"path": "definitions/other/README.md"}),
             ("edit", dict(path="definitions/start/README.md", old_string="start", new_string="wrong")),
             ("run", dict(base_rev=rev, mode="experiment", card="other")),
@@ -857,7 +877,7 @@ def test_prefetch_needs_a_decision_and_exports_only_pins(tmp_path):
         assert mcp.call("tools", prefetch(dict(worker="local", urls=["file:///tmp/missing"])))[1]
         user = UserAgent(root)
         try:
-            allow_pending_decision(mcp, "tools", prefetch(args), user)
+            granted = allow_pending_decision(mcp, "tools", prefetch(args), user)
             assert not calls.exists()
         finally:
             user.close()
@@ -880,6 +900,10 @@ def test_prefetch_needs_a_decision_and_exports_only_pins(tmp_path):
         assert saved["manifest"] == path
         assert json.loads((root / "proj" / path).read_text()) == [
             dict(url=args["urls"][0], name="001.fits.gz", hash=pin)]
+        # After completion the same arguments need a fresh decision.
+        fresh, error = mcp.call("tools", prefetch(args))
+        assert error and json.loads(fresh)["code"] == "decision_required"
+        assert json.loads(fresh)["request_id"] != granted
         assert len(calls.read_text().splitlines()) == 1
 
 

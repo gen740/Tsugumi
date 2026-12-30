@@ -33,18 +33,8 @@ struct ToolResult {
   std::string text;
   bool is_error = false;
   std::vector<Image> images;
-  std::vector<std::string> resource_ids;
 };
 
-struct StoredReceipt {
-  std::string id;
-  std::string digest;
-  std::string state;  // sent or completed
-  std::string result;
-  bool error = false;
-  std::string project;
-  std::string operation;
-};
 inline constexpr size_t kResultBytes = 50 * 1024;
 // One tool_result_read page: the size its description in agent.json states.
 inline constexpr size_t kResultPageBytes = 2048;

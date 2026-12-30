@@ -97,12 +97,8 @@ struct Reply {
         return test::View(r->value_as_ToolCatalog()->tools());
       case A::ReplyPayload::ToolResult:
         return test::View(r->value_as_ToolResult());
-      case A::ReplyPayload::CallId:
-        return test::View(r->value_as_CallId());
       case A::ReplyPayload::DecisionList:
         return test::View(r->value_as_DecisionList());
-      case A::ReplyPayload::TextResult:
-        return test::View(r->value_as_TextResult());
       default:
         throw std::runtime_error("Unexpected typed Agent reply");
     }

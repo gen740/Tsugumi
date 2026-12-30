@@ -11,7 +11,7 @@ Connect [Codex](../codex.md), [Claude Code](../claude-code.md) or an [HTTP clien
 3. Use the current `base_rev` for edits and runs. On a conflict inspect the new revision before deciding how to proceed. A Run uses its accepted revision throughout. Later saves affect subsequent Runs.
 4. Check the Run outcome, invocation and actual recorded values. Cite the full Run ID and relevant read paths. Use `tsugumi_close` when done.
 
-`cli/src/mcp.cc` handles client requests. The CLI calls `tsugumi-hostd` under the external principal. The Agent socket carries tool calls, events and decisions. The Host socket serves human operations. Both UIs and external tools use the same core document and scheduler. The host records operation receipts so a retry after approval can identify the original call.
+`cli/src/mcp.cc` handles client requests. The CLI calls `tsugumi-hostd` under the external principal. The Agent socket carries tool calls, events and decisions. The Host socket serves human operations. Both UIs and external tools use the same core document and scheduler. The host assigns a call ID during dispatch. An identical request in the same session reuses the ID while approval is pending or granted. After completion, repeating the request starts a new operation.
 
 ## Tasks and Events
 
@@ -60,7 +60,7 @@ A comments handoff names Card paths. Read unresolved comments from the current p
 
 ## Helpers and Skills
 
-The client can delegate independent work over separate connections. Bind a helper on its first `tsugumi_open` with `scope` containing `read_cards`, `write_cards` and `run_cards`. See [the helper guide](../../hostd/agent/Shared/helpers-skill.md). Each helper can inspect dependencies, edit its assigned Cards and run permitted single-Card experiments.
+The client can delegate independent work over separate connections. Bind a helper on its first `tsugumi_open` with `scope` containing `read_cards`, `write_cards` and `run_cards`. See [the helper guide](../../hostd/agent/Shared/helpers-skill.md). Each helper can inspect dependencies, edit its assigned Cards and run permitted single-Card experiments. Refresh `tools/list` after opening a scoped session. The coordinator handles file transfers, shell commands and approval checks.
 
 `read` with `reference:start.md` lists bundled guidance. The main session's `project_inspect` reports whether the person trusts project Skills. External clients choose how to use those instructions. Skill folder settings preview local metadata. They grant no new filesystem access over MCP.
 

@@ -54,7 +54,6 @@ inline auto View(const A::Tool* value) -> std::string;
 inline auto View(const A::ToolCatalog* value) -> std::string;
 inline auto View(const A::Image* value) -> std::string;
 inline auto View(const A::ToolResult* value) -> std::string;
-inline auto View(const A::CallId* value) -> std::string;
 inline auto View(const A::Decision* value) -> std::string;
 inline auto View(const A::DecisionList* value) -> std::string;
 inline auto View(const H::DemoPaths* value) -> std::string;
@@ -96,13 +95,10 @@ inline auto View(const Tsugumi::Service::Acknowledgement* value)
 inline auto View(const A::Event* value) -> std::string {
   if (!value) return "null";
   return Object({{"kind", View(value->kind())},
-                 {"text", View(value->text())},
-                 {"message", View(value->message())},
                  {"input", View(value->input_json())},
                  {"id", View(value->id())},
                  {"name", View(value->name())},
-                 {"ok", View(value->ok())},
-                 {"asked", View(value->asked())}});
+                 {"ok", View(value->ok())}});
 }
 inline auto View(const A::SequencedEvent* value) -> std::string {
   if (!value) return "null";
@@ -136,10 +132,6 @@ inline auto View(const A::ToolResult* value) -> std::string {
   return Object({{"text", View(value->text())},
                  {"isError", View(value->is_error())},
                  {"images", View(value->images())}});
-}
-inline auto View(const A::CallId* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"id", View(value->id())}});
 }
 inline auto View(const A::Decision* value) -> std::string {
   if (!value) return "null";

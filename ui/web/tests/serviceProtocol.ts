@@ -53,13 +53,15 @@ function reply(type: ReplyPayload, value: ReplyT['value']) {
   Message.finishMessageBuffer(b, new MessageT(high, Payload.Reply, new ReplyT(type, value)).pack(b))
   return b.asUint8Array()
 }
-const event = new EventT(EventKind.toolStarted, null, null, '{"x":1}', 'call', 'project_save')
+const event = new EventT(EventKind.toolStarted, '{"x":1}', 'call', 'project_save')
 const decoded = decodeReply(reply(ReplyPayload.EventsPage, new EventsPageT([
   new SequencedEventT(high, event),
 ], high, true)), false)
 assert.equal(decoded.id, high)
 assert.equal(decoded.value.next_seq, high)
 assert.equal(decoded.value.events[0].seq, high)
+assert.equal(decoded.value.events[0].event.id, 'call')
+assert.equal(decoded.value.events[0].event.name, 'project_save')
 assert.equal(decoded.value.events[0].event.input, '{"x":1}')
 const failure = decodeReply(reply(ReplyPayload.Failure, new FailureT(FailureCode.decision_required, 'Waiting for the person', 'decision-1')), false)
 assert.ok(failure.error instanceof CoreHostError)
@@ -211,7 +213,7 @@ for (const c of serviceVectors.replies) {
 }
 const agentSchema = new BFBS(new Uint8Array(fs.readFileSync(path.join(process.argv[2], 'ui/web/shared/gen/agent.bfbs'))))
 const agentRequests = agentSchema.enums.find(e => e.name === 'Tsugumi.Agent.RequestPayload')!.values
-  .filter(v => v.value && v.unionType && !['HelloRequest', 'ToolCallCancelRequest', 'CallIdRequest'].includes(v.name)).map(v => v.name)
+  .filter(v => v.value && v.unionType && !['HelloRequest', 'ToolCallCancelRequest'].includes(v.name)).map(v => v.name)
 assert.deepEqual(new Set(agentRequests), new Set(serviceVectors.agentRequests))
 console.log('Separate Host/Agent contracts: shared goldens and routes passed')
 

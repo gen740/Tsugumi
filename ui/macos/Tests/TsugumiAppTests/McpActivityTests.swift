@@ -42,7 +42,6 @@ import Testing
     #expect(activity.calls.count == 100)
     #expect(activity.calls.last?.id == "6")
     event.kind = .decision
-    event.asked = ["network fetch"]
     activity.record(event, live: false)
     #expect(activity.permissionPrompt == nil)
   }

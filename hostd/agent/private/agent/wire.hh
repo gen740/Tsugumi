@@ -1,16 +1,11 @@
 #pragma once
 
 #include <string>
-#include <string_view>
 
 #include "tsugumi/protocol/agent_generated.h"
 #include "tsugumi/protocol/host_generated.h"
-#include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::agent::wire {
-
-auto Event(Tsugumi::Agent::EventKind kind, std::string text = {})
-    -> Tsugumi::Agent::EventT;
 
 template <class T>
 auto AgentReply(uint64_t id, T value) -> std::string {

@@ -14,19 +14,16 @@ table HandoffReadRequest { project_id:string (required); after:ulong = null; }
 table Handoff { seq:ulong; id:string (required); created:long; kind:string (required); cards:[string]; }
 table HandoffPage { cursor:ulong; truncated:bool; items:[Handoff]; }
 /// List the Agent's tools with their descriptions and input schemas.
-table ToolCatalogRequest {}
-// Reserve a durable session call number before dispatch, so connection
-// retries and approval retries can reuse it. Not exposed as a model tool.
-// project_id ensures the external tool session before reserving the ID.
-table CallIdRequest { conversation_id:string (required); name:string; arguments_json:string; project_id:string; }
-table CallId { id:string (required); }
+table ToolCatalogRequest { scoped:bool; }
 /// Call one Agent tool by name with arguments_json in the project's external session.
 table ToolCallRequest {
   conversation_id:string (required);
   project_id:string;
   name:string (required);
   arguments_json:string (required);
-  op_id:string (required);
+  /// Omit for a new call. Only an identical pending or approved request
+  /// reuses its call ID. An explicit ID retries that exact operation.
+  op_id:string;
   /// External MCP session's immutable Card capabilities.
   scope:HelperScope;
 }
@@ -64,7 +61,7 @@ table Closed { stopped:bool; held_by:Tsugumi.Service.Holder; }
 union RequestPayload {
   HelloRequest:Tsugumi.Service.HelloRequest,
   EventsRequest, ToolCatalogRequest, ToolCallRequest, DecisionResolveRequest,
-  DecisionListRequest, ToolCallCancelRequest, CallIdRequest, ShowRequest,
+  DecisionListRequest, ToolCallCancelRequest, ShowRequest,
   CloseRequest, SavedStateRequest:Tsugumi.Service.SavedStateRequest,
   HandoffRequest, HandoffReadRequest
 }
@@ -76,8 +73,7 @@ table HelperCards { cards:[string]; }
 table HelperScope { read_cards:HelperCards; write_cards:HelperCards; run_cards:HelperCards; }
 enum EventKind:ubyte { unspecified, toolStarted, toolFinished, decision, decisionAnswered }
 table Event {
-  kind:EventKind; text:string; message:string; input_json:string;
-  id:string; name:string; ok:bool = true; asked:[string]; call_id:string;
+  kind:EventKind; input_json:string; id:string; name:string; ok:bool = true;
 }
 table SequencedEvent { seq:ulong; event:Event (required); }
 table EventsPage { events:[SequencedEvent]; next_seq:ulong; busy:bool; }
@@ -94,8 +90,8 @@ table DecisionList { decisions:[Decision]; next_cursor:long; }
 union ReplyPayload {
   HelloResult:Tsugumi.Service.HelloResult, Acknowledgement:Tsugumi.Service.Acknowledgement,
   HandoffPage, EventsPage, ToolCatalog,
-  ToolResult, DecisionList, TextResult:Tsugumi.Service.TextResult,
-  Failure:Tsugumi.Service.Failure, CallId, Shown, Closed,
+  ToolResult, DecisionList,
+  Failure:Tsugumi.Service.Failure, Shown, Closed,
   SavedState:Tsugumi.Service.SavedState
 }
 table Reply { value:ReplyPayload; }

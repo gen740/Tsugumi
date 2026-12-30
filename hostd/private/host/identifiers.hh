@@ -8,8 +8,7 @@
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::host {
-// Call with the host StateGate held. Reservations survive deleted receipts and
-// conversations; they contain only the identifier itself, never an alias.
+// Call with the host StateGate held. Reservations survive deleted receipts.
 inline auto AllocateId(sql::Db& db, const std::string& scope,
                        const std::function<std::string()>& generate =
                            crypto::short_id) -> std::string {

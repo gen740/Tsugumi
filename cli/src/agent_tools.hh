@@ -1,9 +1,5 @@
-// The Agent tools a local client reaches as hostd's external principal: the
-// project tools of hostd's catalog and the agent_* operations of agent.bfbs.
 // The MCP server and the command's tool entry point share this catalog.
 #pragma once
-
-#include <flatbuffers/idl.h>
 
 #include <atomic>
 #include <functional>
@@ -20,8 +16,7 @@
 
 namespace tsugumi::cli {
 
-inline constexpr std::string_view kAgentReads[] = {
-    "agent_decision_list"};
+inline constexpr std::string_view kDecisionList = "agent_decision_list";
 
 struct ToolInfo {
   std::string name;
@@ -45,7 +40,7 @@ class AgentTools {
   explicit AgentTools(Launch launch);
 
   /** Tools published to external clients, including approval status. */
-  auto Catalog() -> std::vector<ToolInfo>;
+  auto Catalog(bool scoped = false) -> std::vector<ToolInfo>;
 
   struct Shown {
     std::string path, project_id;
@@ -74,7 +69,7 @@ class AgentTools {
   /** The open projects, then the recent ones, by path. */
   auto Projects() -> std::vector<Project>;
 
-  /** A project tool (on the current project) or an agent_* operation. */
+  /** A project tool or a query about a pending approval. */
   auto Call(const std::string& name, const std::string& arguments,
             const Track& track = {},
             const Tsugumi::Agent::HelperScopeT* scope = nullptr,
@@ -84,14 +79,11 @@ class AgentTools {
 
  private:
   auto Agent() -> std::shared_ptr<client::Connection>;
-  auto Request(const std::string& request, const std::string& arguments, const Track& track) -> std::string;
+  auto Decisions(const std::string& arguments, const Track& track) -> std::string;
 
   Launch launch_;
   std::mutex mutex_;
   std::mutex connect_;
-  std::mutex codec_;
-  flatbuffers::Parser encoder_;
-  flatbuffers::Parser decoder_;
   std::shared_ptr<client::Connection> agent_;
   std::shared_ptr<std::atomic<bool>> stale_ = std::make_shared<std::atomic<bool>>(false);
   std::optional<Shown> current_;

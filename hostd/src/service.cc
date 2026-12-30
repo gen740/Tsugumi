@@ -145,14 +145,12 @@ struct Service::State {
           });
         });
     decisions = std::make_unique<host::Decisions>(
-        state_gate, db, registry, stopping,
-        host::Decisions::Dependencies{
-            .event = [this](const auto& id, A::EventT event) {
-              Event(id, std::move(event));
-            }});
+        db, registry,
+        [this](const auto& id, A::EventT event) { Event(id, std::move(event)); });
     tools = std::make_unique<Tools>(
         state_gate, db, *host_settings, demo_references, shutdown, *decisions,
         Tools::Dependencies{
+            .scrub = [this](auto text) { return Scrub(std::move(text)); },
             .host_templates = host_templates,
             .view_windows =
                 [this](const auto& project) { return views.List(project); },
@@ -161,7 +159,7 @@ struct Service::State {
                   return ExecuteViewAction(request, stop);
                 }});
     dispatch = std::make_unique<agent::ToolDispatch>(
-        *tools, [this](auto text) { return Scrub(std::move(text)); },
+        *tools,
         [this](const auto& id, A::EventT event) { Event(id, std::move(event)); });
     skills_service = std::make_unique<host::SkillsService>(db);
     if (!options.broker_socket.empty())
@@ -682,7 +680,6 @@ struct Service::State {
       case A::RequestPayload::HandoffRequest:
       case A::RequestPayload::HandoffReadRequest:
       case A::RequestPayload::EventsRequest:
-      case A::RequestPayload::CallIdRequest:
       case A::RequestPayload::ToolCatalogRequest:
       case A::RequestPayload::ToolCallRequest:
         return dispatch->Handle(request, human, lock);
@@ -1133,7 +1130,6 @@ auto Service::Shutdown() -> void {
   // No Release creates a watcher once stopping is set.
   state_->release_watch.request_stop();
   if (state_->release_watch.joinable()) state_->release_watch.join();
-  if (state_->decisions) state_->decisions->changed.notify_all();
   if (state_->web) state_->web->Stop();
   if (state_->environments) state_->environments->Shutdown();
   if (state_->execution_broker) state_->execution_broker->Stop();

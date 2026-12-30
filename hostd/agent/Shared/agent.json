@@ -391,7 +391,6 @@
       "read",
       "edit",
       "project_edit",
-      "project_copy",
       "project_connect",
       "project_make_subgraph",
       "project_layout",
@@ -419,13 +418,9 @@
       "log_range",
       "evaluate_nix",
       "card_dependencies",
-      "attached_folder_read",
-      "project_shell",
-      "tool_result_read",
       "demo_list",
       "demo_read",
-      "reference_read",
-      "artifact_read"
+      "reference_read"
     ]
   }
 }

@@ -36,7 +36,7 @@ constexpr auto kExternalWrite =
     R"({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true})";
 auto CatalogAnnotations(std::string_view name) -> const char* {
   if (name == "read" || name == "project_inspect" || name == "run_status" ||
-      std::ranges::contains(kAgentReads, name))
+      name == kDecisionList)
     return kReadOnly;
   if (name == "edit")
     return R"({"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false})";
@@ -339,8 +339,14 @@ class Server final : public McpSession {
   }
 
   auto Tools(bool legacy) -> std::string {
-    std::vector<std::string> tools = {OpenTool(), CloseTool(), ProjectsTool()};
-    if (worker_host_) {
+    std::shared_lock lock(session_mutex_);
+    const bool scoped = scope_.has_value();
+    lock.unlock();
+    std::vector<std::string> tools;
+    if (!scoped) tools.push_back(OpenTool());
+    tools.push_back(CloseTool());
+    if (!scoped) tools.push_back(ProjectsTool());
+    if (worker_host_ && !scoped) {
       tools.push_back(json::Encode(json::Members{
           {"name", json::Quote("tsugumi_workers")},
           {"annotations", kReadOnly},
@@ -359,7 +365,7 @@ class Server final : public McpSession {
                           R"("worker_public_key":{"type":"string","description":"Verified ed25519: SPKI public key"})"
                           R"(},"required":["id","name","endpoint","worker_public_key"],"additionalProperties":false})"}}));
     }
-    for (const auto& tool : tools_.Catalog()) {
+    for (const auto& tool : tools_.Catalog(scoped)) {
       json::Members spec{{"name", json::Quote(tool.name)},
                          {"annotations", CatalogAnnotations(tool.name)},
                          {"description", json::Quote(tool.description)},

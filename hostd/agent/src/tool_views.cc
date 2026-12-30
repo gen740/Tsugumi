@@ -25,12 +25,10 @@ auto ToolFailure(FailureCode kind, const std::string& message) -> std::string {
                     {"args", "[]"}})}});
 }
 
-auto ToolOutput(std::string_view raw, bool error,
-                std::vector<std::string> resources) -> ToolResult {
+auto ToolOutput(std::string_view raw, bool error) -> ToolResult {
   auto split = SplitToolImages(raw);
   split.text = host::AgentReferences(split.text);
-  return {std::move(split.text), error, std::move(split.images),
-          std::move(resources)};
+  return {std::move(split.text), error, std::move(split.images)};
 }
 
 namespace {
