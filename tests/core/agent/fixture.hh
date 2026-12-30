@@ -81,8 +81,6 @@ struct Reply {
           return test::View(r->value_as_RecentList()->projects());
         case H::ReplyPayload::DemoList:
           return test::View(r->value_as_DemoList()->demos());
-        case H::ReplyPayload::ModelList:
-          return test::View(r->value_as_ModelList()->models());
         default:
           throw std::runtime_error("Unexpected typed Host reply");
       }
@@ -93,10 +91,6 @@ struct Reply {
         return test::View(r->value_as_HelloResult());
       case A::ReplyPayload::Acknowledgement:
         return test::View(r->value_as_Acknowledgement());
-      case A::ReplyPayload::ConversationResult:
-        return test::View(r->value_as_ConversationResult());
-      case A::ReplyPayload::ConversationList:
-        return test::View(r->value_as_ConversationList()->conversations());
       case A::ReplyPayload::EventsPage:
         return test::View(r->value_as_EventsPage());
       case A::ReplyPayload::ToolCatalog:
@@ -209,21 +203,7 @@ class AgentFixture : public ::testing::Test {
     host = ConnectHost();
   }
 
-  // Kills hostd as a crash does, then waits for its tsugumi-agentd. The Agent
-  // ends on its own when its link closes, interrupting its turns and releasing
-  // each project's agent.lock; until then a new host's Agent cannot open those
-  // conversations and reads them as not found.
-  auto CrashHost() -> void {
-    // hostd logs each Agent it starts; host.log begins with this host.
-    const auto log = Read(directory.path / "host.log");
-    constexpr std::string_view started = "Started the Agent process (PID ";
-    const auto at = log.rfind(started);
-    service.Stop(true);
-    if (at == std::string::npos) return;
-    const auto agent = std::stoi(log.substr(at + started.size()));
-    if (!WaitForExit(agent, 10000))
-      throw std::runtime_error("the crashed host's Agent did not exit");
-  }
+  auto CrashHost() -> void { service.Stop(true); }
 
   auto Connect(bool user, bool websocket = false)
       -> std::unique_ptr<client::Connection> {
@@ -266,17 +246,7 @@ class AgentFixture : public ::testing::Test {
     return connection;
   }
 
-  auto Conversation(std::string id, bool user = false) -> std::string {
-    auto reply =
-        Call(user ? *human : *external,
-             A::RequestPayload::ConversationCreateRequest, [&](Builder& b) {
-               return A::CreateConversationCreateRequest(
-                          b, b.CreateString(id),
-                          project_id.empty() ? 0 : b.CreateString(project_id))
-                   .Union();
-             });
-    return JsonString(reply.View(), "/conversation/id");
-  }
+  auto Session() const -> std::string { return "external-" + project_id; }
 
   auto Inspect(const std::string& conversation, std::string operation = {})
       -> Reply {
@@ -304,6 +274,24 @@ class AgentFixture : public ::testing::Test {
     });
   }
 
+  auto ScopedTool(const std::vector<std::string>& cards, const std::string& name,
+                  const std::string& arguments) -> Reply {
+    A::ToolCallRequestT request;
+    request.project_id = project_id;
+    request.conversation_id = Session() + "-helper-" + std::string(64, 'a');
+    request.op_id = "scoped-" + std::to_string(++operation_id);
+    request.name = name;
+    request.arguments_json = arguments;
+    request.scope = std::make_unique<A::HelperScopeT>();
+    request.scope->read_cards = std::make_unique<A::HelperCardsT>();
+    request.scope->write_cards = std::make_unique<A::HelperCardsT>();
+    request.scope->run_cards = std::make_unique<A::HelperCardsT>();
+    request.scope->read_cards->cards = request.scope->write_cards->cards = cards;
+    return Call(*external, A::RequestPayload::ToolCallRequest, [&](Builder& b) {
+      return A::ToolCallRequest::Pack(b, &request).Union();
+    });
+  }
+
   auto Settings(const std::map<std::string, std::string>& change) -> Reply {
     const auto current =
         Call(*host, H::RequestPayload::SettingsGetRequest, [](Builder& b) {
@@ -327,90 +315,13 @@ class AgentFixture : public ::testing::Test {
   }
 
   // Stores an API key the host redacts from records and replies.
-  auto StoreKey(Tsugumi::Service::ProviderId provider, const std::string& key)
-      -> Reply {
-    return Call(*host, H::RequestPayload::ProviderSetRequest, [&](Builder& b) {
-      Tsugumi::Host::ProviderInputT input;
-      input.api_key = key;
-      return H::CreateProviderSetRequest(
-                 b, b.CreateString("desktop"), provider,
-                 Tsugumi::Host::ProviderInput::Pack(b, &input))
-          .Union();
-    });
-  }
-
-  // The local fixture provider is this case's model server: agent.fixturePort
-  // names it and agent.provider selects it. An input budget lowers the
-  // fixture model's context window through its catalog, as a provider
-  // reports one, from a separate catalog server so `model` keeps its queue.
-  // A context window of 0 keeps the host's window for an unlisted model.
-  auto Configure(const ModelServer& model, uint32_t context_window = 0)
-      -> void {
-    if (context_window) {
-      ModelServer catalog;
-      catalog.QueueHTTP(R"({"data":[{"id":"fixture","max_input_tokens":)" +
-                        std::to_string(context_window) + "}]}");
-      if (!Settings({{"agent.fixturePort", std::to_string(catalog.Port())}})
-               .Code()
-               .empty())
-        throw std::runtime_error("cannot point the fixture at its catalog");
-      const auto refreshed =
-          Call(*host, H::RequestPayload::ModelsListRequest, [](Builder& b) {
-            return H::CreateModelsListRequest(
-                       b, Tsugumi::Service::ProviderId::fixture, true,
-                       b.CreateString("desktop"))
-                .Union();
-          });
-      if (!refreshed.Code().empty())
-        throw std::runtime_error("cannot store the fixture's context window");
-    }
-    if (!Settings({{"agent.provider", Quote("fixture")},
-                   {"agent.fixturePort", std::to_string(model.Port())}})
-             .Code()
-             .empty())
-      throw std::runtime_error("cannot select the fixture provider");
-  }
-
-  auto Send(const std::string& conversation, const std::string& text,
-            std::string turn = "turn-1") -> Reply {
-    return Call(*external, A::RequestPayload::ConversationSendRequest,
-                [&](Builder& b) {
-                  return A::CreateConversationSendRequest(
-                             b, b.CreateString(conversation),
-                             b.CreateString(turn), b.CreateString(text))
-                      .Union();
-                });
-  }
-
-  auto Get(const std::string& conversation, bool user = false) -> Reply {
-    return Call(user ? *human : *external,
-                A::RequestPayload::ConversationGetRequest, [&](Builder& b) {
-                  return A::CreateConversationGetRequest(
-                             b, b.CreateString(conversation))
-                      .Union();
-                });
-  }
-
-  auto Events(const std::string& conversation, bool user = false) -> Reply {
+  auto Events(const std::string& conversation, bool user = true) -> Reply {
     return Call(user ? *human : *external, A::RequestPayload::EventsRequest,
                 [&](Builder& b) {
                   return A::CreateEventsRequest(b, b.CreateString(conversation),
                                                 0, 1000)
                       .Union();
                 });
-  }
-
-  auto WaitUntilIdle(const std::string& conversation) -> std::string {
-    // The fixture bounds waiting when the case does not observe Host events.
-    const auto deadline = std::chrono::steady_clock::now() + 8s;
-    do {
-      auto state = Get(conversation, true).View();
-      if (!JsonBool(state, "/busy")) return state;
-      std::this_thread::sleep_for(10ms);
-    } while (std::chrono::steady_clock::now() < deadline);
-    throw std::runtime_error("Agent did not finish:\n" +
-                             Events(conversation, true).View() + "\n" +
-                             Read(directory.path / "host.log"));
   }
 
   TemporaryDirectory directory;

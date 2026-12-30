@@ -28,18 +28,6 @@ auto View(T value) -> std::string {
 inline auto View(A::EventKind value) -> std::string {
   return Quote(A::EnumNameEventKind(value));
 }
-inline auto View(A::Role value) -> std::string {
-  return Quote(A::EnumNameRole(value));
-}
-inline auto View(A::ToolState value) -> std::string {
-  return Quote(A::EnumNameToolState(value));
-}
-inline auto View(A::HelperState value) -> std::string {
-  return Quote(A::EnumNameHelperState(value));
-}
-inline auto View(A::OperationKind value) -> std::string {
-  return Quote(A::EnumNameOperationKind(value));
-}
 inline auto View(A::DecisionState value) -> std::string {
   return Quote(A::EnumNameDecisionState(value));
 }
@@ -59,15 +47,6 @@ inline auto Object(
 inline auto View(const Tsugumi::Service::HelloResult* value) -> std::string;
 inline auto View(const Tsugumi::Service::Failure* value) -> std::string;
 inline auto View(const Tsugumi::Service::Acknowledgement* value) -> std::string;
-inline auto View(const A::ModelMessage* value) -> std::string;
-inline auto View(const Tsugumi::Service::Usage* value) -> std::string;
-inline auto View(const A::ToolRecord* value) -> std::string;
-inline auto View(const A::Helper* value) -> std::string;
-inline auto View(const A::Conversation* value) -> std::string;
-inline auto View(const A::InterruptedOperation* value) -> std::string;
-inline auto View(const A::ConversationResult* value) -> std::string;
-inline auto View(const A::ConversationEntry* value) -> std::string;
-inline auto View(const A::ConversationList* value) -> std::string;
 inline auto View(const A::Event* value) -> std::string;
 inline auto View(const A::SequencedEvent* value) -> std::string;
 inline auto View(const A::EventsPage* value) -> std::string;
@@ -87,8 +66,6 @@ inline auto View(const H::RecentProject* value) -> std::string;
 inline auto View(const H::RecentList* value) -> std::string;
 inline auto View(const H::Demo* value) -> std::string;
 inline auto View(const H::DemoList* value) -> std::string;
-inline auto View(const H::Model* value) -> std::string;
-inline auto View(const H::ModelList* value) -> std::string;
 template <class T>
 auto View(const flatbuffers::Vector<T>* values) -> std::string {
   std::string out = "[";
@@ -116,88 +93,6 @@ inline auto View(const Tsugumi::Service::Acknowledgement* value)
   if (!value) return "null";
   return Object({{"accepted", View(value->accepted())}});
 }
-inline auto View(const A::ModelMessage* value) -> std::string {
-  if (!value) return "null";
-  return Object(
-      {{"role", View(value->role())},
-       {"content",
-        (value->content_json() ? value->content_json()->str() : "null")},
-       {"display", View(value->display())},
-       {"contextSummary", View(value->context_summary())}});
-}
-inline auto View(const Tsugumi::Service::Usage* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"inputTokens", View(value->input_tokens())},
-                 {"outputTokens", View(value->output_tokens())},
-                 {"cacheReadTokens", View(value->cache_read_tokens())},
-                 {"cacheWriteTokens", View(value->cache_write_tokens())}});
-}
-inline auto View(const A::ContextSize* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"tokens", View(value->tokens())},
-                 {"windowTokens", View(value->window_tokens())}});
-}
-inline auto View(const A::ToolRecord* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"id", View(value->id())},
-                 {"name", View(value->name())},
-                 {"arguments", View(value->arguments_json())},
-                 {"state", View(value->state())},
-                 {"result", View(value->result_json())},
-                 {"isError", View(value->is_error())}});
-}
-inline auto View(const A::Helper* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"call_id", View(value->call_id())},
-                 {"task", View(value->task())},
-                 {"messages", View(value->messages())},
-                 {"result", (value->result_json() ? value->result_json()->str()
-                                                  : "null")},
-                 {"state", View(value->state())}});
-}
-inline auto View(const A::Conversation* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"id", View(value->id())},
-                 {"title", View(value->title())},
-                 {"updatedAt", View(value->updated_at())},
-                 {"messages", View(value->messages())},
-                 {"archive", View(value->archive())},
-                 {"summary", View(value->summary())},
-                 {"tools", View(value->tools())},
-                 {"helpers", View(value->helpers())},
-                 {"context", View(value->context())}});
-}
-inline auto View(const A::InterruptedOperation* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"kind", View(value->kind())},
-                 {"id", View(value->id())},
-                 {"name", View(value->name())},
-                 {"arguments_json", View(value->arguments_json())}});
-}
-inline auto View(const A::ConversationResult* value) -> std::string {
-  if (!value) return "null";
-  return Object(
-      {{"conversation", View(value->conversation())},
-       {"busy", View(value->busy())},
-       {"resumable", View(value->resumable())},
-       {"continuable", View(value->continuable())},
-       {"interrupted_operation", View(value->interrupted_operation())},
-       {"project_id", View(value->project_id())},
-       {"event_seq", View(value->event_seq())},
-       {"run_wake", View(value->run_wake())}});
-}
-inline auto View(const A::ConversationEntry* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"id", View(value->id())},
-                 {"project_id", View(value->project_id())},
-                 {"title", View(value->title())},
-                 {"updatedAt", View(value->updated_at())},
-                 {"busy", View(value->busy())}});
-}
-inline auto View(const A::ConversationList* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"conversations", View(value->conversations())}});
-}
 inline auto View(const A::Event* value) -> std::string {
   if (!value) return "null";
   return Object({{"kind", View(value->kind())},
@@ -207,9 +102,7 @@ inline auto View(const A::Event* value) -> std::string {
                  {"id", View(value->id())},
                  {"name", View(value->name())},
                  {"ok", View(value->ok())},
-                 {"index", View(value->index())},
-                 {"asked", View(value->asked())},
-                 {"event", View(value->event())}});
+                 {"asked", View(value->asked())}});
 }
 inline auto View(const A::SequencedEvent* value) -> std::string {
   if (!value) return "null";
@@ -267,7 +160,7 @@ inline auto View(const H::DemoPaths* value) -> std::string {
 inline auto View(const Tsugumi::Service::TextResult* value) -> std::string {
   if (!value) return "null";
   return Object(
-      {{"text", View(value->text())}, {"usage", View(value->usage())}});
+      {{"text", View(value->text())}});
 }
 inline auto View(const H::ProjectDefaults* value) -> std::string {
   if (!value) return "null";
@@ -303,13 +196,5 @@ inline auto View(const H::Demo* value) -> std::string {
 inline auto View(const H::DemoList* value) -> std::string {
   if (!value) return "null";
   return Object({{"demos", View(value->demos())}});
-}
-inline auto View(const H::Model* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"id", View(value->id())}, {"name", View(value->name())}});
-}
-inline auto View(const H::ModelList* value) -> std::string {
-  if (!value) return "null";
-  return Object({{"models", View(value->models())}});
 }
 }  // namespace tsugumi::test

@@ -4,8 +4,7 @@ import TsugumiAgentClient
 import TsugumiRPC
 import TsugumiTestSupport
 
-// The auth fixture temporarily selects a host through TSUGUMI_HOST_STATE.
-extension AuthenticationTests {
+@Suite struct RPCTraceTests {
   @MainActor @Test(.timeLimit(.minutes(1)))
   func observesHostLaunchAndRestartAndReceivesTraceOnTheSocketThread() async throws {
     let environment = ProcessInfo.processInfo.environment

@@ -1,6 +1,5 @@
-// An ordinary Card's face: its name (two lines at most), one status line and
-// the stage circles on the right. Its size is the same in every state and for
-// any name; the rest is on hover. The Mac app checks the same (UILogicTests:
+// An ordinary Card shows its name and a state symbol. Selecting or hovering
+// reveals the status line and stages without changing the Card's size. The Mac app checks the same (UILogicTests:
 // aCardsFaceKeepsItsSizeWhateverItsState, aCardsStatusLineSaysItsStateInOneLine,
 // theHoverHasWhatTheFaceLeavesOut).
 import assert from 'node:assert/strict'
@@ -23,6 +22,7 @@ const { stageProgressOf } = await import('../src/model/stagePipeline')
 const { formatShortDuration, relativeAge } = await import('../src/model/format')
 const { stagePipeline } = await import('../src/model/stagePipeline')
 const { CardNodeView, statusLine } = await import('../src/ui/cardNode')
+const { cardAppearance, faceDisplay } = await import('../src/ui/dom/cardVisuals')
 const { cardHoverContent, hoverContent } = await import('../src/ui/dom/details')
 const { D } = await import('../src/wire/rpc')
 const { diagnosticText, failureText, notStartedText } = await import('../src/model/workerSelection')
@@ -45,6 +45,30 @@ const failed: Data = {
   ...card(), state: D.CardState.failed, invocation: 1n, failure: '\nerror: no such file\n  at main.py:3', stage: stages('done', 'failed', 'notRun'),
 }
 const long = card('a long name of a Card '.repeat(6))
+
+{
+  for (const data of [card(), succeeded]) {
+    assert.equal(cardAppearance(data, false).border, 'none')
+    assert.equal(cardAppearance(data, true).border, 'var(--accent)')
+  }
+  assert.equal(cardAppearance({ ...card(), state: D.CardState.blocked }, false).border, 'none')
+  const invalid = { ...card(), errors: ['bad definition'], state: D.CardState.not_started }
+  assert.equal(faceDisplay(invalid).compact, false)
+  assert.equal(cardAppearance(invalid, false).border, cardAppearance(failed, false).border)
+  assert.equal(faceDisplay(card()).mark, '○')
+  assert.equal(faceDisplay(succeeded).mark, '✓')
+  assert.equal(faceDisplay(succeeded).compact, true)
+  assert.equal(faceDisplay(failed).stages, true)
+  const reused = { ...succeeded, reusedOutput: true, runMark: '実験モード' }
+  assert.equal(faceDisplay(reused).compact, false)
+  assert.equal(statusLine(reused).text, '出力を再利用 ×3')
+  assert.equal(statusLine({ ...succeeded, seconds: 0.034, runMark: '実験モード' }).text, '成功 ×3 · 34 ms')
+  for (const data of [queued, running, failed]) {
+    assert.notEqual(cardAppearance(data, false).border, 'none')
+  }
+  assert.notEqual(cardAppearance({ ...card(), kind: 'draft' }, false).border, 'none')
+  assert.equal(cardAppearance({ ...card(), kind: 'invalid' }, false).border, cardAppearance(failed, false).border)
+}
 
 {
   // The same size whatever the state and the name.
@@ -116,10 +140,11 @@ const long = card('a long name of a Card '.repeat(6))
 {
   // One status line per state.
   assert.equal(statusLine(card()).text, '未実行')
-  assert.equal(statusLine(running).text, STAGE_INFO[Stage.execute].active)
+  assert.equal(statusLine(running).text, '2/3 ' + STAGE_INFO[Stage.execute].active)
   assert.equal(statusLine(running).color, cardState(D.CardState.running).color)
   assert.equal(statusLine(queued).text, 'waiting for a worker')
-  assert.equal(statusLine(succeeded, now).text, `${cardState(D.CardState.succeeded).label} ×3 · ${relativeAge(now - 180_000, now)} · 4.0 s`)
+  assert.equal(statusLine(succeeded, now).text, `${cardState(D.CardState.succeeded).label} ×3 · 4.0 s`)
+  assert.equal(statusLine(succeeded, now).hover, relativeAge(now - 180_000, now))
   assert.equal(statusLine(succeeded, now).color, 'secondary')
   assert.equal(statusLine(failed).text, 'run: no such file')
   assert.equal(statusLine(failed).color, cardState(D.CardState.failed).color)
@@ -172,7 +197,7 @@ const long = card('a long name of a Card '.repeat(6))
     stage: { ...stages('done', 'running', 'pending'), items: stages('done', 'running', 'pending').items.map((i) => i.stage === Stage.execute ? { ...i, waiting: true } : i) },
     activity: 'waiting (worker slot)', activityDetail: 'waiting for a free slot on the worker', worker: 'ttl', liveness: 'CPU 00:00:01.00',
   }
-  assert.equal(statusLine(waits).text, 'waiting (worker slot)')
+  assert.equal(statusLine(waits).text, '2/3 waiting (worker slot)')
   assert.deepEqual(new CardGeometry(waits).size, new CardGeometry(card()).size)
   assert.ok(renderToStaticMarkup(<CardNodeView data={waits} />).includes('cv-dot-waiting'))
   const live = cardHoverContent(waits, { description: undefined, lines: [] })
@@ -380,6 +405,8 @@ const long = card('a long name of a Card '.repeat(6))
   assert.ok(sizes.length && Math.max(...sizes) <= 12 * 0.2 + 1e-9, `fonts at 20 %: ${sizes}`)
   assert.ok(!far.includes('>sequence<'), 'no port names at 20 %')
   assert.match(far, /cv-status-line"[^>]*visibility:hidden/)
-  assert.ok(far.includes('stroke-width="0.2"'), 'the outline at 20 %')
+  assert.match(far, /cv-card-stroke"[^>]*><path [^>]*stroke="none"/)
+  const selected = renderToStaticMarkup(<CardNodeView data={named} zoom={0.2} selected />)
+  assert.ok(selected.includes('stroke-width="0.48"'), 'the selection outline at 20 %')
 }
 console.log('card face: passed')

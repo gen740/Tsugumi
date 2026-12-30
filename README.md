@@ -38,7 +38,7 @@ The first run needs internet access to fetch dependencies. The interface starts 
 2. Press ▶ on the Trigger Card. Open the `render` Card's artifacts to see the report.
 3. Change `heading` in `render` and run again from the Trigger. Compare the two reports. The title changes, and the regional totals stay the same because the seed is fixed.
 
-For a guided tour, send `$demo` in the built-in chat. To work on your own analysis with the built-in Agent, choose **Continue with ChatGPT** or add an Anthropic or OpenAI API key in **Settings → API**. [What the model receives](docs/design/security.md#what-is-sent-to-the-model)
+For a guided tour, open the demo guide in the Mac app. For help with your own project, connect [Codex](docs/codex.md) or [Claude Code](docs/claude-code.md) over MCP. Choose and sign in to the model in that client. [What the model receives](docs/design/security.md#what-is-sent-to-the-model)
 
 ![A Workflow that produces an RGB image and an energy spectrum from the same X-ray observation](docs/assets/screenshots/workflow.png)
 

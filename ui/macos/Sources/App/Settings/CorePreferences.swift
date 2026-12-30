@@ -11,8 +11,6 @@ final class CorePreferences {
   static let shared = CorePreferences()
   private var values: [String: Any] = [:]
   private var revision: String?
-  private var modelValues: [String: Any] = [:]
-  private(set) var summarySelection: Tsugumi_Service_ProviderSelectionT?
   private var editGeneration = 0
   private(set) var error: String?
   @ObservationIgnored private var pending: Task<Void, Never>?
@@ -26,14 +24,8 @@ final class CorePreferences {
             if type == "Connected" {
               self.editGeneration += 1
               self.revision = nil
-              self.summarySelection = nil
             }
             await self.reload()
-          }
-        } else if event["type"] as? String == "ProviderChanged", event["profile"] as? String == "desktop" {
-          Task { @MainActor [weak self] in
-            await self?.refreshProviderAvailability()
-            self?.summarySelection = try? await CoreHostClient.shared.modelSelection(.summary)
           }
         }
       }
@@ -53,7 +45,6 @@ final class CorePreferences {
     do {
       let value = try await CoreHostClient.shared.call("SettingsGetRequest", ["profile": "desktop"])
       guard generation == editGeneration else { return await loadSnapshot() }
-      let firstSnapshot = revision == nil
       let previousFolders = stringArray(forKey: "agent.trustedFolders") ?? []
       let nextRevision = value["revision"] as? String ?? ""
       if let revision, nextRevision <= revision { return }
@@ -62,24 +53,12 @@ final class CorePreferences {
         guard let key = item["key"] as? String, let setting = item["value"] else { return nil }
         return (key, setting)
       })
-      let newModels = values.filter { $0.key.hasPrefix("agent.provider") || $0.key.hasPrefix("agent.summaryModel") }
-      if summarySelection == nil || !NSDictionary(dictionary: modelValues).isEqual(to: newModels) {
-        summarySelection = try await CoreHostClient.shared.modelSelection(.summary)
-      }
-      modelValues = newModels
-      if firstSnapshot { await refreshProviderAvailability() }
       error = nil
       AppPreferences.shared.syncHostSettings()
       if previousFolders != (stringArray(forKey: "agent.trustedFolders") ?? []) {
         for session in AppModel.shared.sessions.values { try? await session.refreshProjectTrust() }
       }
     } catch { self.error = String(describing: error) }
-  }
-  private func refreshProviderAvailability() async {
-    async let anthropic = try? CoreHostClient.shared.usable(.anthropic)
-    async let openAI = try? CoreHostClient.shared.usable(.openAI)
-    async let chatGPT = try? CoreHostClient.shared.usable(.chatGPT)
-    _ = await (anthropic, openAI, chatGPT)
   }
   func string(forKey key: String) -> String? { values[key] as? String }
   func bool(forKey key: String) -> Bool { values[key] as? Bool ?? false }
@@ -97,21 +76,7 @@ final class CorePreferences {
   }
   func value<T>(_ key: String, fallback: T) -> T { values[key] as? T ?? fallback }
 
-  /// Onboarding waits for the write against the current Host account and revision.
-  func selectChatGPT(clientId: String) async throws {
-    await pending?.value
-    let get = Tsugumi_Host_SettingsGetRequestT()
-    get.profile = "desktop"
-    let current: Tsugumi_Host_SettingsT = try await CoreHostClient.shared.hostCall(.settingsgetrequest, get)
-    let account = Tsugumi_Host_ExpectedAccountT()
-    account.profile = get.profile
-    account.clientId = clientId
-    try await writeSetting("agent.provider", value: .string("chatgpt"), revision: current.revision, account: account)
-    await loadSnapshot()
-  }
-
-  private func writeSetting(_ key: String, value: JSONValue, revision: String,
-                            account: Tsugumi_Host_ExpectedAccountT? = nil) async throws {
+  private func writeSetting(_ key: String, value: JSONValue, revision: String) async throws {
     let change = Tsugumi_Host_SettingT()
     change.key = key
     change.setDocument(value)
@@ -119,7 +84,6 @@ final class CorePreferences {
     update.profile = "desktop"
     update.revision = revision
     update.changes = [change]
-    update.chatgptAccount = account
     let _: Tsugumi_Host_SettingsT = try await CoreHostClient.shared.hostCall(.settingsupdaterequest, update)
   }
 

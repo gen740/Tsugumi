@@ -5,6 +5,8 @@ struct WireDraw {
   enum Style { case normal, carried, active, selected }
   var path: Path
   var style: Style
+  enum Emphasis { case normal, near, far }
+  var emphasis: Emphasis = .normal
   /// A wire to or from a Draft is dotted, whatever its style.
   var dotted = false
   var executionList = false
@@ -21,9 +23,7 @@ struct WireLayer: View {
   let wires: [WireDraw]
   var animate = false
   var zoom: Double = 1
-  /// The birds (the Agent's and its helpers'): a wire one of them threads is
-  /// drawn by its presence layer meanwhile.
-  var presences: [AgentPresence] = []
+  var presence: AgentPresence?
 
   /// The active wires' dashes, and how fast they flow (points per second).
   static let dash: [CGFloat] = [8, 6]
@@ -38,8 +38,8 @@ struct WireLayer: View {
 
   var body: some View {
     let anyActive = animate && wires.contains { $0.style == .active }
-    let _ = presences.map(\.revision)
-    let threading = presences.contains { $0.animating(at: Date()) }
+    let _ = presence?.revision
+    let threading = presence?.animating(at: Date()) == true
     // At the display's frame rate, the phase wrapping at exactly one dash
     // period, so the dashes flow without a jump.
     SwiftUI.TimelineView(.animation(paused: !anyActive && !threading)) { t in
@@ -50,17 +50,19 @@ struct WireLayer: View {
         let w = max(1, 1.6 * min(1.4, zoom))
         for wire in wires {
           // A wire the Agent is threading is drawn by the presence layer.
-          if let th = wire.thread, presences.contains(where: { $0.thread(th, at: t.date) != .plain }) { continue }
+          if let th = wire.thread, let presence, presence.thread(th, at: t.date) != .plain { continue }
+          let emphasized = wire.emphasis == .near
+          ctx.opacity = wire.emphasis == .far && wire.style != .selected && wire.style != .active ? 0.42 : 1
           let dots = wire.dotted ? Self.dot : []
           let width = { (w: CGFloat) in
-            let thick = w + (wire.executionList ? 2.8 : 0)
+            let thick = w + (emphasized ? 1.2 : 0) + (wire.executionList ? 2.8 : 0)
             return wire.dotted ? max(thick, Self.dotMin) : thick
           }
           switch wire.style {
           case .normal:
             ctx.stroke(wire.path, with: .color(.secondary.opacity(0.75)), style: StrokeStyle(lineWidth: width(w), lineCap: .round, lineJoin: .round, dash: dots))
           case .carried:
-            ctx.stroke(wire.path, with: .color(.orange.opacity(0.8)), style: StrokeStyle(lineWidth: width(w + 0.4), lineCap: .round, lineJoin: .round, dash: dots))
+            ctx.stroke(wire.path, with: .color(.orange.opacity(emphasized ? 1 : 0.65)), style: StrokeStyle(lineWidth: width(w + 0.4), lineCap: .round, lineJoin: .round, dash: dots))
           case .active:
             ctx.stroke(wire.path, with: .color(.orange), style: StrokeStyle(lineWidth: width(w + 0.6), lineCap: .round, lineJoin: .round,
                                                                              dash: wire.dotted ? dots : anyActive ? Self.dash : [], dashPhase: phase))

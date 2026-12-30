@@ -178,7 +178,7 @@ export function ProjectChooser({ onOpen }: { onOpen: (path: string) => void }) {
           </div>
         )}
       </div>
-      <GuideCorner screen={showDemos ? 'demos' : 'home'} />
+      <GuideCorner />
       {showNew && <NewProjectSheet onClose={() => setShowNew(false)} onCreated={onOpen} />}
       {picking && <FolderPicker message={L('tsugumi.json を含むフォルダを選んでください')} requireProject onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); onOpen(p) }} />}
     </div>

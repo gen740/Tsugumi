@@ -423,7 +423,7 @@ class Edge {
         message["params"] = Encode(params);
         if (sessions_.size() >= 128) return Error(429, "too_many_sessions");
         sid = crypto::random_token(32);
-        dispatch = NewMcpSession(launch_);
+        dispatch = NewMcpSession(launch_, grant);
         sessions_.emplace(sid, Session{dispatch, grant, selected, now});
       } else {
         if (sid.empty()) return Error(400, "missing_session");

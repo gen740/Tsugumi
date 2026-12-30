@@ -6,7 +6,7 @@ namespace {
 TEST_F(AgentProjectFixture,
        PutCreatesMissingFilesAndKeepsExplicitExpectations) {
   StartProject();
-  const auto conversation = Conversation("put-missing");
+  const auto conversation = Session();
   const auto root = directory.path / "project";
   const std::string create =
       R"({"edits":[{"file_path":"definitions/data/_card.json","put":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}","expect_missing":true},{"file_path":"definitions/data/README.md","put":"---\ntitle: data\ndescription:\n---\n","expect_missing":true},{"file_path":"tsugumi.json","selector":[{"field":"canvas"},{"field":"cards"}],"old_value":{"present":true,"value":[]},"new_value":{"present":true,"value":[{"id":"data"}]}},{"file_path":"definitions/data/src/main.py","put":"original"}]})";
@@ -49,7 +49,7 @@ TEST_F(AgentProjectFixture,
 
 TEST_F(AgentProjectFixture, MalformedEditReportsTheFieldWithoutWriting) {
   StartProject();
-  const auto conversation = Conversation("edit-decode");
+  const auto conversation = Session();
   const auto project = directory.path / "project/tsugumi.json";
   const auto before = Read(project);
   const auto reply =
@@ -78,7 +78,7 @@ TEST_F(AgentProjectFixture,
   StartProject(
       false,
       R"({"nixPath": [],"canvas":{"cards":[{"id":"start"},{"id":"plan"},{"id":"next"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"plan"}},{"from":{"card":"plan"},"to":{"card":"next"}}]}})");
-  const auto conversation = Conversation("draft-edit");
+  const auto conversation = Session();
   // One edit implements plan: its definition, sources and both wire ends.
   const std::string args =
       R"({"edits":[{"file_path":"definitions/plan/_card.json","selector":[],"old_value":{"present":true,"value":{"type":"draft","symbol":"none"}},"new_value":{"present":true,"value":{"type":"code","symbol":"none","inputs":[{"name":"start"}],"maxRuns":1,"reuseWorker":false,"timeoutSeconds":0,"buildTimeoutSeconds":0,"recordLogs":"project","recordIO":"project","sandbox":{"filesystem":true,"pid":true,"ipc":true,"identity":true,"limits":{"cpu":0,"memoryMiB":0}},"grants":{"network":false,"gui":false},"systems":["aarch64-linux"]}}},)"
@@ -115,7 +115,7 @@ TEST_F(AgentProjectFixture,
 TEST_F(AgentProjectFixture,
        NarrowEditKeepsCanonicalProjectTextAndReplaysTheToolCall) {
   StartProject();
-  const auto conversation = Conversation("atomic-edit");
+  const auto conversation = Session();
   const auto before = Read(directory.path / "project/tsugumi.json");
   const std::string args =
       R"({"edits":[{"file_path":"tsugumi.json","selector":[{"field":"name"}],"old_value":{"present":true,"value":"PRIVATE_PROJECT_SENTINEL"},"new_value":{"present":true,"value":"Renamed"}}]})";
@@ -150,7 +150,7 @@ TEST_F(AgentProjectFixture,
 TEST_F(AgentProjectFixture,
        NarrowFileEditCommitsTextReplacementAndGuardedMoveTogether) {
   StartProject();
-  const auto conversation = Conversation("atomic-file-edit");
+  const auto conversation = Session();
   const auto created = Tool(
       conversation, "project_edit",
       R"({"edits":[{"file_path":"definitions/data/_card.json","put":"{\"type\":\"draft\",\"symbol\":\"pencil.and.outline\"}","expect_missing":true},{"file_path":"definitions/data/README.md","put":"---\ntitle: data\ndescription:\n---\n","expect_missing":true},{"file_path":"tsugumi.json","selector":[{"field":"canvas"},{"field":"cards"}],"old_value":{"present":true,"value":[]},"new_value":{"present":true,"value":[{"id":"data"}]}},{"file_path":"definitions/data/file.txt","put":"old text","expect_missing":true}]})",
@@ -247,7 +247,7 @@ TEST_F(AgentProjectFixture,
   StartProject(
       false,
       R"({"name":"Graph","nixPath": [{"name":"sdk","url":"github:org/sdk"}],"canvas":{"cards":[{"id":"a"},{"id":"b"}],"connections":[]}})");
-  const auto conversation = Conversation("transform");
+  const auto conversation = Session();
   auto connected =
       Tool(conversation, "project_connect",
            R"({"from_card":"a","from_port":"","to_card":"b","to_port":""})",
@@ -308,7 +308,7 @@ TEST_F(AgentProjectFixture, DeleteCardsUsesTheCanvasDeleteAtTheReadRevision) {
   StartProject(
       false,
       R"({"name":"Delete","agentExclude":[],"nixPath": [],"canvas":{"cards":[{"id":"a"},{"id":"b"},{"id":"outer"}],"connections":[{"from":{"card":"a"},"to":{"card":"b"}}]}})");
-  const auto conversation = Conversation("delete-cards");
+  const auto conversation = Session();
   const auto revision = [&] {
     return JsonString(JsonString(Inspect(conversation).View(), "/text"),
                       "/value/rev");
@@ -396,7 +396,7 @@ TEST_F(AgentProjectFixture, NarrowEditRequiresWriteAndPermissionApproval) {
   StartProject(
       false,
       R"({"name":"Permissions","nixPath": [],"canvas":{"cards":[{"id":"a"}],"connections":[]}})");
-  const auto conversation = Conversation("permissions-edit");
+  const auto conversation = Session();
   const auto before = Read(directory.path / "project/definitions/a/_card.json");
   const std::string args =
       R"({"edits":[{"file_path":"definitions/a/_card.json","selector":[{"field":"grants"},{"field":"network"}],"old_value":{"present":true,"value":false},"new_value":{"present":true,"value":true}}]})";

@@ -15,14 +15,6 @@ namespace tsugumi::cli {
 namespace {
 using reflection::BaseType;
 
-// Requests that are not operations of their own: the connection's Hello, the
-// call bookkeeping of ToolCallRequest, showing and closing a project
-// (tsugumi_open, tsugumi_close) and the person's answer to a decision, which
-// only the person gives.
-constexpr std::string_view kHidden[] = {
-    "HelloRequest", "ToolCallCancelRequest", "CallIdRequest",
-    "ShowRequest",  "CloseRequest",          "DecisionResolveRequest"};
-
 auto Schema() -> const reflection::Schema& {
   static const auto* schema = [] {
     flatbuffers::Verifier verifier(tsugumi_agent_bfbs, tsugumi_agent_bfbs_size);
@@ -176,9 +168,8 @@ auto AgentOperations() -> const std::vector<AgentOperation>& {
       const auto* object = schema.objects()->Get(value->union_type()->index());
       const auto full = object->name()->str();
       const auto request = full.substr(full.rfind('.') + 1);
-      bool hidden = false;
-      for (const auto name : kHidden) hidden = hidden || request == name;
-      if (hidden) continue;
+      // Only the decision query is a public operation. Never forward raw RPCs.
+      if (request != "DecisionListRequest") continue;
       const auto operation = std::regex_replace(request, std::regex("Request$"), "");
       const auto doc = Documentation(object->documentation());
       out.push_back({ToolName(request), value->name()->str(), doc.empty() ? operation : doc,

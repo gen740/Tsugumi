@@ -22,10 +22,7 @@ struct ProjectRegistry {
     std::string endpoint;
     std::string token;
   };
-  using ConversationPath =
-      std::function<std::optional<std::filesystem::path>(const std::string&)>;
-  ProjectRegistry(StateGate& gate, sql::Db& db,
-                  ConversationPath conversation_path);
+  ProjectRegistry(StateGate& gate, sql::Db& db);
   auto ReplacePath(const std::string& project,
                    const std::filesystem::path& folder) -> void;
   auto Lookup(std::string_view id) -> Project;
@@ -52,7 +49,6 @@ struct ProjectRegistry {
 
   StateGate& gate;
   sql::Db& db;
-  ConversationPath conversation_path;
 
  private:
   auto ValidateLocation(const std::string& project,

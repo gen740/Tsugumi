@@ -7,16 +7,14 @@
 #include <utility>
 #include <vector>
 
-#include "agent/provider.hh"
+#include "host/state_gate.hh"
+#include "tsugumi/util/sqlite.hh"
 #include "tsugumi/protocol/host_generated.h"
 #include "tsugumi/protocol/remote_worker_generated.h"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::host {
-struct Credentials;
-// The one store of host secrets, independent of platform UI and OAuth. It
-// holds provider API keys ("<profile>:<provider>") and Card secrets
-// ("card-secret/<project id>/<name>"); the two key forms never overlap.
+// Only the execution broker can retrieve Card and cache secret values.
 class SecretStore {
  public:
   virtual ~SecretStore() = default;
@@ -34,14 +32,13 @@ auto VMDefaultResources() -> Tsugumi::Host::VMResourcesT;
 auto VMResourceLimits() -> Tsugumi::Host::VMResourcesT;
 class Settings {
  public:
-  Settings(const std::filesystem::path& directory, Credentials& credentials,
+  Settings(const std::filesystem::path& directory, StateGate& gate, sql::Db& db,
            std::unique_ptr<SecretStore> secrets = {},
            std::function<void(std::string)> publish = {});
   ~Settings();
   static auto Handles(Tsugumi::Host::RequestPayload type) -> bool;
   auto Handle(const Tsugumi::Host::Request& request, uint64_t id)
       -> std::string;
-  auto Redact(std::string text) -> std::string;
   auto RedactionStrings() -> std::vector<std::string>;
   static auto Redact(std::string text, const std::vector<std::string>& secrets)
       -> std::string;
@@ -59,17 +56,10 @@ class Settings {
   // devices this host has now for a person to choose from.
   auto HostDevices(const std::string& project, bool available = false)
       -> Tsugumi::Host::HostDevicesT;
-  auto AllowUnscopedHelpers() -> bool;
   // vm.cpus, vm.memoryGiB and vm.storeGiB of the host; 0 (the default)
   // takes VMDefaultResources' value.
   auto VMResources() -> Tsugumi::Host::VMResourcesT;
   auto Language() -> std::string;
-  auto ModelSelection(const std::string& profile,
-                      Tsugumi::Service::ModelPurpose purpose)
-      -> Tsugumi::Service::ProviderSelectionT;
-  auto Resolve(const Tsugumi::Service::ProviderSelectionT& selection)
-      -> agent::ProviderConfig;
-
  private:
   struct State;
   std::unique_ptr<State> state_;

@@ -45,9 +45,6 @@ final class ProjectSession {
   /// Closed for good (close): it will not connect again.
   var closed = false
   var connectionMessage: String?
-  /// Hostd is restarting the environment to share attached folders: the view
-  /// keeps the project and the chat and shows the restart as a status.
-  var restartingEnvironment = false
   @ObservationIgnored var client: RPCClient?
   @ObservationIgnored var subscription: String?
   @ObservationIgnored var lastSeq: UInt64 = 0
@@ -55,8 +52,6 @@ final class ProjectSession {
   /// The one reconnection in progress (a gap and a lost connection reported
   /// together start it once).
   @ObservationIgnored var reconnectTask: Task<Void, Never>?
-  @ObservationIgnored var attachmentTask: Task<[(folder: String, resource: String)], Error>?
-  @ObservationIgnored var attachmentID: UUID?
   @ObservationIgnored var observerToken: UUID?
   var projectId: String?
   @ObservationIgnored var startTask: Task<Void, Never>?
@@ -77,10 +72,7 @@ final class ProjectSession {
   var confirmedDefinitionMeta: [String: JSONValue] = [:]
   /// The Agent on the canvas: what it reads, writes and threads.
   let presence = AgentPresence()
-  /// The helpers' birds while the Agent has work delegated (one per helper),
-  /// and which helper owns which root-level Card.
-  var helperPresences: [AgentPresence] = []
-  var cardHelper: [String: String] = [:]
+  let mcp = McpActivity()
   /// Externals by folder ("externals/<name>/", nested "…/externals/<name>/").
   var externals: [String: ExternalProject] = [:]
   /// Bytes of the files the core carries: nested projects' documents and the

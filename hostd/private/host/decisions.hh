@@ -16,7 +16,6 @@
 #include "tsugumi/util/sqlite.hh"
 
 namespace tsugumi::agent {
-struct ConversationStore;
 }
 namespace tsugumi::host {
 // The prefix of a decision's description, before the call's preview.

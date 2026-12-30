@@ -143,7 +143,7 @@ Rectangle {
             Item { width: 1; height: 8 }
             Heading { text: pane.l("表示中の Card") }
             Repeater {
-                model: pane.host.graph.cards ?? []
+                model: (pane.host.graph.cards ?? []).filter(card => pane.matches(card))
                 delegate: Entry {
                     required property var modelData
                     objectName: "side:" + modelData.key

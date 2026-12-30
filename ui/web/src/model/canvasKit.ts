@@ -131,6 +131,7 @@ export const NEW_PORT = ''
 /** Everything a Card view needs, with no dependency on a session. */
 export interface CardNodeData {
   runMark?: string
+  reusedOutput?: boolean
   title: string
   kind: CardKind
   symbol?: string

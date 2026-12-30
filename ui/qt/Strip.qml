@@ -6,6 +6,7 @@ Item {
     id: strip
     required property var host
     readonly property var session: host.session
+    property alias activity: mcp
     readonly property real inset: host.mac && host.visibility !== Window.FullScreen ? 80 : 12
     readonly property string scope: session.scope
     readonly property var crumbs: session.hierarchy.filter(row => !row.scope || scope === row.scope || scope.startsWith(row.scope + "/"))
@@ -46,7 +47,10 @@ Item {
                     Layout.minimumWidth: 0; Layout.fillWidth: true
                     implicitWidth: crumbText.implicitWidth + (index ? 16 : 4); implicitHeight: 28
                     Accessible.name: modelData.name
-                    onClicked: strip.session.navigate(modelData.scope)
+                    onClicked: {
+                        if (!index && !strip.scope) strip.host.showSidebar = !strip.host.showSidebar
+                        else strip.session.navigate(modelData.scope)
+                    }
                     contentItem: RowLayout {
                         spacing: 4
                         KindIcon { visible: crumb.index > 0; kind: "right"; size: 11; ink: strip.host.muted }
@@ -65,7 +69,7 @@ Item {
     Row {
         id: actions
         anchors.verticalCenter: parent.verticalCenter
-        x: strip.width - strip.host.chatSize - 14 - width; spacing: 8
+        x: strip.width - 14 - width; spacing: 8
         Rectangle {
             height: 34; radius: 17; color: strip.host.material; width: run.implicitWidth + 12
             Row {
@@ -104,6 +108,14 @@ Item {
                     }
                 }
                 Text {
+                    visible: text.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: strip.host.ink; font.pixelSize: 11; elide: Text.ElideRight
+                    width: Math.min(implicitWidth,Math.max(0,strip.width - strip.inset - 300))
+                    text: [strip.session.partialRun ? strip.l("実験モード") : "",
+                           strip.session.usesPartialResult ? strip.l("再利用あり") : ""].filter(Boolean).join(" · ")
+                }
+                Text {
                     id: clock
                     anchors.verticalCenter: parent.verticalCenter
                     color: strip.host.muted; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -116,6 +128,7 @@ Item {
                     Timer { interval: 50; repeat: true; running: strip.visible && strip.session.active; onTriggered: clock.now = Date.now() }
                 }
                 ActionButton {
+                    id: mode
                     objectName: "mode"
                     anchors.verticalCenter: parent.verticalCenter; quiet: true
                     symbol: strip.host.experiment ? "flask" : "workflow"; ink: strip.host.experiment ? strip.host.accent : strip.host.muted
@@ -123,11 +136,20 @@ Item {
                     enabled: !strip.host.locked; onClicked: strip.host.experiment = !strip.host.experiment
                 }
             }
+            AbstractButton {
+                objectName: "showResults"
+                x: 0; y: 0; height: parent.height; width: mode.x + run.x
+                Accessible.name: strip.l("実行結果") + " · " + indicator.label + " · " + clock.text
+                hoverEnabled: true
+                ToolTip.visible: hovered; ToolTip.text: strip.l("実行結果")
+                onClicked: strip.host.showResults()
+            }
         }
         Circle {
-            objectName: "openChat"
-            visible: !strip.host.showChat; symbol: "chat"; iconSize: 16
-            hint: strip.l("チャットを開く"); onClicked: strip.host.showChat = true
+            objectName: "toggleMcpActivity"; enabled: strip.session.canConnect
+            symbol: "activity"; iconSize: 16; hint: strip.l("MCP の操作履歴")
+            onClicked: strip.host.toggleMcpActivity()
+            McpActivity { id: mcp; host: strip.host; x: parent.width-width; y: parent.height+8 }
         }
     }
 }

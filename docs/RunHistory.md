@@ -30,7 +30,7 @@ failed cache push and evaluation diagnostics for empty batches.
 
 The root project's `runWorkerLimit` sets the total number of worker invocations a run may start (a new project writes 4096). If a batch needs more invocations than remain, its history shows an `execution_limit` failure before any member starts. Earlier invocations keep their results.
 
-1. Open **Card settings → Run History** and choose a run. From the bottom timeline, select a Card to see its log and the stage it reached.
+1. Open **Card settings → Run results → Run History** and choose a run. For a quick check, click the run clock and select a bar on the timeline to see the log for that invocation.
 2. Select an invocation when the Card ran more than once. Open **Ports** to inspect recorded values, **Log** to read its output and diagnostics, or **Info** to see its status and execution details. The log starts with a line of the stages and their times, then one foldable section per group: preparation, Nix evaluation and build; execution, where the Card's stdout and stderr are one stream in the order it wrote them; output validation and save. Running and failed sections open automatically. For an environment preparation failure, expand the build section to see the original diagnostic and log.
 3. To keep structured values from future invocations, select **On** for **Record input and output values** under **Card settings → Ports**.
 
@@ -73,9 +73,9 @@ run, its directory and database row are removed. A recorded value keeps its
 original UUID. Run History marks typed references to the expired artifact
 as unavailable. Opening that UUID in a later run fails.
 
-## Follow evidence from chat
+## Follow evidence from MCP
 
-When the Agent cites a result in a chat reply, open its evidence link to inspect the referenced Card, run, invocation, log or artifact in that project. For example, ask which invocation produced a result and use the linked log to check it. Every run has its own UUID, even when you run the same version twice. Some labels show just the first eight characters. A link uses the full UUID. If you restore a backup or copy only the Git repository, a note may still name a run whose records are missing. Its link stays unavailable until the original records are restored.
+Ask the Agent for the Run UUID, Card path, invocation and the read path of the output, log or artifact it checked. Use Run History to inspect the same record. Labels may abbreviate a UUID. Use the full ID for MCP requests. A project copied without its history does not contain these records.
 
 ## Copy or delete history
 

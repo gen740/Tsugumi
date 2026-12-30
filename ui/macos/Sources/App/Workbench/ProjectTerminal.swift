@@ -12,7 +12,6 @@ import TsugumiLauncher
 /// running commands alone.
 struct ProjectTerminalPanel: View {
   let session: ProjectSession
-  var onClose: (() -> Void)?
 
   private var terminals: ProjectTerminals { session.terminals }
 
@@ -29,10 +28,6 @@ struct ProjectTerminalPanel: View {
           .disabled(!terminals.canOpen)
           .help(terminals.canOpen ? String(localized: "別のターミナルを開きます（実行中のコマンドは続きます）")
                                   : String(localized: "ターミナルは同時に \(ProjectTerminals.limit) 個までです"))
-        if let onClose {
-          Button(action: onClose) { Image(systemName: "xmark").font(.caption) }
-            .buttonStyle(.borderless).help("パネルを隠します（ターミナルは開いたままで、実行中のコマンドは続きます）")
-        }
       }
       .padding(.horizontal, 8).padding(.vertical, 4)
       ScrollView(.horizontal) {

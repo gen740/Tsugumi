@@ -6,7 +6,7 @@ namespace {
 TEST_F(AgentProjectFixture,
        HostLayoutRejectionReplaysWithoutLookingForACoreReceipt) {
   StartProject();
-  const auto conversation = Conversation("host-layout-validation");
+  const auto conversation = Session();
   const auto before = JsonString(Inspect(conversation).View(), "/text");
   const auto revision = JsonString(before, "/value/rev");
   const auto arguments =
@@ -33,7 +33,7 @@ TEST_F(AgentProjectFixture, NotesAreAddedNearACardAndEditedAsTheLayoutView) {
       false,
       R"({"name":"Notes","nixPath": [],"canvas":{"cards":[{"id":"a"}],"connections":[]}})",
       R"({"cards":{"a":{"x":100,"y":300}}})");
-  const auto conversation = Conversation("notes");
+  const auto conversation = Session();
   const auto added = Tool(conversation, "add_note",
                           R"({"card":"a","text":"SEED_DIVERGES"})");
   ASSERT_FALSE(JsonBool(added.View(), "/isError")) << added.View();

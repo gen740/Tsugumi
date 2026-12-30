@@ -21,7 +21,7 @@
 namespace tsugumi::cli {
 
 inline constexpr std::string_view kAgentReads[] = {
-    "agent_decision_list", "agent_conversation_list", "agent_conversation_get"};
+    "agent_decision_list"};
 
 struct ToolInfo {
   std::string name;
@@ -44,7 +44,7 @@ class AgentTools {
 
   explicit AgentTools(Launch launch);
 
-  /** Tools published to external clients, including conversation reads. */
+  /** Tools published to external clients, including approval status. */
   auto Catalog() -> std::vector<ToolInfo>;
 
   struct Shown {
@@ -57,6 +57,8 @@ class AgentTools {
   enum class Display { Hold, Existing, Open };
   auto Show(const std::string& path, bool create, Display display) -> Shown;
   auto Current() -> std::optional<Shown>;
+  auto Handoffs(const std::string& project, std::optional<uint64_t> after)
+      -> Tsugumi::Agent::HandoffPageT;
   struct Closed {
     std::string path;
     bool stopped = false;

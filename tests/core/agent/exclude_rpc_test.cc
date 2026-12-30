@@ -100,7 +100,7 @@ class AgentExclusionRPC : public AgentProjectFixture {
                             {"nixPath", "[]"},
                             {"agentExclude", j::Encode(entries)},
                             {"canvas", R"({"cards":[],"connections":[]})"}}));
-    const auto conversation = Conversation("exclusion");
+    const auto conversation = Session();
     return conversation;
   }
 };
@@ -386,7 +386,7 @@ TEST_F(AgentExclusionRPC, ProjectFileOffsetsAddressTheVisibleGraph) {
     Write(directory.path / "project/definitions" / id / "_card.json",
           R"({"type":"draft","symbol":"pencil.and.outline"})");
   StartProject(false, R"({"name":"Project","nixPath":[],"agentExclude":["definitions/hidden"],"canvas":{"cards":[{"id":"public"},{"id":"hidden"}],"connections":[]}})");
-  const auto conversation = Conversation("pages");
+  const auto conversation = Session();
   const auto read = [&](const std::string& args) {
     const auto reply = Tool(conversation, "project_file_read", args);
     EXPECT_EQ(Error(reply), "") << Diagnostic(reply);
@@ -470,7 +470,7 @@ TEST_F(AgentExclusionRPC, TrackedDataIsReadFromTheProjectFolder) {
   Write(directory.path / "project/data/hidden.csv", "HIDDEN_DATA_SENTINEL");
   Write(directory.path / "project/loose.csv", "loose");
   StartProject(false, R"({"name":"Project","nixPath":[],"trackedPaths":["data"],"agentExclude":["data/hidden.csv"],"canvas":{"cards":[],"connections":[]}})");
-  const auto c = Conversation("tracked");
+  const auto c = Session();
   const auto read = Tool(c, "project_file_read", R"({"path":"data/tokyo.csv"})");
   EXPECT_EQ(Error(read), "") << Diagnostic(read);
   const auto value = j::Object(j::Get(j::Object(JsonString(read.View(), "/text")), "value", "{}"));
@@ -494,7 +494,7 @@ TEST_F(AgentExclusionRPC, TrackedDataIsReadFromTheProjectFolder) {
   EXPECT_EQ(Error(loose), "invalid_path");
   EXPECT_TRUE(Diagnostic(loose).contains("trackedPaths")) << Diagnostic(loose);
 }
-TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
+TEST_F(AgentExclusionRPC, DemoReadListAndCopyCannotReachExcludedDemo) {
   const auto demo = directory.path / "demos/ja/finished";
   Write(demo / "tsugumi.json",
         FixtureProjectDocument(
@@ -516,22 +516,6 @@ TEST_F(AgentExclusionRPC, DemoReadListCopyAndHelpersCannotReachExcludedDemo) {
           c, "project_copy",
           R"({"source":"demo","demo":"ja/finished","card":"step","id":"copied","base_rev":"0"})")),
       "not_found");
-  ModelServer model;
-  model.Queue(AnthropicTool("list", "read", R"({"path":"demo:"})"));
-  model.Queue(
-      AnthropicTool("read", "read",
-                    R"({"path":"demo:ja/finished/definitions/step/src/note.txt"})"));
-  model.Queue(AnthropicText("Done"));
-  Configure(model);
-  const auto result = Tool(
-      c, "delegate",
-      R"({"tasks":[{"name":"reader","instruction":"Read the bundled examples.","read_cards":[],"write_cards":[],"run_cards":[]}]})");
-  ASSERT_TRUE(result.Code().empty()) << result.Code();
-  const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 3u);
-  EXPECT_FALSE(requests.back().contains("EXCLUDED_DEMO_SENTINEL"));
-  EXPECT_FALSE(requests.back().contains("EXCLUDED_TITLE"));
-  EXPECT_TRUE(requests.back().contains("not_found"));
 }
 TEST_F(AgentExclusionRPC, DemoCardCopySavesItsDefinitionAndSources) {
   const auto demo = directory.path / "demos/en/source";

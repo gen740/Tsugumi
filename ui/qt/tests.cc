@@ -5,7 +5,7 @@
 #include <io.h>
 #endif
 
-#include <QDesktopServices>
+#include <QClipboard>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -25,18 +25,6 @@
 
 namespace {
 using tsugumi::qt::Session;
-
-class BrowserCapture final : public QObject {
-  Q_OBJECT
- public:
-  int launches = 0;
- public slots:
-  void open(const QUrl& url) {
-    if (url.host() == "auth.openai.com" &&
-        url.path() == "/api/accounts/authorize" && url.hasQuery())
-      ++launches;
-  }
-};
 
 bool CheckDemos(Session& session, const QString& demos) {
   int count = 0;
@@ -99,8 +87,8 @@ auto Find(QQuickItem* root, const QString& name) -> QQuickItem* {
 // Stand in for the CLI in the Nix build sandbox. Use the same argument
 // boundaries as a real project, including a folder with spaces in its name.
 int Reply(const QStringList& args) {
-  if (args.size() >= 2 && args[0] == "desktop" &&
-      (args[1] == "decisions" || args[1] == "chatgpt")) {
+  if (args.size() == 4 && args[0] == "desktop" && args[1] == "decisions" &&
+      args[2] == "--project") {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly | QIODevice::Unbuffered))
       return 2;
@@ -109,123 +97,75 @@ int Reply(const QStringList& args) {
       const auto line = input.readLine();
       if (line.isEmpty()) break;
       const auto data = QJsonDocument::fromJson(line).object();
-      if (args[1] == "decisions") {
-        if (!qEnvironmentVariableIsSet("QT_TEST_DECISION") || turn >= 3)
-          puts(R"({"decision":{}})");
-        else {
-          if (data.contains("allow")) {
-            if (data["id"] != QString::number(turn + 1) ||
-                data["allow"].toBool() != (turn == 1))
-              return 2;
-            ++turn;
-          }
-          if (turn == 3)
-            puts(R"({"decision":{}})");
-          else if (turn == 2)
-            puts(
-                R"({"decision":{"id":"3","asked":["operation_approval\nproject.save\n{}"]}})");
-          else {
-            const QJsonObject request{
-                {"id", QString::number(turn + 1)},
-                {"call_id", "call-47"},
-                {"conversation_id", turn ? "external-test" : "sample"},
-                {"asked",
-                 QJsonArray{
-                     "operation_approval\nproject.save\n{\"permissions\":["
-                     "\"network report\",\"host_folder_read generate "
-                     "Inputs\"]}"}}};
-            puts(QJsonDocument(QJsonObject{{"decision", request}})
-                     .toJson(QJsonDocument::Compact)
-                     .constData());
-          }
+      if (!qEnvironmentVariableIsSet("QT_TEST_DECISION") || turn >= 3)
+        puts(R"({"decision":{}})");
+      else {
+        if (data.contains("allow")) {
+          if (data["id"] != QString::number(turn + 1) ||
+              data["allow"].toBool() != (turn == 1))
+            return 2;
+          ++turn;
         }
-      } else if (data["action"] == "begin") {
-        puts(
-            R"({"url":"https://auth.openai.com/api/accounts/authorize?client_id=fixture"})");
-        if (!turn)
-          puts(R"({"state":"pending","provider":"anthropic","revision":"a"})");
-        else
+        if (turn == 3)
+          puts(R"({"decision":{}})");
+        else if (turn == 2)
           puts(
-              R"({"state":"complete","provider":"anthropic","revision":"a","client_id":"test","plan_enabled":true,"accounts":[{"client_id":"test","email":"fixture@example.com","signed_in":true,"plan_enabled":true,"active":true}],"welcome":"test"})");
-      } else if (data["action"] == "welcomed" && data["client_id"] == "test") {
-        puts(
-            R"({"state":"complete","provider":"anthropic","revision":"a","accounts":[{"client_id":"test","email":"fixture@example.com","signed_in":true,"plan_enabled":true,"active":true}]})");
-      } else {
-        if (data["action"] == "cancel") ++turn;
-        puts(
-            R"({"provider":"anthropic","revision":"a","state":"idle","accounts":[],"revoked":true})");
+              R"({"decision":{"id":"3","asked":["operation_approval\nproject.save\n{}"]}})");
+        else {
+          const QJsonObject request{
+              {"id", QString::number(turn + 1)},
+              {"call_id", "call-47"},
+              {"conversation_id", turn ? "external-test" : "sample"},
+              {"asked",
+               QJsonArray{"operation_approval\nproject.save\n{\"permissions\":["
+                          "\"network report\",\"host_folder_read generate "
+                          "Inputs\"]}"}}};
+          puts(QJsonDocument(QJsonObject{{"decision", request}})
+                   .toJson(QJsonDocument::Compact)
+                   .constData());
+        }
       }
       fflush(stdout);
     }
     return 0;
   }
-  if (args.size() == 2 && args.first() == "desktop" &&
-      args[1] == "ConversationCreateRequest") {
-    puts(R"({"conversation":{"id":"sample","rows":[]}})");
-    return 0;
-  }
-  if (args.size() == 2 && args.first() == "desktop" &&
-      !args.last().startsWith("Conversation")) {
+  if (args.size() == 2 && args.first() == "desktop") {
     QFile input;
     if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
     const auto item = QJsonDocument::fromJson(input.readAll()).object();
-    if (args.last() == "show" && !item["path"].toString().isEmpty())
+    if (args.last() == "show" &&
+        item["path"] == qEnvironmentVariable("QT_TEST_PROJECT"))
       puts(R"({"project_id":"sample-project"})");
-    else if (args.last() == "services")
+    else if (args.last() == "EventsRequest" &&
+             item == QJsonObject{{"conversation_id", "external-sample-project"},
+                                 {"limit", 256}}) {
+      if (qEnvironmentVariableIsSet("QT_TEST_MCP_EMPTY"))
+        puts(R"({"events":[],"busy":false})");
+      else
+        puts(R"({"events":[
+          {"seq":1,"event":{"id":"a","kind":"toolStarted","name":"run"}},
+          {"seq":2,"event":{"id":"b","kind":"toolStarted","name":"edit"}},
+          {"seq":3,"event":{"id":"b","kind":"toolFinished","name":"edit","ok":false}},
+          {"seq":4,"event":{"id":"a","kind":"toolFinished","name":"run","ok":true}},
+          {"seq":5,"event":{"id":"c","kind":"toolStarted","name":"probe"}},
+          {"seq":6,"event":{"id":"d","kind":"decision"}}
+        ],"busy":true})");
+    } else if (args.last() == "services")
       puts(
           R"({"host_public_key":"test","services":[{"id":"local","name":"Local","capabilities":{"native_system":"test"}}]})");
     else if (args.last() == "binaryCaches")
       puts("{}");
-    else if (args.last() == "providerStatus" || args.last() == "putProvider") {
-      if (args.last() == "putProvider" && item["api_key"] != "dummy") return 2;
-      const QJsonObject status{{"id", item["id"]},
-                               {"configured", args.last() == "putProvider"}};
-      puts(QJsonDocument(status).toJson(QJsonDocument::Compact).constData());
+    else if (args.last() == "putCaches") {
+      const auto cache = item["caches"][0].toObject();
+      if (cache["name"] != "Sample" || cache["password"] != "dummy") return 2;
+      puts(
+          R"({"caches":[{"id":"sample","name":"Sample","has_password":true}]})");
+    } else if (args.last() == "HandoffRequest" &&
+               item == QJsonDocument::fromJson(qgetenv("QT_TEST_HANDOFF"))
+                           .object()) {
+      puts(R"({"ok":true})");
     } else
       return 2;
-    return 0;
-  }
-  if (args == QStringList{"desktop", "ConversationSendRequest"}) {
-    QFile input;
-    if (!input.open(stdin, QIODevice::ReadOnly)) return 2;
-    const auto msg = QJsonDocument::fromJson(input.readAll()).object();
-    if (msg.contains("display")) {
-      const auto prompt = msg["text"].toString();
-      if (prompt.isEmpty() || msg["display"].toString().isEmpty() ||
-          msg.contains("selected_cards") || msg["turn_id"].toString().isEmpty())
-        return 2;
-      // Check the selected IDs and request type against the bundled templates.
-      QFile file(":/requests.json");
-      if (!file.open(QIODevice::ReadOnly)) return 2;
-      const auto requests = QJsonDocument::fromJson(file.readAll()).object();
-      const auto expected = [&](const QString& kind, const QString& list) {
-        return requests[kind]["text"]
-            .toString()
-            .replace("{where}", requests["draft"]["root"].toString())
-            .replace("{list}", list);
-      };
-      QString title;
-      if (prompt == expected("comments", "- second"))
-        title = "Comments";
-      else if (prompt == expected("draft", "- first\n- second"))
-        title = "Both";
-      else if (prompt == expected("draft", "- first"))
-        title = "One";
-      else
-        return 2;
-      QJsonObject row{{"role", "user"}, {"text", msg["display"]}};
-      const QJsonObject conversation{
-          {"id", "sample"}, {"title", title}, {"rows", QJsonArray{row}}};
-      puts(QJsonDocument(QJsonObject{{"conversation", conversation}})
-               .toJson(QJsonDocument::Compact)
-               .constData());
-      return 0;
-    }
-    if (msg["text"] != "Qt test" || msg["conversation_id"] != "sample" ||
-        msg["turn_id"].toString().isEmpty())
-      return 2;
-    puts(
-        R"({"conversation":{"id":"sample","title":"Sent","rows":[{"role":"user","text":"Qt test"}]}})");
     return 0;
   }
   if (args.size() < 3 || args.at(args.size() - 2) != "--project" ||
@@ -500,6 +440,20 @@ int main(int argc, char** argv) {
     return QTest::qWaitFor(
         [&] { return find(name) && find(name)->isVisible(); }, 1500);
   };
+  const auto submitHandoff = [&](bool first) {
+    if (!click("notifyMcp") ||
+        (first && (!shown("declineTrust") || !click("declineTrust"))))
+      return false;
+    return QTest::qWaitFor(
+               [&] {
+                 const auto* button = find("notifyMcp");
+                 return button && !button->isEnabled() &&
+                        button->property("text") ==
+                            session.label("MCP に通知しました");
+               },
+               10000) &&
+           click("closeHandoff");
+  };
   if (!session.nativeMenus() &&
       (!(win->flags() & Qt::FramelessWindowHint) || !find("resize7") ||
        !find("closeWindow") || !click("maximizeWindow") ||
@@ -523,10 +477,10 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
-  if (win->grabWindow().isNull() || !click("closeChat") ||
-      win->property("showChat").toBool() || !click("toggleSidebar") ||
-      win->property("showSidebar").toBool() || !click("toggleSidebar") ||
-      !click("openChat") || !win->property("showChat").toBool()) {
+  if (win->grabWindow().isNull() || win->property("showSidebar").toBool() ||
+      !click("toggleSidebar") || !win->property("showSidebar").toBool() ||
+      !click("toggleSidebar") || win->property("showSidebar").toBool() ||
+      !click("toggleSidebar")) {
     qCritical() << "Top strip controls are obstructed";
     return 1;
   }
@@ -581,7 +535,20 @@ int main(int argc, char** argv) {
     qCritical() << "Trigger run failed" << session.state() << session.error();
     return 1;
   }
-  if (!real) {
+  if (real) {
+    if (!click("toggleMcpActivity") ||
+        !QTest::qWaitFor(
+            [&] {
+              auto* list = find("mcpCalls");
+              return list && list->property("count").toInt() > 0;
+            },
+            10000) ||
+        !click("closeMcp")) {
+      qCritical() << "The desktop adapter did not show the run tool call";
+      snap("mcp-error");
+      return 1;
+    }
+  } else {
     if (!click("mode")) return 1;
     qputenv("QT_TEST_RUN_MODE", "experiment");
     QTest::keyClick(win, Qt::Key_R, Qt::ControlModifier);
@@ -596,7 +563,7 @@ int main(int argc, char** argv) {
     qunsetenv("QT_TEST_RUN_MODE");
     if (!click("mode")) return 1;
   }
-  if (!click("panel:timeline") ||
+  if (!click("showResults") || !click("panel:timeline") ||
       !QTest::qWaitFor(
           [&] { return find("panels")->property("count").toInt() > 0; },
           5000) ||
@@ -605,23 +572,7 @@ int main(int argc, char** argv) {
                 << find("panels")->property("querying");
     return 1;
   }
-  if (!real) {
-    if (!click("chatText")) return 1;
-    find("chatText")->setProperty("text", "Qt test");
-    QTest::keyClick(win, Qt::Key_Return);
-    if (!QTest::qWaitFor(
-            [&] {
-              return find("chat")->property("title") == "Sent" &&
-                     !session.busy() && session.revision() == "21";
-            },
-            5000)) {
-      qCritical() << "Chat failed" << find("chat")->property("error")
-                  << find("chat")->property("pending");
-      return 1;
-    }
-  }
   if (!click("goHome") || !session.directory().isEmpty() ||
-      !find("chat")->property("title").toString().isEmpty() ||
       !click("browseDemos") || !QTest::qWaitFor([&] {
         return find("demo:report") && find("demo:report")->isVisible();
       }) ||
@@ -670,52 +621,29 @@ int main(int argc, char** argv) {
       !click("addHostEntry") || !shown("serviceId") ||
       !click("cancelHostEntry") || !click("settings:binaryCaches") ||
       !ready() || !click("addHostEntry") || !shown("hostEndpoint") ||
-      !click("cancelHostEntry") || !click("settings:api") || !ready() ||
-      !click("hostEdit:openai") || !shown("credentialInput")) {
+      !shown("credentialInput")) {
     qCritical() << "Host settings unavailable"
                 << endpoints->property("failure");
     return 1;
   }
-  // Never write a value into a real Host's secret store in the UI check.
+  // Exercise the cache password only against the CLI fixture.
   if (real) {
     if (!click("cancelHostEntry")) return 1;
   } else {
-    auto* key = find("credentialInput");
-    key->setProperty("text", "dummy");
+    auto* password = find("credentialInput");
+    find("hostName")->setProperty("text", "Sample");
+    find("hostEndpoint")->setProperty("text", "https://cache.example.org/");
+    find("publicKey")->setProperty("text", "test:key");
+    password->setProperty("text", "dummy");
     if (!click("saveHostEntry") || !ready() ||
-        !key->property("text").toString().isEmpty() ||
-        !find("hostStatus:openai") ||
-        find("hostStatus:openai")->property("text").toString() !=
-            session.label("設定済み")) {
-      qCritical() << "Provider status was not updated"
+        !password->property("text").toString().isEmpty() ||
+        !click("hostEdit:sample") ||
+        password->property("placeholderText") != session.label("設定済み") ||
+        !click("cancelHostEntry")) {
+      qCritical() << "Cache credential status was not updated"
                   << endpoints->property("failure");
       return 1;
     }
-  }
-  if (!real || qEnvironmentVariableIsSet("TSUGUMI_QT_TEST_SIGNIN")) {
-    BrowserCapture browser;
-    QDesktopServices::setUrlHandler("https", &browser, "open");
-    if (!shown("signIn") || !click("signIn") || !shown("cancelSignIn") ||
-        !QTest::qWaitFor([&] { return browser.launches == 1; })) {
-      snap("auth-error");
-      qCritical() << "Browser sign-in did not start";
-      return 1;
-    }
-    snap("auth-wait");
-    if (!click("cancelSignIn") || !shown("signIn")) return 1;
-    if (!real) {
-      if (!click("signIn") || !shown("gotIt") || !click("gotIt") ||
-          !shown("signOut") || browser.launches != 2) {
-        snap("auth-error");
-        qCritical() << "Sign-in cancellation, retry or welcome failed";
-        return 1;
-      }
-      snap("auth-ready");
-      if (!click("signOut") ||
-          !QTest::qWaitFor([&] { return !find("signOut"); }))
-        return 1;
-    }
-    QDesktopServices::unsetUrlHandler("https");
   }
   auto* sheet = win->property("sheet").value<QObject*>();
   if (real) {
@@ -785,6 +713,12 @@ int main(int argc, char** argv) {
   } else if (!click("closeSettings"))
     return 1;
   if (!click("side:generate")) return 1;
+  const auto* selected = find("card:generate");
+  if (!selected || !selected->property("showStages").toBool() ||
+      selected->property("edgeWidth").toReal() <= 0) {
+    qCritical() << "Selection did not reveal the Card stages and outline";
+    return 1;
+  }
   if (!real) {
     auto* browser = win->property("browser").value<QObject*>();
     QTest::keyClick(win, Qt::Key_A);
@@ -890,36 +824,6 @@ int main(int argc, char** argv) {
       return 1;
   }
   if (real) {
-    // Check the real desktop adapter without contacting a model provider.
-    const auto invoke = [&](const QStringList& args, const QJsonObject& data) {
-      QProcess cli;
-      cli.start(qEnvironmentVariable("TSUGUMI_QT_TEST_CLI"), args);
-      cli.write(QJsonDocument(data).toJson(QJsonDocument::Compact));
-      cli.closeWriteChannel();
-      if (!cli.waitForFinished(12000) || cli.exitCode()) return QJsonObject();
-      return QJsonDocument::fromJson(cli.readAllStandardOutput()).object();
-    };
-    const auto opened =
-        invoke({"desktop", "show"}, {{"path", session.directory()}});
-    const auto projectId = opened["project_id"].toString();
-    if (projectId.isEmpty()) return 1;
-    const auto conversation = invoke({"desktop", "ConversationCreateRequest"},
-                                     {{"project_id", projectId}});
-    const auto chatId = conversation["conversation"]["id"].toString();
-    if (chatId.isEmpty() ||
-        invoke({"desktop", "ConversationGetRequest"},
-               {{"conversation_id", chatId}})
-                .value("conversation")["id"] != chatId ||
-        invoke({"desktop", "ConversationListRequest"},
-               {{"project_id", projectId}})["conversations"]
-            .toArray()
-            .empty() ||
-        invoke({"desktop", "ConversationCancelRequest"},
-               {{"conversation_id", chatId}})
-                .value("conversation")["id"] != chatId) {
-      qCritical() << "Desktop chat creation, restore or cancel failed";
-      return 1;
-    }
     auto* commands = find("operations");
     const auto settled = [&] {
       return !session.busy() && !commands->property("saving").toBool();
@@ -1203,11 +1107,19 @@ int main(int argc, char** argv) {
     QString child;
     for (const auto& c : session.graph()["cards"].toList())
       if (c.toMap()["kind"] == "draft") child = c.toMap()["key"].toString();
-    const auto prompt = session.generationRequest({"archive/" + child}, false);
+    const auto prompt = session.handoffPrompt({"archive/" + child}, false);
     const auto childWires = wires();
     if (child.isEmpty() || !prompt.contains("child workflow archive") ||
-        !prompt.endsWith("- archive/" + child) || !shown("generateDrafts") ||
-        !QMetaObject::invokeMethod(
+        !prompt.endsWith("- archive/" + child) || !click("requestDrafts") ||
+        !shown("handoffPrompt") ||
+        find("handoffPrompt")->property("text") != prompt ||
+        !submitHandoff(true)) {
+      qCritical() << "Nested draft handoff failed"
+                  << commands->property("content");
+      snap("handoff-error");
+      return 1;
+    }
+    if (!QMetaObject::invokeMethod(
             commands, "edit", Q_ARG(QVariant, "connect"),
             Q_ARG(QVariant, QVariant(QVariantMap{{"from_card", "copy"},
                                                  {"from_port", "archive"},
@@ -1317,7 +1229,8 @@ int main(int argc, char** argv) {
             12000))
       return 1;
     snap("report-settings");
-    if (!shown("settings:log") || !click("settings:log") ||
+    if (!click("settings:history") || !shown("category:log") ||
+        !click("category:log") ||
         !QTest::qWaitFor(
             [&] {
               return find("cardLog") &&
@@ -1330,7 +1243,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     snap("log");
-    if (!click("settings:artifacts")) return 1;
+    if (!click("category:artifacts")) return 1;
     if (!QTest::qWaitFor(
             [&] {
               return find("artifactText") &&
@@ -1363,7 +1276,7 @@ int main(int argc, char** argv) {
     }
   }
   if (!real) {
-    QTemporaryDir drafts;
+    QTemporaryDir drafts(QDir::tempPath() + "/Qt Drafts XXXXXX");
     QDir root(drafts.path());
     const auto write = [&](const QString& path, const QByteArray& bytes) {
       QFile file(root.filePath(path));
@@ -1383,12 +1296,19 @@ int main(int argc, char** argv) {
         !write("definitions/second/_comments.json",
                R"({"comments":[{"id":"change","text":"Please add a chart"}]})"))
       return 1;
+    if (!root.mkpath("definitions/nested") ||
+        !root.mkpath("externals/nested/definitions/third") ||
+        !write("definitions/nested/_card.json", R"({"type":"subgraph"})") ||
+        !write("externals/nested/definitions/third/_card.json", R"({"type":"draft"})") ||
+        !write("externals/nested/tsugumi.json",
+               R"({"name":"Child","canvas":{"cards":[{"id":"third"}],"connections":[]}})"))
+      return 1;
     qputenv("QT_TEST_DECISION", "1");
     QSignalSpy failure(session.decisions(),
                        &tsugumi::qt::DesktopChannel::failed);
     if (!write(
             "tsugumi.json",
-            R"({"name":"Report","canvas":{"cards":[{"id":"first"},{"id":"second"}],"connections":[]}})") ||
+            R"({"name":"Report","canvas":{"cards":[{"id":"first"},{"id":"second"},{"id":"nested"}],"connections":[]}})") ||
         !session.open(QUrl::fromLocalFile(drafts.path())) ||
         !shown("permissionDetails") || !click("permissionDetails")) {
       qCritical() << "Missing decisions";
@@ -1414,34 +1334,87 @@ int main(int argc, char** argv) {
       return 1;
     }
     qunsetenv("QT_TEST_DECISION");
-    win->setProperty("showChat", true);
-    if (!click("chatText")) return 1;
-    find("chatText")->setProperty("text", "Unsent");
+    // Preview and copying are local. Only the explicit notification checks
+    // project trust and gives the Host the selected Card paths.
+    QFile file(":/requests.json");
+    if (!file.open(QIODevice::ReadOnly)) return 1;
+    const auto templates = QJsonDocument::fromJson(file.readAll()).object();
+    const auto folder =
+        QJsonDocument(QJsonObject{{"folder", session.directory()}})
+            .toJson(QJsonDocument::Compact);
+    const auto preview = [&](const QString& kind, const QString& list) {
+      if (!shown("handoffPrompt")) return false;
+      const auto where = session.scope().isEmpty()
+                             ? templates["draft"]["root"].toString()
+                             : templates["draft"]["child"].toString().replace(
+                                   "{scope}", session.scope());
+      const auto prompt = "Use Tsugumi MCP. Call tsugumi_open with " +
+                          QString::fromUtf8(folder) + ".\n\n" +
+                          templates[kind]["text"]
+                              .toString()
+                              .replace("{where}", where)
+                              .replace("{list}", list);
+      if (find("handoffPrompt")->property("text") != prompt) return false;
+      // The offscreen clipboard is local to this test process.
+      return app.platformName() != "offscreen" ||
+             (click("copyHandoff") && app.clipboard()->text() == prompt);
+    };
+    const auto notify = [&](const QString& kind, const QJsonArray& cards,
+                            bool first = false) {
+      const QJsonObject request{
+          {"project_id", "sample-project"}, {"kind", kind}, {"cards", cards}};
+      qputenv("QT_TEST_PROJECT", session.directory().toUtf8());
+      qputenv("QT_TEST_HANDOFF",
+              QJsonDocument(request).toJson(QJsonDocument::Compact));
+      return submitHandoff(first);
+    };
     if (!click("card:first")) return 1;
     QTest::keyClick(win, Qt::Key_D, Qt::ShiftModifier);
-    if (!shown("declineTrust") || !click("declineTrust") ||
-        !QTest::qWaitFor([&] {
-          return find("chat")->property("title") == "One" && !session.busy();
-        }) ||
-        !click("generateDrafts") || !QTest::qWaitFor([&] {
-          return find("chat")->property("title") == "Both" && !session.busy();
-        }) ||
-        find("chatText")->property("text") != "Unsent") {
-      qCritical() << "Draft requests failed" << find("chat")->property("error")
-                  << find("chat")->property("title");
+    if (!preview("draft", "- first") || !notify("draft", {"first"}, true) ||
+        !click("requestDrafts") || !preview("draft", "- first\n- second") ||
+        !notify("draft", {"first", "second"})) {
+      qCritical() << "Selected or all Draft handoff failed";
       snap("draft-error");
       return 1;
     }
-    snap("generate");
-    if (!click("generateComments") || !QTest::qWaitFor([&] {
-          return find("chat")->property("title") == "Comments" &&
-                 !session.busy();
-        }) ||
-        find("chatText")->property("text") != "Unsent") {
-      qCritical()
-          << "Comment generation included resolved comments or findings";
+    if (!click("requestComments") || !preview("comments", "- second") ||
+        !notify("comments", {"second"})) {
+      qCritical() << "Comment handoff included resolved comments or findings";
       return 1;
     }
+    if (!session.enter("nested") || !click("requestDrafts") ||
+        !preview("draft", "- nested/third")) {
+      qCritical() << "Nested handoff lost the project root or Card path";
+      return 1;
+    }
+    snap("handoff");
+    if (!notify("draft", {"nested/third"})) return 1;
+    const auto state = [&](const QString& id) {
+      const auto* item = find("mcpState:" + id);
+      return item ? item->property("text").toString() : QString();
+    };
+    QTest::keyClick(win, Qt::Key_J, Qt::ControlModifier | Qt::AltModifier);
+    if (!shown("mcpState:c") || state("c") != session.label("実行中") ||
+        state("b") != session.label("失敗") ||
+        state("a") != session.label("成功") || !state("d").isEmpty() ||
+        win->property("approving").toBool()) {
+      qCritical() << "MCP history did not reflect the latest tool states";
+      snap("mcp-error");
+      return 1;
+    }
+    snap("mcp");
+    qputenv("QT_TEST_MCP_EMPTY", "1");
+    if (!click("reloadMcp") || !shown("mcpNotice") ||
+        find("mcpNotice")->property("text") !=
+            session.label("このプロジェクトでの MCP の操作はありません。") ||
+        !click("closeMcp") || !click("toggleMcpActivity") ||
+        !shown("mcpNotice") || !click("closeMcp")) {
+      qCritical() << "MCP history reload or visibility failed";
+      return 1;
+    }
+    qunsetenv("QT_TEST_MCP_EMPTY");
+    qunsetenv("QT_TEST_PROJECT");
+    qunsetenv("QT_TEST_HANDOFF");
   }
   // Offscreen also exercises the in-window menu on machines with Cocoa.
   if (!session.nativeMenus()) {
@@ -1453,9 +1426,7 @@ int main(int argc, char** argv) {
     }
   }
   qInfo() << "Home, navigation, frame controls, run, timeline, settings, "
-             "shortcuts, groups, Drafts, chat and artifacts passed"
+             "shortcuts, groups, Drafts, approvals and artifacts passed"
           << (real ? "with host" : "with CLI fixture");
   return warnings ? 1 : 0;
 }
-
-#include "tests.moc"

@@ -56,16 +56,6 @@ export function cardMenu(workspace: Workspace, session: ProjectSession, tab: Wor
       return [{ label: frame.minimized ? L('表示「{0}」を広げる', view.name) : L('表示「{0}」を折りたたむ', view.name),
         action: () => viewFrames.update(frame, { minimized: !frame.minimized }) }]
     }),
-    { label: L('Skill を実行'), submenu: app.chat(session).skills.filter(s => s.scoped).map(s => ({ label: `$${s.name} (${s.scope?.join(', ') ?? ''})`, disabled: app.chat(session).busy, action: () => {
-      workspace.set('showChat', true)
-      app.chat(session).send(`$${s.name}`, [...targets], s.name)
-    } })) },
-    {
-      label: L('チャットに参照を追加'), action: () => {
-        for (const t of [...targets].sort()) app.chat(session).addReference({ kind: 'card', card: t })
-        workspace.set('showChat', true)
-      },
-    },
     session.kind(k) === 'trigger' && !k.includes('/') && { label: L('記録済みの入出力を再利用して実行'), disabled: cannotRun, action: () => runAll(session, true) },
     'divider',
     { label: L('複製'), disabled: !editable, action: () => void session.duplicate(targets, tab.scope).then((s) => tab.setSelection(s)) },
@@ -116,7 +106,7 @@ interface CanvasOptions {
 }
 
 /** Own the scene, input and scheduling for one workflow tab. The host
- *  supplies menus and optional rich content such as Markdown and chat. */
+ *  supplies menus and optional rich content such as Markdown. */
 export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
   const { workspace, session, tab, menu: showMenu, template: setTemplatePlacement } = options
   const cv = canvasFor(session, tab)
@@ -374,11 +364,10 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
         break
       }
       case 'generateDrafts': {
-        if (session.dirty || session.runActive) break
+        if (session.dirty || !session.connected || session.runActive) break
         const drafts = scene.cardKeys.filter((x) => session.kind(x) === 'draft')
         const chosen = drafts.filter((x) => tab.selection.has(x))
-        workspace.set('showChat', true)
-        app.chat(session).generateDrafts(scope, chosen.length ? chosen : drafts)
+        workspace.previewRequest('draft', scope, chosen.length ? chosen : drafts)
         break
       }
       default: cv.handle(a)
@@ -671,7 +660,7 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
       const stop = session.runActive
       const start = data.kind === 'trigger' && !k.includes('/') ? {
         stop, enabled: stop ? session.canStopRun : session.connected,
-        help: stop ? tip(L('Workflow の実行を停止（チャットの回答停止とは別の操作です）'), 'stop') : tip(L('ここから Workflow を実行'), 'run'),
+        help: stop ? tip(L('Workflow の実行を停止'), 'stop') : tip(L('ここから Workflow を実行'), 'run'),
       } : undefined
       node.update(data, scene.geometry(k), tab.selection.has(k), session.isEditable, start)
       if (data.draftEditing) editDraft(k, node.el.querySelector('textarea')!)
@@ -865,7 +854,7 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
     z = cam.zoom
     root.classList.toggle('cv-grab', spaceHeld || panning)
     attr(root, 'data-canvas-zoom', z)
-    const grid = gridStyle(cam, prefs.showGrid, prefs.gridSize)
+    const grid = gridStyle(cam, prefs.showGrid && !!(cardDrag || noteDrag || junctionDrag || boundaryDrag), prefs.gridSize)
     Object.assign(bg.style, { backgroundImage: grid.backgroundImage ?? '', backgroundSize: grid.backgroundSize ?? '',
       backgroundPosition: grid.backgroundPosition ?? '' })
     const transform = `translate(${cam.x}px, ${cam.y}px) scale(${z})`
@@ -883,7 +872,7 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
       world.classList.toggle('hide-status', 10 * z < CardGeometry.minText)
     }
     const progress = agentAppearance.animateWork && !prefs.tsugumiStill ? session.presence.progress(Date.now() / 1000) : undefined
-    wires.draw(scene, cam, prefs.animateLines, progress)
+    wires.draw(scene, cam, prefs.animateLines, tab.selection, progress)
     if (progress !== undefined) schedule()
     if (refresh) drawFrames()
     if (refresh || cameraChanged) batches = drawCards(refresh)
@@ -965,15 +954,11 @@ export function mountCanvas(root: HTMLElement, options: CanvasOptions) {
   resize()
   const offs = [session, tab, prefs, agentAppearance, viewFrames].map(source => source.subscribe(invalidate))
   offs.push(cv.subscribe(schedule))
-  const clock = window.setInterval(() => {
-    for (const k of nodes.keys()) if (scene.data(k).endedAt !== undefined) { invalidate(); break }
-  }, 30_000)
   draw()
   return () => {
     owner.abort()
     offs.forEach(off => off())
     clearTimeout(hoverTimer)
-    clearInterval(clock)
     if (frame !== undefined) cancelAnimationFrame(frame)
     observer.disconnect()
     noteObserver.disconnect()

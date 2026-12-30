@@ -23,16 +23,14 @@ void Send(const json::Members& value) {
   std::cout << json::Encode(value) << std::endl;
 }
 
-void Observe(C::Connection& connection, bool decisions) {
+void Observe(C::Connection& connection) {
   connection.OnClosed([](C::Error) { Send({{"offline", "true"}}); });
-  connection.OnEvent([decisions](C::Bytes bytes) {
+  connection.OnEvent([](C::Bytes bytes) {
     flatbuffers::Verifier verifier(bytes.data(), bytes.size());
     if (!H::VerifyMessageBuffer(verifier)) return;
     const auto* event = H::GetMessage(bytes.data())->payload_as_Event();
     if (!event) return;
-    const auto* sign_in = event->value_as_SignInChanged();
-    if (decisions ? event->value_as_ConversationChanged() != nullptr
-                  : sign_in && sign_in->profile()->string_view() == "desktop")
+    if (event->value_as_ConversationChanged())
       Send({{"changed", "true"}});
   });
 }
@@ -81,7 +79,7 @@ void Decisions(const Launch& launch, const std::string& project) {
         continue;
       }
       host = ConnectUserHost(*ready);
-      Observe(*host, true);
+      Observe(*host);
       agent = ConnectAgent(*ready, true);
       agent->OnClosed([](C::Error) { Send({{"offline", "true"}}); });
     }
@@ -101,138 +99,9 @@ void Decisions(const Launch& launch, const std::string& project) {
   }
 }
 
-auto Account(C::Connection& host, H::SignInAction action,
-             const std::string& client, const std::string& attempt) {
-  H::SignInActionRequestT request;
-  request.profile = "desktop";
-  request.action = action;
-  request.client_id = client;
-  request.attempt_id = attempt;
-  return HostCall<H::SignInStatus>(host, std::move(request));
-}
-
-// Return only the provider name and the revision used for the next edit.
-auto Provider(C::Connection& host, const json::Members& input)
-    -> json::Members {
-  auto result = [&]() -> Reply<H::Settings> {
-    if (json::Text(input, "action") != "provider") {
-      H::SettingsGetRequestT read;
-      read.profile = "desktop";
-      return HostCall<H::Settings>(host, std::move(read));
-    }
-    H::SettingsUpdateRequestT update;
-    update.profile = "desktop";
-    update.revision = json::String(input.at("revision"));
-    H::StructuredValueT value;
-    value.kind = H::ValueKind::String;
-    value.text = json::String(input.at("provider"));
-    if (value.text == "chatgpt") {
-      update.chatgpt_account = std::make_unique<H::ExpectedAccountT>();
-      update.chatgpt_account->profile = update.profile;
-      update.chatgpt_account->client_id = json::String(input.at("client_id"));
-    }
-    auto setting = std::make_unique<H::SettingT>();
-    setting->key = "agent.provider";
-    const auto encoded = flat::encode<H::StructuredValue>(value);
-    setting->value.assign(encoded.begin(), encoded.end());
-    update.changes.push_back(std::move(setting));
-    return HostCall<H::Settings>(host, std::move(update));
-  }();
-  std::string provider;
-  if (auto* values = result.view->values())
-    for (auto* item : *values) {
-      if (item->key()->string_view() != "agent.provider") continue;
-      const auto* v = item->value();
-      const auto decoded = flat::decode<H::StructuredValue>(
-          {reinterpret_cast<const char*>(v->Data()), v->size()});
-      if (decoded) provider = decoded->text;
-    }
-  return {{"provider", json::Quote(provider)},
-          {"revision", json::Quote(result.view->revision()->string_view())}};
-}
-
-void Status(const H::SignInStatus& status, const json::Members& provider) {
-  std::vector<std::string> accounts;
-  if (status.accounts())
-    for (auto* a : *status.accounts()) {
-      accounts.push_back(json::Encode(json::Members{
-          {"client_id", json::Quote(a->client_id()->string_view())},
-          {"email", json::Quote(GetString(a->email()))},
-          {"signed_in", a->signed_in() ? "true" : "false"},
-          {"plan_enabled", a->plan_enabled() ? "true" : "false"},
-          {"active", a->active() ? "true" : "false"}}));
-    }
-  Send({{"provider", provider.at("provider")},
-        {"revision", provider.at("revision")},
-        {"accounts", json::Encode(accounts)},
-        {"state", json::Quote(H::EnumNameSignInState(status.state()))},
-        {"client_id", json::Quote(GetString(status.client_id()))},
-        {"plan_enabled", status.plan_enabled() ? "true" : "false"},
-        {"welcome", json::Quote(GetString(status.welcome()))},
-        {"revoked", status.revoked() ? "true" : "false"}});
-}
-
-void SignIn(const Launch& launch) {
-  auto host = ConnectUserHost(EnsureHost(launch));
-  Observe(*host, false);
-  std::string attempt, line;
-  auto cancel = [&] {
-    if (!attempt.empty()) {
-      Account(*host, H::SignInAction::cancel, {}, attempt);
-      attempt.clear();
-    }
-  };
-  try {
-    while (std::getline(std::cin, line)) {
-      const auto input = json::Object(line);
-      const auto action = json::Text(input, "action");
-      const auto client = json::Text(input, "client_id");
-      const auto provider = Provider(*host, input);
-      if (action == "begin") {
-        H::SignInBeginRequestT request;
-        request.profile = "desktop";
-        request.client_id = client;
-        request.consent = json::Bool(json::Get(input, "consent"));
-        request.replace_pending = true;
-        const auto started =
-            HostCall<H::SignInBegin>(*host, std::move(request));
-        attempt = started.view->attempt_id()->str();
-        Send({{"url", json::Quote(started.view->url()->string_view())}});
-      } else if (action == "cancel") {
-        cancel();
-      } else if (!action.empty() && action != "provider") {
-        H::SignInAction op;
-        if (action == "select")
-          op = H::SignInAction::select;
-        else if (action == "signout")
-          op = H::SignInAction::signout;
-        else if (action == "welcomed")
-          op = H::SignInAction::welcomed;
-        else
-          throw std::runtime_error("Unknown account action");
-        Status(*Account(*host, op, client, {}).view, provider);
-        continue;
-      }
-      H::SignInStatusRequestT request;
-      request.profile = "desktop";
-      request.attempt_id = attempt;
-      const auto result = HostCall<H::SignInStatus>(*host, std::move(request));
-      if (result.view->state() != H::SignInState::pending) attempt.clear();
-      Status(*result.view, provider);
-    }
-  } catch (...) {
-    cancel();
-    throw;
-  }
-  // EOF also covers a closed window while Begin was still in flight.
-  cancel();
-}
 }  // namespace
 
 void DesktopEvents(const Launch& launch, const std::string& project) {
-  if (project.empty())
-    SignIn(launch);
-  else
-    Decisions(launch, project);
+  Decisions(launch, project);
 }
 }  // namespace tsugumi::cli

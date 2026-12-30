@@ -1,8 +1,9 @@
-// The Claude Code plugin's MCP server: newline-delimited JSON-RPC on stdio.
+// Shared MCP dispatcher for stdio and authenticated HTTP sessions.
 // It forwards calls to hostd's Agent socket as the external principal. The
-// tool catalog, execution, conversations and the person's decisions are hostd's.
+// host owns the tool catalog, execution and the person's decisions.
 // Project listing and local stdio worker management use fixed Host requests.
 #include "mcp.hh"
+#include "mcp_runs.hh"
 
 #include <algorithm>
 #include <atomic>
@@ -139,7 +140,9 @@ auto Workers(const Launch& launch, bool put, const json::Members& args) -> Conte
               {"workers", json::Encode(workers)}}), false, {}};
 }
 
-auto ResultJson(const Content& c) -> std::string {
+}  // namespace
+
+auto McpContent(const Content& c) -> std::string {
   std::vector<std::string> content = {
       json::Encode(json::Members{{"type", json::Quote("text")}, {"text", json::Quote(c.text)}})};
   for (const auto& [type, data] : c.images)
@@ -150,10 +153,12 @@ auto ResultJson(const Content& c) -> std::string {
   return json::Encode(out);
 }
 
+namespace {
 class Server final : public McpSession {
  public:
-  explicit Server(Launch launch, bool manage_workers = false)
-      : worker_host_(manage_workers ? std::optional(launch) : std::nullopt),
+  explicit Server(Launch launch, std::string grant)
+      : state_(launch.state), grant_(std::move(grant)),
+        worker_host_(grant_.empty() ? std::optional(launch) : std::nullopt),
         tools_(std::move(launch)) {}
 
   auto Submit(json::Members message, McpReply send) -> void override {
@@ -167,7 +172,7 @@ class Server final : public McpSession {
   ~Server() override {
     {
       std::lock_guard lock(mutex_);
-      for (auto& [_, stop] : calls_) stop.request_stop();
+      for (auto& [_, call] : calls_) call.stop.request_stop();
     }
     for (auto& worker : workers_) worker.get();
   }
@@ -204,57 +209,128 @@ class Server final : public McpSession {
       const auto cancelled = json::Get(json::Object(params), "requestId");
       std::lock_guard lock(mutex_);
       if (auto found = calls_.find(cancelled); found != calls_.end())
-        found->second.request_stop();
+        found->second.stop.request_stop();
       return;
+    }
+    static constexpr auto extensions =
+        R"({"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/events":{}})";
+    const auto p = json::Object(params);
+    const auto meta = json::Object(json::Get(p, "_meta", "{}"));
+    const bool modern = json::Text(meta, "io.modelcontextprotocol/protocolVersion") == "2026-07-28";
+    if (method == "server/discover") {
+      return Reply(send, id, json::Encode(json::Members{
+          {"resultType", R"("complete")"},
+          {"supportedVersions", R"(["2026-07-28","2025-11-25","2025-06-18","2025-03-26","2024-11-05"])"},
+          {"capabilities", json::Encode(json::Members{{"tools", "{}"}, {"extensions", extensions}})},
+          {"_meta", R"({"io.modelcontextprotocol/serverInfo":{"name":"tsugumi","version":"1"}})"},
+          {"instructions", json::Quote(kInitialInstructions)}}));
     }
     if (method == "initialize") {
       const auto asked = json::Text(json::Object(params), "protocolVersion");
       std::string version = kVersions[0];
       for (const auto* v : kVersions)
         if (asked == v) version = v;
+      tasks_ = version == "2025-11-25";
+      json::Members capabilities{{"tools", "{}"}, {"extensions", extensions}};
+      if (tasks_) capabilities["tasks"] = R"({"requests":{"tools":{"call":{}}},"cancel":{}})";
       return Reply(send, id, json::Encode(json::Members{
                            {"protocolVersion", json::Quote(version)},
-                           {"capabilities", R"({"tools":{}})"},
+                           {"capabilities", json::Encode(capabilities)},
                            {"serverInfo", R"({"name":"tsugumi","version":"0"})"},
                            {"instructions", json::Quote(kInitialInstructions)}}));
     }
-    if (method == "ping") return Reply(send, id, "{}");
+    if (!request) return;
+    auto finish = [send, id, modern](const std::string& body) {
+      auto result = json::Object(body);
+      if (modern) result.try_emplace("resultType", R"("complete")");
+      Reply(send, id, json::Encode(result));
+    };
+    if (method == "ping") return finish("{}");
+    if (method == "events/list") return finish(RunEvents(grant_.empty()));
+    const bool legacy = tasks_ && !modern;
     if (method == "tools/list") {
       // Listing may start the host; the stdin loop keeps reading meanwhile.
-      workers_.push_back(std::async(std::launch::async, [this, id, send] {
+      workers_.push_back(std::async(std::launch::async, [this, id, send, finish, legacy] {
         try {
-          Reply(send, id, json::Encode(json::Members{{"tools", Tools()}}));
+          finish(json::Encode(json::Members{{"tools", Tools(legacy)}}));
         } catch (const std::exception& e) {
           Reply(send, id, {}, Failure(-32603, e.what()));
         }
       }));
       return;
     }
-    if (method == "tools/call") {
+    const bool task_method = method == "tasks/get" || method == "tasks/cancel" ||
+                             (method == "tasks/result" && legacy);
+    if (task_method && !modern && !legacy)
+      return Reply(send, id, {}, Failure(-32601, "Task support was not negotiated"));
+    const bool subscribe = method == "events/poll" || method == "events/stream";
+    if (method == "events/stream" && !grant_.empty())
+      return Reply(send, id, {}, Failure(-32026, "Use events/poll over HTTP"));
+    const auto name = json::Text(p, "name");
+    const bool create_task = method == "tools/call" &&
+        (p.contains("task") || (modern && TaskClient(p) && name == "run"));
+    if (create_task && (name != "run" || (!legacy && !(modern && TaskClient(p)))))
+      return Reply(send, id, {}, Failure(-32601, "Task mode unavailable for this call"));
+    if (p.contains("task")) {
+      const auto options = json::Object(p.at("task"));
+      if (options.contains("ttl") && (options.at("ttl").starts_with('"') ||
+          json::UInt(options.at("ttl"), UINT64_MAX) == UINT64_MAX))
+        return Reply(send, id, {}, Failure(-32602, "Invalid task ttl"));
+    }
+    if (method == "tools/call" || task_method || subscribe) {
       // Each call runs on its own; a run that waits must not hold the others.
       std::stop_source stop;
       {
         std::lock_guard lock(mutex_);
-        if (!calls_.emplace(id, stop).second)
+        // A project switch must not wait on a long-lived subscription or
+        // result poll. Stop the waiter only. Its Run belongs to the host.
+        if (method == "tools/call" && (name == "tsugumi_open" || name == "tsugumi_close")) {
+          for (auto& [_, call] : calls_)
+            if (call.waiter) call.stop.request_stop();
+        }
+        if (!calls_.emplace(id, ActiveCall{stop, subscribe || method == "tasks/result"}).second)
           throw std::runtime_error("duplicate active request ID");
       }
-      workers_.push_back(std::async(std::launch::async, [this, id, params, stop, send] {
-        Content result;
+      workers_.push_back(std::async(std::launch::async, [=, this] {
+        std::string response, error;
         try {
-          const auto p = json::Object(params);
-          result = Call(stop.get_token(), json::Text(p, "name"), json::Get(p, "arguments", "{}"));
+          const auto args = json::Get(p, "arguments", "{}");
+          if (!create_task && !task_method && !subscribe) {
+            response = McpContent(Call(stop.get_token(), name, args));
+          } else {
+            if (stop.stop_requested()) throw McpError(-32800, "Request cancelled");
+            const auto owner = Owner();
+            RunExtensions runs{state_, owner, modern, stop.get_token(),
+                [&](const auto& tool, const auto& arguments) {
+                  return Call(stop.get_token(), tool, arguments, owner);
+                },
+                [&](std::optional<uint64_t> after) {
+                  std::shared_lock lock(session_mutex_);
+                  if (owner != OwnerLocked() || scope_)
+                    throw McpError(-32602, "Handoffs require the original unrestricted project");
+                  return tools_.Handoffs(tools_.Current()->project_id, after);
+                }};
+            if (create_task) response = runs.Start(json::Object(args));
+            else if (task_method) response = runs.Task(method, p);
+            else response = runs.Events(p, id, method == "events/stream" ? send : McpReply{});
+          }
+        } catch (const McpError& e) {
+          error = Failure(e.code, e.what());
         } catch (const RpcFailure& e) {
-          result = FailureContent(FailureName(e.code), e.what());
+          if (task_method || subscribe) error = Failure(-32602, e.what());
+          else response = McpContent(FailureContent(FailureName(e.code), e.what()));
         } catch (const std::exception& e) {
-          // The host connection broke or the host restarted: the next call
-          // connects again.
-          result = FailureContent("unavailable", e.what());
+          if (task_method || subscribe) error = Failure(-32602, e.what());
+          else response = McpContent(FailureContent("unavailable", e.what()));
         }
+        if ((subscribe || method == "tasks/result") && stop.stop_requested())
+          error = Failure(-32800, "Request cancelled");
         {
           std::lock_guard lock(mutex_);
           calls_.erase(id);
         }
-        Reply(send, id, ResultJson(result));
+        if (!error.empty()) Reply(send, id, {}, error);
+        else finish(response);
       }));
       return;
     }
@@ -262,7 +338,7 @@ class Server final : public McpSession {
     if (request) Reply(send, id, {}, Failure(-32601, "method not found: " + method));
   }
 
-  auto Tools() -> std::string {
+  auto Tools(bool legacy) -> std::string {
     std::vector<std::string> tools = {OpenTool(), CloseTool(), ProjectsTool()};
     if (worker_host_) {
       tools.push_back(json::Encode(json::Members{
@@ -283,11 +359,14 @@ class Server final : public McpSession {
                           R"("worker_public_key":{"type":"string","description":"Verified ed25519: SPKI public key"})"
                           R"(},"required":["id","name","endpoint","worker_public_key"],"additionalProperties":false})"}}));
     }
-    for (const auto& tool : tools_.Catalog())
-      tools.push_back(json::Encode(json::Members{{"name", json::Quote(tool.name)},
-                                               {"annotations", CatalogAnnotations(tool.name)},
-                                               {"description", json::Quote(tool.description)},
-                                               {"inputSchema", tool.input_schema}}));
+    for (const auto& tool : tools_.Catalog()) {
+      json::Members spec{{"name", json::Quote(tool.name)},
+                         {"annotations", CatalogAnnotations(tool.name)},
+                         {"description", json::Quote(tool.description)},
+                         {"inputSchema", tool.input_schema}};
+      if (legacy && tool.name == "run") spec["execution"] = R"({"taskSupport":"optional"})";
+      tools.push_back(json::Encode(spec));
+    }
     return json::Encode(tools);
   }
 
@@ -384,9 +463,26 @@ class Server final : public McpSession {
             {}};
   }
 
-  auto Call(std::stop_token stop, const std::string& name, const std::string& args) -> Content {
+  auto OwnerLocked() -> std::string {
+    auto current = tools_.Current();
+    if (!current) throw McpError(-32602, "Open the task's project first");
+    return grant_ + "\n" + current->project_id + "\n" + session_;
+  }
+
+  auto Owner() -> std::string {
+    std::shared_lock lock(session_mutex_);
+    return OwnerLocked();
+  }
+
+  auto Call(std::stop_token stop, const std::string& name, const std::string& args,
+            const std::string& owner = {}) -> Content {
     if (name == "tsugumi_open") return Open(args);
+    if (name == "tsugumi_close") {
+      std::unique_lock lock(session_mutex_);
+      return Close();
+    }
     std::shared_lock session_lock(session_mutex_);
+    if (!owner.empty() && owner != OwnerLocked()) throw McpError(-32602, "The project changed");
     if (scope_ && (name.starts_with("agent_") || name == "tsugumi_projects" ||
                    name == "tsugumi_workers" || name == "tsugumi_worker_put"))
       return {"This operation is outside the helper's Card scope.", true, {}};
@@ -394,7 +490,6 @@ class Server final : public McpSession {
       if (!worker_host_) return {"Worker management requires local stdio MCP", true, {}};
       return Workers(*worker_host_, name == "tsugumi_worker_put", json::Object(args));
     }
-    if (name == "tsugumi_close") return Close();
     if (name == "tsugumi_projects") return Projects();
     std::optional<std::stop_callback<std::function<void()>>> cancel;
     return tools_.Call(
@@ -406,6 +501,9 @@ class Server final : public McpSession {
         scope_ ? &*scope_ : nullptr, session_);
   }
 
+  const std::filesystem::path state_;
+  const std::string grant_;
+  bool tasks_ = false;
   std::shared_mutex session_mutex_;
   bool opened_ = false;
   std::string session_;
@@ -415,14 +513,18 @@ class Server final : public McpSession {
   std::mutex mutex_;
   std::mutex submit_;
   std::atomic<bool> rules_sent_{false};
-  std::map<std::string, std::stop_source> calls_;
+  struct ActiveCall {
+    std::stop_source stop;
+    bool waiter;
+  };
+  std::map<std::string, ActiveCall> calls_;
   std::vector<std::future<void>> workers_;
 };
 
 }  // namespace
 
-auto NewMcpSession(Launch launch) -> std::unique_ptr<McpSession> {
-  return std::make_unique<Server>(std::move(launch));
+auto NewMcpSession(Launch launch, std::string grant) -> std::unique_ptr<McpSession> {
+  return std::make_unique<Server>(std::move(launch), std::move(grant));
 }
 
 auto RunMcp(const std::filesystem::path& executable) -> int {
@@ -431,7 +533,7 @@ auto RunMcp(const std::filesystem::path& executable) -> int {
     std::lock_guard guard(output);
     std::cout << bytes << '\n' << std::flush;
   };
-  auto server = std::make_unique<Server>(LaunchFromEnvironment(executable, "tsugumi mcp"), true);
+  auto server = std::make_unique<Server>(LaunchFromEnvironment(executable, "tsugumi mcp"), "");
   std::string line;
   while (std::getline(std::cin, line)) {
     if (line.find_first_not_of(" \t\r") == std::string::npos) continue;

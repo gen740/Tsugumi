@@ -279,9 +279,9 @@ Item {
             ColumnLayout {
                 id: guide
                 width: parent.width-20; x: 10; y: 10; spacing: 6
-                Caption { Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 11; font.weight: Font.DemiBold; text: page.l("こんにちは、ツグミです。何をしてみますか？") }
+                Caption { Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 11; font.weight: Font.DemiBold; text: page.l("デモを見る") }
                 Repeater {
-                    model: ["既にある Workflow を見る","Draft を AI に実装させる"]
+                    model: ["既にある Workflow を見る","Draft のデモを見る"]
                     delegate: ActionButton {
                         required property int index
                         required property string modelData
@@ -294,28 +294,12 @@ Item {
                         }
                     }
                 }
-                RowLayout {
-                    TextField {
-                        id: ask
-                        Layout.fillWidth: true; Layout.preferredHeight: 26
-                        color: page.host.ink; placeholderTextColor: page.host.muted
-                        placeholderText: page.l("質問を書く")
-                        font.pixelSize: 11
-                        background: Rectangle { radius: 6; color: page.host.field; border.color: page.host.stroke }
-                        onAccepted: if (text.trim()) page.host.askGuide(text)
-                    }
-                    ActionButton {
-                        symbol: "arrow"; iconSize: 11; primary: true; tint: "#c97d3d"; rounding: 12
-                        enabled: !!ask.text.trim(); hint: page.l("送信")
-                        onClicked: page.host.askGuide(ask.text)
-                    }
-                }
                 ActionButton { text: page.l("あとで"); height: 21; onClicked: page.guideOpen = false }
             }
         }
         RoundButton {
             anchors.right: parent.right
-            width: 52; height: 52; text: ""; Accessible.name: page.l("ガイドのツグミに聞く")
+            width: 52; height: 52; text: ""; Accessible.name: page.l("デモガイドの表示切替")
             background: Rectangle { color: "#f6ead2"; radius: 26; border.color: "#c97d3d" }
             contentItem: Image { source: "image://art/bird"; fillMode: Image.PreserveAspectFit; mirror: true }
             onClicked: page.guideOpen = !page.guideOpen

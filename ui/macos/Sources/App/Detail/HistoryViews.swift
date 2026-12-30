@@ -340,7 +340,7 @@ struct CardExecutionView: View {
       let page = try await rpc.history(card: path(cardKey), limit: 100).runs.compactMap { $0 }
       guard !Task.isCancelled else { return }
       runs = page
-      selectRun(ExecutionHistorySelection.run(runId, available: runs.compactMap { $0.status.runId },
+      selectRun(ExecutionHistorySelection.run(runId ?? model.logSelection?.runId, available: runs.compactMap { $0.status.runId },
                                              active: session.runActive ? session.currentRunId : nil))
       error = nil
     } catch {
@@ -353,6 +353,7 @@ struct CardExecutionView: View {
   /// A person chose the run: the views show the pictures it kept of them.
   private func pickRun(_ id: String?) {
     selectRun(id)
+    model.logSelection = id.map { CardLogSelection(runId: $0, invocation: nil) }
     guard let id, !(session.runActive && id == session.currentRunId) else { return }
     Task { await session.showRunPictures(id) }
   }
@@ -514,6 +515,7 @@ private struct DeleteRunCategory: View {
 struct CardArtifactsView: View {
   let session: ProjectSession
   let cardKey: CardKey
+  var model: CardEditorModel? = nil
 
   @State private var runs: [String] = []
   @State private var currentRun: String?
@@ -539,7 +541,10 @@ struct CardArtifactsView: View {
       } else {
         VStack(spacing: 0) {
           HStack {
-            Picker("実行", selection: $currentRun) {
+            Picker("実行", selection: Binding(get: { currentRun }, set: { id in
+              currentRun = id
+              model?.logSelection = id.map { CardLogSelection(runId: $0, invocation: nil) }
+            })) {
               ForEach(runs, id: \.self) { id in Text("実行 ID \(id)").tag(id) }
             }
             .fixedSize()
@@ -622,7 +627,9 @@ struct CardArtifactsView: View {
       let ids = page.runs.compactMap { $0?.status.runId }
       runs = previous == nil ? ids : runs + ids.filter { !runs.contains($0) }
       cursor = page.nextCursor
-      if currentRun.flatMap({ runs.contains($0) ? $0 : nil }) == nil { currentRun = runs.first }
+      // An explicitly chosen run may have no artifacts. Never silently show another run's files.
+      if let chosen = model?.logSelection?.runId, !runs.contains(chosen) { runs.insert(chosen, at: 0) }
+      if currentRun.flatMap({ runs.contains($0) ? $0 : nil }) == nil { currentRun = model?.logSelection?.runId ?? runs.first }
       error = nil
     } catch {
       guard !Task.isCancelled else { return }
@@ -633,7 +640,7 @@ struct CardArtifactsView: View {
 }
 
 /// A browser of the host's sealed artifacts, with each file relative to its artifact.
-private struct ArtifactFilesView: View {
+struct ArtifactFilesView: View {
   let session: ProjectSession
   let cardKey: CardKey
   let runId: String

@@ -6,7 +6,7 @@ import { KIND_LABEL } from '../../model/cardDefinition'
 import { permissionInfo } from '../../model/permissions'
 import { D } from '../../wire/rpc'
 import { attr, html, lineIcon, svg, text } from './elements'
-import { cardAppearance, checkpointMark, GEAR_PATH, portHelp, portLabel, runText, stageHelp, statusLine } from './cardVisuals'
+import { cardAppearance, faceDisplay, checkpointMark, GEAR_PATH, portHelp, portLabel, runText, stageHelp, statusLine } from './cardVisuals'
 import { cardStateStage, colorVar, dotDrawing, sectionStatus, SECTION_STATUS_LABEL } from './stage'
 
 export function stageDot(status: StageStatus, waiting = false, size = 9) {
@@ -54,6 +54,7 @@ function ports(el: HTMLElement, data: CardNodeData, g: CardGeometry, editable: b
         hit.append(portMark(output, port.connected, port.recorded))
         if (g.showLabels(!output)) {
           const label = html('span', 'cv-port-label secondary', port.name)
+          if (g.face && list.length === 1) label.classList.add('cv-single-port')
           const { left, top, width, textAlign } = portLabel(g, port.name, output, 1)
           Object.assign(label.style, { left: left + 'px', top: top + 'px', width: width + 'px', textAlign })
           el.append(label)
@@ -95,13 +96,27 @@ function face(data: CardNodeData, g: CardGeometry) {
   name.append(html('span', 'cv-name', data.title), badges)
   lines.append(name, html('span', 'cv-ellipsis cv-status-line'))
   el.append(lines)
+  const symbol = html('span', 'cv-face-symbol')
+  attr(symbol, 'aria-hidden', 'true')
+  el.append(symbol)
   if (g.stages) el.append(html('div', 'cv-dots'))
-  else el.append(lineIcon(data.symbol ?? 'link', 10))
+  else {
+    const link = html('span', 'cv-face-link')
+    link.append(lineIcon(data.symbol ?? 'link', 10))
+    el.append(link)
+  }
   return el
 }
 
 /** Keep the buttons and animations alive when another Card changes. */
 function refreshFace(el: HTMLElement, data: CardNodeData) {
+  const { compact, stages, mark, color } = faceDisplay(data)
+  const symbol = el.querySelector<HTMLElement>('.cv-face-symbol')!
+  const face = symbol.parentElement!
+  face.classList.toggle('compact', compact)
+  face.classList.toggle('stages', stages && !face.querySelector('.cv-face-link'))
+  symbol.style.color = colorVar(color)
+  text(symbol, mark)
   const line = statusLine(data)
   const status = el.querySelector<HTMLElement>('.cv-status-line')!
   text(status, line.text)

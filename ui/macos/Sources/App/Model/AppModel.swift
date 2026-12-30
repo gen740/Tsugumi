@@ -48,7 +48,6 @@ final class AppModel {
   private(set) var agentExcludeDefaults: [String] = []
   private(set) var setup: EnvironmentManager.SetupStatus?
   private(set) var checkingSetup = false
-  @ObservationIgnored private var chats: [String: ChatController] = [:]
   /// Set when a process-level smoke check drives the app (no setup screen).
   var smokeMode = false
 
@@ -99,24 +98,6 @@ final class AppModel {
     }
     return nil
   }
-
-  /// Chats already created (opening Settings never creates new ones).
-  var openChats: [ChatController] { Array(chats.values) }
-
-  /// One chat per project, shared by its panel and its detached window, on the
-  /// session open now: a view leaving a closed session (drawn once more) never
-  /// keeps the project's chat on it, where its tools have no connection.
-  func chat(for s: ProjectSession) -> ChatController {
-    let id = s.identity.id
-    let current = sessions[id] ?? s
-    if let c = chats[id], c.session === current { return c }
-    let previous = chats[id]
-    previous?.detach()
-    let c = ChatController(session: current, restoring: previous)
-    chats[id] = c
-    return c
-  }
-
 
   init(refreshOnInit: Bool = true, requestHome: ((String, [String: Any]) async throws -> [String: Any])? = nil) {
     self.requestHome = requestHome
@@ -237,9 +218,7 @@ final class AppModel {
     holders[id] = nil
     // Edits that could not be saved stay open: opening it again finds them, quitting asks.
     guard !s.hasUnsavedEdits else { return }
-    if let c = chats[id] { GuideController.shared.chatClosed(c) }
-    chats[id]?.detach()
-    chats[id] = nil
+    GuideController.shared.closed(s)
     sessions[id] = nil
     await s.close()
   }

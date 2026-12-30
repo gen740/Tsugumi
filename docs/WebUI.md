@@ -29,11 +29,11 @@ The installed Mac command uses the release app's support directory by default. A
 
 | Data | Location and sharing |
 | --- | --- |
-| API keys | Stored by the shared hostd, the same keys as the app. [Credential handling](design/security.md#7-the-models-api-keys-agent) |
+| Model settings and conversation history | Managed by the [external MCP client](design/Agent.md) |
 | VM, store, project control folders | `~/Library/Application Support/Tsugumi/`; override with `TSUGUMI_SUPPORT_DIR` |
 | Recent projects | `recent-projects.bin` (FlatBuffers, `protocol/host_state.fbs`) under hostd's state directory; shared by clients of that service |
 | Default project destination | `~/Documents/Tsugumi` |
-| Settings, Skill folders, ChatGPT accounts and scripted guide progress | hostd's one `desktop` profile per host, shared by the app and every page |
+| Settings, Skill folders, and scripted guide progress | hostd's one `desktop` profile per host, shared by the app and every page |
 
 The helper holds `vm/vm.lock`. The VM remains resident when pages or the app disconnect. Explicit Host runtime shutdown stops it. Use matching app and CLI versions with a shared support directory.
 
@@ -93,12 +93,12 @@ Starting the repository's daemon directly on a Mac uses Seatbelt. Review its [we
 
 ## Several projects
 
-Each browser tab can open a different project, and several tabs and Mac app windows can open the same project at once: the project daemon treats them as one UI. Each of them shows a Card view from the Card's next `view_open` after it opened the project, and no earlier messages are replayed ([display messages](design/CardABI.md#display-messages)). Returning Home closes that tab's project windows and stops its observation; the project's runs and Card view sessions go on for the Cards and the other tabs and windows. Reopening the project reconnects to the project daemon and active conversations.
+Each browser tab can open a different project, and several tabs and Mac app windows can open the same project at once: the project daemon treats them as one UI. Each of them shows a Card view from the Card's next `view_open` after it opened the project, and no earlier messages are replayed ([display messages](design/CardABI.md#display-messages)). Returning Home closes that tab's project windows and stops its observation; the project's runs and Card view sessions go on for the Cards and the other tabs and windows. Reopening the project reconnects to the project daemon.
 
 A view window in the page has no close button. Minimizing it to the strip at the bottom left keeps it receiving messages, sound and input; only drawing pauses. Only a Card closes its view, by calling `view_close`; a view that wants a close button sends a message to its Card.
 
 ## Shortcuts
 
 The defaults are the same as in the macOS version and can be changed under App Settings > Shortcuts (saved in the browser's localStorage).
-There are single-key operations that work only while the Canvas has focus (`s` settings, `a` artifacts, `l` logs, `c` duplicate, `0` fit all, `1` 100%, `g` group, `e` add a Draft and so on), and operations that work anywhere (⌘R run, ⌘. stop, ⌥⌘J chat, ⌥⌘L logs, ⌥⌘T timeline, ⌃` terminal and so on).
+There are single-key operations that work only while the Canvas has focus (`s` settings, `a` artifacts, `l` logs, `c` duplicate, `0` fit all, `1` 100%, `g` group, `e` add a Draft and so on), and operations that work anywhere (⌘R run, ⌘. stop, ⌥⌘L logs, ⌥⌘T timeline, ⌃` terminal and so on).
 Outside macOS, use Ctrl in place of ⌘. Keys the browser reserves (⌘W, ⌘T, ⌘N, ⌘Q and the like) never reach the page even if assigned.

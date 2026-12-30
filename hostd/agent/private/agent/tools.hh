@@ -14,8 +14,7 @@
 
 #include "agent/catalog.hh"
 #include "agent/helper_scope.hh"
-#include "agent/runtime.hh"
-#include "agent/store.hh"
+#include "agent/tool_types.hh"
 #include "host/registry.hh"
 #include "tsugumi/util/sqlite.hh"
 #include "host/agent_exclude.hh"
@@ -33,7 +32,6 @@ namespace tsugumi::host {
 struct Decisions;
 }
 namespace tsugumi::agent {
-struct Turns;
 // The project's files tsugumi.json lists in trackedPaths, apart from the
 // areas a shell command saves (tsugumi.json, definitions/, externals/) and
 // the host's .tsugumi/: read reads them, project_shell sees read-only copies,
@@ -97,7 +95,6 @@ struct Tools {
   auto OperateProject(const Tsugumi::Host::ProjectOperateRequestT& operation,
                       const host::OperationContext& context,
                       std::stop_token stop) -> host::OperationReply;
-  auto Specs(bool guide = false) -> std::vector<ToolSpec>;
   auto InspectProject(const std::string& project, std::stop_token stop)
       -> json::Members;
   auto OutsideProjectFiles(const std::string& project, std::string_view tool,
@@ -148,24 +145,16 @@ struct Tools {
   // the results of its completed receipts, and closed when it ends.
   auto OpenScope(const std::string& conversation, const std::string& project,
                  const std::string& identity,
-                 const Tsugumi::Agent::HelperTaskT& task, bool direct,
+                 const Tsugumi::Agent::HelperScopeT& cards,
                  const std::vector<std::string>& completed)
       -> std::shared_ptr<HelperScope>;
   auto CloseScope(const std::string& conversation,
                   const std::string& identity) -> void;
   auto FindScope(const std::string& conversation, const std::string& identity)
       -> std::shared_ptr<HelperScope>;
-  // A helper's stored call result as its scope allows it, after checking the
-  // call against the scope. nullopt when there is no stored result.
-  auto ScopedReconcile(const std::string& conversation,
-                       const std::string& project,
-                       const std::string& identity, const ToolCall& call,
-                       std::optional<ToolResult> stored)
-      -> std::optional<ToolResult>;
   // Runs a project tool in the host. Touches no conversation records.
   auto RunProjectTool(const ProjectToolCall& request, const CallRecord& record,
                       std::stop_token stop) -> ProjectToolOutcome;
-  auto RequireHelperPermission(const HelperScope& boundary) -> void;
 
   std::recursive_mutex& mutex;
   sql::Db& db;

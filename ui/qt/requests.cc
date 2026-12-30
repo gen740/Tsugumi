@@ -11,23 +11,27 @@ auto Session::newId() const -> QString {
   return QUuid::createUuid().toString(QUuid::WithoutBraces);
 }
 
-QString Session::generationRequest(const QStringList& ids,
-                                   bool comments) const {
+QString Session::handoffPrompt(const QStringList& ids, bool comments) const {
   QFile file(":/requests.json");
-  if (!file.open(QIODevice::ReadOnly) || ids.isEmpty()) return {};
+  if (ids.isEmpty() || directory().isEmpty() || !file.open(QIODevice::ReadOnly))
+    return {};
   const auto catalog = QJsonDocument::fromJson(file.readAll()).object();
   const auto draft = catalog["draft"].toObject();
   const auto location =
       path_.isEmpty() ? draft["root"].toString()
                       : draft["child"].toString().replace("{scope}", scope());
-  return catalog[comments ? "comments" : "draft"]["text"]
-      .toString()
-      .replace("{where}", location)
-      .replace("{list}", "- " + ids.join("\n- "));
+  const auto input = QJsonDocument(QJsonObject{{"folder", directory()}})
+                         .toJson(QJsonDocument::Compact);
+  const auto request = catalog[comments ? "comments" : "draft"]["text"]
+                           .toString()
+                           .replace("{where}", location)
+                           .replace("{list}", "- " + ids.join("\n- "));
+  return "Use Tsugumi MCP. Call tsugumi_open with " + QString::fromUtf8(input) +
+         ".\n\n" + request;
 }
 
-// Each panel owns its request sequence. Reading a conversation or a timeline
-// must never occupy the process used to stop an active run.
+// Each panel owns its request sequence. A timeline query must never occupy
+// the process used to stop an active run.
 void Session::query(const QString& operation, const QVariantMap& data,
                     QJSValue callback) {
   auto* engine = qjsEngine(this);
@@ -49,20 +53,10 @@ void Session::query(const QString& operation, const QVariantMap& data,
                                      "dependencies",
                                      "cache",
                                      "clearCache"};
-  static const QSet<QString> host{"show",
-                                  "services",
-                                  "putService",
-                                  "removeService",
-                                  "measureService",
-                                  "binaryCaches",
-                                  "putCaches",
-                                  "providerStatus",
-                                  "putProvider",
-                                  "ConversationCreateRequest",
-                                  "ConversationListRequest",
-                                  "ConversationGetRequest",
-                                  "ConversationSendRequest",
-                                  "ConversationCancelRequest"};
+  static const QSet<QString> host{
+      "show",           "HandoffRequest", "EventsRequest",
+      "services",       "putService",     "removeService",
+      "measureService", "binaryCaches",   "putCaches"};
   static const QHash<QString, QString> tools{{"shell", "project_shell"},
                                              {"inspect", "project_inspect"},
                                              {"read", "read"}};
@@ -118,10 +112,8 @@ void Session::query(const QString& operation, const QVariantMap& data,
     QString error;
     if (operation == "read" && code == 0) {
       reply = QJsonObject{{"content", QString::fromUtf8(out)}};
-    } else if ((operation == "putProvider" || operation == "putCaches") &&
-               (code != 0 || reply.isEmpty())) {
-      // Never show the raw input or child process diagnostics for secret
-      // writes.
+    } else if (operation == "putCaches" && (code != 0 || reply.isEmpty())) {
+      // Never show the raw input or child process diagnostics for a secret.
       error = label("保存できませんでした。設定を確認してください。");
     } else if (code != 0 || reply["reply"] == "Failure" || reply.isEmpty()) {
       error = reply["message"].toString(

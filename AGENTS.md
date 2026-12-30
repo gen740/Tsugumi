@@ -29,9 +29,9 @@ The philosophy has no exceptions, only interpretations. When something seems not
 | [client/](client/) | Shared C++ RPC client, C interface and WebAssembly bindings |
 | [workerd/](workerd/) | Native Card host `tsugumi-worker`, remote listener/supervisor/Nix runner `tsugumi-workerd`, framing and job support ([worker implementation](workerd/README.md)) |
 | [vm/](vm/) | Release-built Linux guest and independent macOS VM runtime/helper ([lifecycle](docs/design/VMStoreHealth.md)) |
-| [ui/macos/](ui/macos/) | SwiftUI app and Host/Agent presentation adapters |
+| [ui/macos/](ui/macos/) | SwiftUI app and Host/MCP activity presentation adapters |
 | [ui/shared/](ui/shared/) | Shared isolated host for Card views and the UI strings |
-| [hostd/agent/](hostd/agent/) | Agent implementation, prompts, tool descriptions and guide scripts |
+| [hostd/agent/](hostd/agent/) | MCP tool execution, scopes, instructions and guide scripts |
 | [ui/web/](ui/web/) | Browser UI, host server and platform adapters |
 | [cli/](cli/) | The `tsugumi` command, installers and distribution packaging |
 | [pack/](pack/) | `tsugumi-pack`: exports a Project as a standalone Mac app ([design](pack/README.md)) |

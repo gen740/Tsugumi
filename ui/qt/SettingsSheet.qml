@@ -38,11 +38,19 @@ Dialog {
     readonly property var pages: card ?
         [["general","settings","一般"]].concat(code ? [["source","code","ソース"]] : [],
          [["ports","link","入出力"]],code ? [["log","log","ログ"],["dependencies","box","依存"]] : [],
-         [["history","clock","実行履歴"],["artifacts","box","成果物"],["comments","chat","コメント"],["notes","book","README.md"],["json","code","_card.json"]]) :
+         [["history","clock","実行履歴"],["artifacts","box","成果物"],["comments","comments","コメント"],["notes","book","README.md"],["json","code","_card.json"]]) :
         [["general","settings","一般"],["appearance","grid","外観"],["editor","draft","エディター"],
-         ["shortcuts","parameters","ショートカット"],["api","link","API"],["binaryCaches","box","バイナリキャッシュ"],
+         ["shortcuts","parameters","ショートカット"],["binaryCaches","box","バイナリキャッシュ"],
          ["services","workflow","実行サービス"]].concat(host.loaded ?
         [["project","folder","名前と実行環境"],["history","clock","実行履歴"],["cache","box","ビルドキャッシュ"],["json","code","tsugumi.json"]] : [])
+    function group(key) {
+        if (!card) return key
+        if (["log","artifacts"].includes(key)) return "history"
+        if (["notes","json"].includes(key)) return "general"
+        return key === "dependencies" ? "source" : key
+    }
+    readonly property string currentGroup: group(section)
+    readonly property var related: pages.filter(p => group(p[0]) === currentGroup)
     parent: Overlay.overlay
     anchors.centerIn: parent; modal: true; padding: 0
     width: Math.min(890,parent.width-48); height: Math.min(646,parent.height-56)
@@ -207,7 +215,7 @@ Dialog {
         if (section === key || !sync()) return
         if (key === "artifacts") {
             if (dirty) { host.actions.show(l("変更を保存"),l("未保存の変更があります。保存してから選んでください。")); return }
-            host.artifacts(card)
+            host.artifacts(card, section === "log" ? logPage.selectedRun : null)
             close()
             return
         }
@@ -368,7 +376,7 @@ Dialog {
                     font.pixelSize: 17; font.bold: true
                 }
                 Repeater {
-                    model: sheet.pages
+                    model: sheet.pages.filter(p => sheet.group(p[0]) === p[0])
                     delegate: ColumnLayout {
                         id: item
                         required property var modelData
@@ -385,8 +393,8 @@ Dialog {
                             objectName: "settings:" + item.key
                             Layout.fillWidth: true; implicitHeight: 34
                             leading: true; symbol: item.modelData[1]; iconSize: 17
-                            text: sheet.l(item.modelData[2])
-                            surface: sheet.section === item.key ? Qt.alpha(sheet.host.ink,.09) : "transparent"
+                            text: sheet.l(sheet.card && item.key === "history" ? "実行結果" : item.modelData[2])
+                            surface: sheet.currentGroup === item.key ? Qt.alpha(sheet.host.ink,.09) : "transparent"
                             onClicked: sheet.select(item.key)
                         }
                     }
@@ -401,9 +409,21 @@ Dialog {
             RowLayout {
                 Label {
                     Layout.fillWidth: true
+                    visible: sheet.related.length <= 1
                     text: sheet.l(sheet.pages.find(p => p[0] === sheet.section)?.[2] ?? "")
                     font.bold: true; font.pixelSize: 17
                 }
+                Repeater {
+                    model: sheet.related.length > 1 ? sheet.related : []
+                    delegate: ActionButton {
+                        required property var modelData
+                        objectName: "category:" + modelData[0]
+                        text: sheet.l(modelData[2])
+                        quiet: sheet.section !== modelData[0]
+                        onClicked: sheet.select(modelData[0])
+                    }
+                }
+                Item { visible: sheet.related.length > 1; Layout.fillWidth: true }
                 BusyIndicator { visible: sheet.loading || sheet.host.actions.saving; running: visible; implicitWidth: 22; implicitHeight: 22 }
                 ActionButton {
                     visible: !!sheet.revision || !!sheet.error
@@ -425,7 +445,7 @@ Dialog {
                     HostSettings {
                         id: hostSettings; controller: sheet
                         Layout.fillWidth: true
-                        visible: !sheet.card && sheet.visible && ["api","services","binaryCaches"].includes(sheet.section)
+                        visible: !sheet.card && sheet.visible && ["services","binaryCaches"].includes(sheet.section)
                     }
                     Group {
                         visible: !sheet.card && sheet.section === "general"
@@ -441,21 +461,8 @@ Dialog {
                         }
                         Caption { Layout.margins: 8; text: sheet.l("表示言語を変えるには再起動が必要です") }
                         Setting {
-                            label: sheet.l("チャットの送信キー")
-                            ComboBox {
-                                Layout.preferredWidth: Math.min(340,scroll.width*.64)
-                                model: [sheet.l("Return で送信（⇧Return で改行）"),sheet.l("⌘Return で送信（Return で改行）").replace("⌘",sheet.host.mac ? "⌘" : "Ctrl+")]
-                                currentIndex: sheet.prefs.modifiedSend ? 1 : 0
-                                onActivated: sheet.session.prefer("modifiedSend",currentIndex === 1)
-                            }
-                        }
-                        Setting {
                             label: sheet.l("サイドバーを表示")
                             Toggle { checked: sheet.host.showSidebar; onToggled: sheet.host.showSidebar = checked }
-                        }
-                        Setting {
-                            label: sheet.l("チャットを開く")
-                            Toggle { checked: sheet.host.showChat; onToggled: sheet.host.showChat = checked }
                         }
                     }
                     Group {
@@ -470,7 +477,7 @@ Dialog {
                             }
                         }
                         Setting {
-                            label: sheet.l("グリッド")
+                            label: sheet.l("配線中にグリッドを表示")
                             Toggle { objectName: "gridSetting"; checked: sheet.prefs.grid ?? true; onToggled: sheet.session.prefer("grid",checked) }
                         }
                         Setting {
@@ -637,7 +644,7 @@ Dialog {
                             Numeric { field: "outputLimitBytes"; visible: !sheet.card; label: sheet.l("出力の保存上限（バイト）") }
                             Numeric { field: "outputLimitEntries"; visible: !sheet.card; label: sheet.l("出力の保存件数上限") }
                         }
-                        ActionButton { Layout.topMargin: 12; text: sheet.l("成果物を開く"); enabled: !sheet.dirty && sheet.session.canConnect; onClicked: { sheet.host.artifacts(sheet.card); sheet.close() } }
+                        ActionButton { visible: !sheet.card; Layout.topMargin: 12; text: sheet.l("成果物を開く"); enabled: !sheet.dirty && sheet.session.canConnect; onClicked: { sheet.host.artifacts(sheet.card); sheet.close() } }
                     }
                     Group {
                         visible: sheet.section === "comments"
@@ -735,7 +742,7 @@ Dialog {
                 }
             }
             CardFiles { id: files; editor: sheet; visible: sheet.section === "source" && !!sheet.revision; Layout.fillWidth: true; Layout.fillHeight: true }
-            CardLog { editor: sheet; visible: sheet.section === "log"; Layout.fillWidth: true; Layout.fillHeight: true }
+            CardLog { id: logPage; editor: sheet; visible: sheet.section === "log"; Layout.fillWidth: true; Layout.fillHeight: true }
             Editor { id: raw; name: "documentText"; visible: sheet.section === "json" }
             Editor { id: notes; name: "readmeText"; visible: sheet.section === "notes" }
             RowLayout {

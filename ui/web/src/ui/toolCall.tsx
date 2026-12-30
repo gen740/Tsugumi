@@ -1,131 +1,144 @@
-import { useState } from 'react'
-import { api } from '../api'
-import { app } from '../model/app'
+// Project-scoped MCP activity, requests and approvals. Approvals stay visible
+// even with the panel closed.
+import { useEffect, useState } from 'react'
 import { L } from '../i18n'
-import { isObject, JSONValue, readResult, readShell, ShellCall, shellEnding, ToolResult } from '../model/toolCall'
-import { copyText } from './controls'
+import { guide } from '../model/guide'
+import { permissionCatalog, defaultPermissionSelection, operationSummary, parseOperationApproval, parsePermission, permissionInfo } from '../model/permissions'
+import type { ProjectSession } from '../model/session'
+import type { Handoff, McpActivity, ToolCall } from '../model/toolCall'
+import type { Workspace } from '../model/workspace'
+import { Button, copyText, Sheet } from './controls'
+import { Icon } from './icons'
+import { useObserve } from './useObserve'
 
-/** A tool call unfolded: a shell command as a terminal, other calls as
- *  values to read; the JSON as sent stays one click away. */
-export function ToolCallDetail({ name, args, result, failed }: { name: string; args: string; result: string; failed: boolean }) {
-  const [raw, setRaw] = useState(false)
-  const read = readResult(result, failed)
-  const shell = name === 'project_shell' ? readShell(args, read) : undefined
-  return (
-    <div className="tool-call selectable">
-      {raw ? <RawJSON args={args} result={result} />
-        : shell ? <ShellDetail call={shell} result={read} />
-        : <>
-          <ArgumentList args={args} />
-          <ResultView result={read} />
-        </>}
-      <div className="tool-call-foot caption2">
-        <button type="button" className="chat-code-copy" onClick={() => setRaw(!raw)}>{raw ? L('整えて表示') : L('JSON を表示')}</button>
-        <CopyButton text={args + (result ? '\n' + result : '')} label={L('JSON をコピー')} />
-      </div>
+const states: Record<ToolCall['state'], string> = {
+  running: L('実行中'), completed: L('完了'), failed: L('失敗'), unknown: L('不明'),
+}
+
+function HandoffPreview({ request, session, dismiss }: { request: Handoff; session: ProjectSession; dismiss: () => void }) {
+  useObserve(request, session)
+  const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState('')
+  useEffect(() => { setCopied(false); setCopyError('') }, [request])
+  const copy = async () => {
+    const ok = await copyText(request.prompt).catch(() => false)
+    setCopied(ok)
+    setCopyError(ok ? '' : L('依頼文を選択して手動でコピーしてください。'))
+  }
+  return <section className="mcp-request col gap8">
+    <div className="row center gap6">
+      <b className="flex1">{request.kind === 'draft' ? L('Draft の実装依頼') : L('コメントへの対応依頼')}</b>
+      <Button kind="borderless" small iconOnly icon="xmark" help={L('閉じる')} onClick={dismiss} />
     </div>
+    <p className="callout">{L('依頼文をコピーして MCP クライアントに貼り付けてください。依頼を受け取るクライアントが待機中なら、MCP に登録することもできます。')}</p>
+    <textarea className="field mono" readOnly rows={8} aria-label={L('依頼文')} value={request.prompt} onFocus={e => e.target.select()} />
+    <div className="row gap6 wrap">
+      <Button kind="prominent" onClick={() => void copy()}>{copied ? L('コピーしました') : L('依頼文をコピー')}</Button>
+      <Button disabled={!request.canSubmit} onClick={() => void request.submit()}>{request.submitted ? L('登録済み') : L('MCP に登録')}</Button>
+    </div>
+    {request.submitted && <span className="caption secondary" role="status">{L('MCP に登録しました。クライアントが依頼を受け取ると、ここで作業を確認できます。')}</span>}
+    {(request.error || copyError) && <span className="error selectable" role="alert">{request.error || copyError}</span>}
+  </section>
+}
+
+export function McpPanel({ workspace, session, activity }: { workspace: Workspace; session: ProjectSession; activity: McpActivity }) {
+  useObserve(workspace, activity)
+  return <section className="mcp-panel">
+    <div className="mcp-header row center gap6">
+      <b className="flex1">{L('MCP のアクティビティ')}</b>
+      <Button small kind="borderless" iconOnly icon="xmark" help={L('閉じる')} onClick={() => workspace.set('showMcpActivity', false)} />
+    </div>
+    <div className="mcp-body">
+      {workspace.handoff && <HandoffPreview request={workspace.handoff} session={session} dismiss={() => workspace.set('handoff', undefined)} />}
+      {(activity.activityError || activity.decisionError) && <div className="error selectable" role="alert">
+        {activity.decisionError || activity.activityError} <Button small onClick={() => activity.retry()}>{L('再試行')}</Button>
+      </div>}
+      {!activity.calls.length && <p className="secondary callout">{L('このプロジェクトでの MCP の操作はまだありません。')}</p>}
+      {activity.calls.map(call => <details key={call.id} className="mcp-call">
+        <summary>
+          <span className={call.state === 'failed' ? 'error' : 'secondary'}>{states[call.state]}</span>{' '}
+          <b>{call.name}</b>{call.card && <code> {call.card}</code>}
+        </summary>
+        <div className="caption mono secondary selectable">{call.id}</div>
+        {call.input && <pre className="value-box mono selectable">{call.input}</pre>}
+      </details>)}
+    </div>
+  </section>
+}
+
+export function PermissionHost({ activity, session }: { activity: McpActivity; session: ProjectSession }) {
+  useObserve(activity, session)
+  const running = activity.running
+  useEffect(() => {
+    guide.work = running?.card ? { card: running.card, line: running.name } : undefined
+    guide.changed()
+    return () => { guide.work = undefined; guide.changed() }
+  }, [running])
+  const p = activity.decision
+  if (!p || session.reloadApproval || session.projectTrust === 0) return null
+  return <PermissionPrompt key={p.id} asked={p.asked} callId={p.call_id} busy={!!activity.answering} error={activity.answerError}
+    onAnswer={allow => void activity.answer(p.id, allow)} />
+}
+
+/** Presents a decision the core waits for, or a reload's widenings.
+ *  Only reload supports partial permission grants. */
+export function PermissionPrompt({ asked, callId, reload = false, busy, error, onAnswer }: { asked: string[]; callId?: string; reload?: boolean; busy?: boolean; error?: string; onAnswer: (allow: boolean, selected?: string[]) => void }) {
+  const [selected, setSelected] = useState(() => defaultPermissionSelection(asked))
+  useEffect(() => {
+    if (!reload) return
+    const key = (e: KeyboardEvent) => {
+      // A button with the focus answers for itself.
+      if (e.key !== 'Enter' || e.isComposing || (e.target as HTMLElement | null)?.tagName === 'BUTTON') return
+      e.preventDefault()
+      onAnswer(true, selected)
+    }
+    window.addEventListener('keydown', key, true)
+    return () => window.removeEventListener('keydown', key, true)
+  }, [reload, onAnswer, selected])
+  const operation = parseOperationApproval(asked)
+  return (
+    <Sheet width={460} onClose={() => { if (!busy) onAnswer(false) }} backdropCloses={false}>
+      <div className="sheet-body permission-prompt">
+        <div className="title2"><Icon name="hand.raised" /> {reload ? L('外部の変更が Card の権限を広げます') : operation ? L('{0} がこの操作の承認を求めています', 'MCP') : L('{0} が Card の権限を広げようとしています', 'MCP')}</div>
+        <p className="secondary">{reload ? L('表示された権限を許可して、外部の変更を読み込みますか？') : operation ? L('表示された対象への、この操作だけを承認します。次の操作には再び承認が必要です。拒否すると何も変更しません。') : L('許可すると、この保存が行われます。許可しなければ何も保存されません。')}</p>
+        {callId && !operation && <p className="caption secondary mono">{callId}</p>}
+        <PermissionRequests asked={asked} callId={callId} selected={selected} onSelect={(request, on) => setSelected(on ? [...selected, request] : selected.filter(r => r !== request))} />
+        {error && <span className="error selectable" role="alert">{error}</span>}
+        <div className="row end gap8">
+          <Button disabled={busy} onClick={() => onAnswer(false)}>{L('許可しない')}</Button>
+          <Button kind="prominent" disabled={busy || !reload && (!asked.length || selected.length !== asked.length)} onClick={() => onAnswer(true, selected)}>{L('許可する')}</Button>
+        </div>
+      </div>
+    </Sheet>
   )
 }
 
-function CopyButton({ text, label }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false)
-  return <button type="button" className="chat-code-copy" onClick={() => void copyText(text).then(() => setCopied(true))}>{copied ? L('コピーしました') : label ?? L('コピー')}</button>
-}
-
-function RawJSON({ args, result }: { args: string; result: string }) {
-  const pretty = (text: string) => {
-    const v = (() => { try { return JSON.parse(text) } catch { return undefined } })()
-    return v && typeof v === 'object' ? JSON.stringify(v, null, 2) : text
-  }
-  return <>
-    <div className="tool-call-label caption2">{L('引数')}</div>
-    <pre className="tool-call-code">{pretty(args)}</pre>
-    {result && <><div className="tool-call-label caption2">{L('結果')}</div><pre className="tool-call-code">{pretty(result)}</pre></>}
-  </>
-}
-
-function ShellDetail({ call, result }: { call: ShellCall; result: ToolResult }) {
-  const ending = shellEnding(call, L)
-  const ok = call.exitCode === 0 && !ending.length
-  return <>
-    <div className="tool-shell-command">
-      <span className="tool-shell-prompt">$</span>
-      <pre>{call.command}</pre>
-      <CopyButton text={call.command} />
-    </div>
-    {Object.keys(call.otherArgs).length > 0 && <ValueList value={call.otherArgs} />}
-    {result.kind === 'value' && <>
-      <div className="tool-terminal">
-        {call.stdout && <pre>{call.stdout}</pre>}
-        {call.stdoutBinary !== undefined && <div className="caption2 secondary">{L('バイナリ出力（{0} バイト）', call.stdoutBinary)}</div>}
-        {(call.stderr || call.stderrBinary !== undefined) && <>
-          <div className="tool-terminal-label caption2">stderr</div>
-          {call.stderr && <pre className="tool-terminal-err">{call.stderr}</pre>}
-          {call.stderrBinary !== undefined && <div className="caption2 secondary">{L('バイナリ出力（{0} バイト）', call.stderrBinary)}</div>}
-        </>}
-        {!call.stdout && !call.stderr && call.stdoutBinary === undefined && call.stderrBinary === undefined && <div className="caption2 secondary">{L('出力なし')}</div>}
-      </div>
-      {(ok || ending.length > 0) && <div className="tool-shell-status caption2" style={{ color: ok ? 'var(--secondary)' : 'var(--red)' }}>
-        {ok ? L('終了コード {0}', 0) : ending.join(' · ')}
-      </div>}
-      {call.fullOutput.map(p => (
-        <div key={p} className="tool-shell-full caption2">
-          <span>{L('出力の一部のみ（全体: {0}）', p)}</span>
-          <CopyButton text={p} label={L('パスをコピー')} />
-          <button type="button" className="chat-code-copy" onClick={() => void api('/api/reveal', { path: p }).catch(e => app.setError(e))}>{L('Finder で表示')}</button>
-        </div>
-      ))}
-      {(call.changedFiles.length > 0 || !!call.changedFilesCount) && <div className="col gap2">
-        <div className="tool-call-label caption2">{call.changedFilesCount ? L('変更したファイル（{0} 件）', call.changedFilesCount) : L('変更したファイル')}</div>
-        {call.changedFiles.map(f => <code key={f} className="caption2">{f}</code>)}
-      </div>}
-    </>}
-    {result.kind !== 'value' && <ResultView result={result} />}
-  </>
-}
-
-function ArgumentList({ args }: { args: string }) {
-  const v = (() => { try { return JSON.parse(args) as JSONValue } catch { return undefined } })()
-  if (v === undefined) return args.trim() ? <><div className="tool-call-label caption2">{L('引数')}</div><pre className="tool-call-code">{args}</pre></> : null
-  if (isObject(v) && !Object.keys(v).length) return null
-  return <><div className="tool-call-label caption2">{L('引数')}</div><Value value={v} /></>
-}
-
-function ResultView({ result }: { result: ToolResult }) {
-  if (result.kind === 'none') return null
-  if (result.kind === 'failure') return <>
-    <div className="tool-call-label caption2" style={{ color: 'var(--red)' }}>{result.code ? L('エラー（{0}）', result.code.replace(/_/g, ' ')) : L('エラー')}</div>
-    {result.diagnostic && <pre className="tool-call-code tool-call-error">{result.diagnostic}</pre>}
-    {Object.keys(result.rest).length > 0 && <ValueList value={result.rest} />}
-  </>
-  if (result.kind === 'text') return <><div className="tool-call-label caption2">{L('結果')}</div><pre className="tool-call-code">{result.text}</pre></>
-  if (empty(result.value)) return null
-  return <><div className="tool-call-label caption2">{L('結果')}</div><Value value={result.value} /></>
-}
-
-const empty = (v: JSONValue) => v === null || v === '' || (Array.isArray(v) && !v.length) || (isObject(v) && !Object.keys(v).length)
-const plain = (v: JSONValue) => v === null || typeof v !== 'object'
-
-/** A value to read: text as text, long text as a block, nested values folded. */
-function Value({ value, depth = 0 }: { value: JSONValue; depth?: number }) {
-  if (isObject(value)) return <ValueList value={value} depth={depth} />
-  if (Array.isArray(value)) {
-    if (value.every(plain) && value.every(v => typeof v !== 'string' || (!v.includes('\n') && v.length < 80)))
-      return <span className="tool-value">{value.map(v => String(v)).join(', ')}</span>
-    return <ol className="tool-value-list">{value.map((v, i) => <li key={i}><Value value={v} depth={depth + 1} /></li>)}</ol>
-  }
-  if (typeof value === 'string' && (value.includes('\n') || value.length > 120)) return <pre className="tool-call-code">{value}</pre>
-  return <span className="tool-value">{String(value)}</span>
-}
-
-function ValueList({ value, depth = 0 }: { value: { [key: string]: JSONValue }; depth?: number }) {
-  const entries = Object.entries(value).filter(([, v]) => !empty(v))
-  return <div className="tool-values">
-    {entries.map(([k, v]) => plain(v) || (Array.isArray(v) && v.every(plain) && depth < 3)
-      ? <div key={k} className="tool-value-row"><span className="tool-value-key">{k}</span><Value value={v} depth={depth + 1} /></div>
-      : <details key={k} className="tool-value-row" open={depth === 0 && JSON.stringify(v).length < 400}>
-        <summary><span className="tool-value-key">{k}</span> <span className="caption2 secondary">{Array.isArray(v) ? L('{0} 件', v.length) : L('{0} 項目', Object.keys(v as object).length)}</span></summary>
-        <div className="tool-value-nested"><Value value={v} depth={depth + 1} /></div>
-      </details>)}
-  </div>
+/** The exact widenings listed before approval, shared by reload and Agent saves. */
+export function PermissionRequests({ asked, callId, selected, onSelect }: { asked: string[]; callId?: string; selected?: string[]; onSelect?: (request: string, on: boolean) => void }) {
+  useObserve(permissionCatalog)
+  useEffect(() => { void permissionCatalog.load() }, [])
+  const requests = asked.map(parsePermission).filter(r => r !== undefined)
+  const operation = parseOperationApproval(asked)
+  return (
+        <ul className="permission-list">
+          {operation && <li className="operation-approval" style={{ display: 'block' }}>
+            {operationSummary(operation).map((line, i) => <div key={i} className="selectable">{line}</div>)}
+            <details>
+              <summary className="caption secondary">{L('詳細')}</summary>
+              <pre className="caption mono selectable" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 300, overflow: 'auto' }}>{(callId ? callId + '\n' : '') + operation.detail}</pre>
+            </details>
+          </li>}
+          {requests.map((r) => (
+            <li key={r.raw}>
+              {onSelect && <input type="checkbox" aria-label={`${r.card}: ${permissionInfo(r.kind).label}`} checked={selected?.includes(r.raw) ?? false}
+                onChange={e => onSelect(r.raw, e.target.checked)} />}
+              <Icon name={permissionInfo(r.kind).icon} />
+              <div>
+                <div>{r.card}: {permissionInfo(r.kind).label}</div>
+                {r.folder && <code className="secondary">{r.folder}</code>}
+              </div>
+            </li>
+          ))}
+        </ul>
+  )
 }

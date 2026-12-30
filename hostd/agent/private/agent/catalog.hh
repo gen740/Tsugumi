@@ -4,7 +4,7 @@
 #include <string_view>
 #include <vector>
 
-#include "agent/provider.hh"
+#include "agent/tool_types.hh"
 #include "tsugumi/util/json_object.hh"
 
 namespace tsugumi::agent {
@@ -28,7 +28,7 @@ struct CatalogTool {
   bool takes_card_path = false;
 };
 
-enum class ModelRole { Main, Helper, ScopedHelper, Guide };
+enum class ModelRole { Main, ScopedHelper };
 
 class Catalog {
  public:
@@ -36,8 +36,7 @@ class Catalog {
   auto tools() const -> const std::vector<CatalogTool>& { return tools_; }
   auto Find(std::string_view name) const -> const CatalogTool*;
   auto AllSpecs() const -> std::vector<ToolSpec>;
-  auto ModelSpecs(ModelRole role = ModelRole::Main,
-                  bool can_delegate = true) const -> std::vector<ToolSpec>;
+  auto ModelSpecs(ModelRole role = ModelRole::Main) const -> std::vector<ToolSpec>;
   auto FamilySpecs(std::string_view family, ModelRole role) const
       -> std::vector<ToolSpec>;
   auto FamilyTool(std::string_view family, std::string_view action,

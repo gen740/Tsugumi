@@ -13,7 +13,7 @@ class McpSession {
   virtual ~McpSession() = default;
   virtual auto Submit(json::Members message, McpReply reply) -> void = 0;
 };
-auto NewMcpSession(Launch launch) -> std::unique_ptr<McpSession>;
+auto NewMcpSession(Launch launch, std::string grant) -> std::unique_ptr<McpSession>;
 auto RunMcp(const std::filesystem::path& executable) -> int;
 auto RunMcpHttp(const std::filesystem::path& executable, unsigned short port, std::string base) -> int;
 }  // namespace tsugumi::cli

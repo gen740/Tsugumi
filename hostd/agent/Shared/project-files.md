@@ -89,11 +89,7 @@ save result lists what it did to the comments. Inside a Card in Card, _comments.
 
 ## Runs
 
-Use the full lowercase Run UUID in links and input selectors. Use run with base_rev and mode. Omit card to start at the root trigger and follow its wires.
-For a single Code Card use run with mode "experiment", card "group/fit", from_run "<run UUID>" (default latest)
-and invocation "1" (default last). This executes the Card fresh and stops there unless propagate is true.
-With no incoming wires the Card starts without history and ignores both input selectors.
-For Bash on retained inputs without creating a Run, see reference:run-trial.md (tools family runs, action probe).
-Choose workflow to execute each reached step afresh or experiment to reuse matching recorded outputs. Edits saved while a run is active reach the next run; files of a Card
-the run still evaluates are refused (busy) until it ends. read run:<id>/<card>.build reads Nix evaluation and
-build output, run:<id>/<card>.log the Card process's stdout and stderr, run:<id>.log the run's own log.
+Use the full lowercase Run UUID in links and input selectors. See `reference:run-trial.md` for workflow, single-Card and probe calls.
+Edits during a Run affect the next Run. Files still being evaluated are busy until the Run ends.
+
+Use `read` with `run:<id>/<card>.build` for Nix evaluation and build output, `run:<id>/<card>.log` for process output, or `run:<id>.log` for the Run journal. For repeated invocations, specify the occurrence, e.g. `run:<id>/group/fit#2.log`.

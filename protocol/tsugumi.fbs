@@ -599,12 +599,16 @@ table EvaluateNixRequest {
   build:bool = false (id: 3);
 }
 
-/// -> RunPlanResult. List reachable Cards and optionally preview saved I/O reuse for an Experiment. propagate default true.
+/// -> RunPlanResult. Preview reachable Cards and optionally check saved inputs without starting a Run. Set propagate=false for one Card.
 table RunPlanRequest {
   at_rev:uint64 = null (id: 0);
   card:Tsugumi.Data.CardPath (id: 1, required);
   propagate:bool = null (id: 2);
   preview_reuse:bool = null (id: 3);
+  /// Check this Run's inputs against the current wiring. Ignored with no incoming wires on a Code Card.
+  from_run:string (id: 4);
+  /// Invocation in from_run. Defaults to the last completed invocation.
+  invocation:uint64 = null (id: 5);
 }
 
 /// -> RunAccepted. Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone.
@@ -636,6 +640,13 @@ table ProbeRequest {
   /// Extra executable packages by nixpkgs attribute path, e.g. ["python3","jq"]. Includes Bash, coreutils and flatc.
   pkgs:[string] (id: 5);
 }
+table ParameterChange {
+  name:string (id: 0, required);
+  /// Absent for a new parameter. A literal null is encoded as "null".
+  saved_json:string (id: 1);
+  /// Absent for a removed parameter.
+  current_json:string (id: 2);
+}
 table ProbeResult {
   run_id:string (id: 0, required);
   invocation:uint64 = null (id: 1);
@@ -643,6 +654,8 @@ table ProbeResult {
   output:string (id: 3, required);
   truncated:bool (id: 4);
   failure:Tsugumi.Data.Failure (id: 5);
+  /// Differences between the Run definition and $TSUGUMI_PARAMS. Empty if equal, absent if the definition is unavailable.
+  parameter_changes:[ParameterChange] (id: 6);
 }
 
 /// -> PrefetchResult. Start an approved HTTPS download batch on worker or page an existing job.
@@ -1125,6 +1138,9 @@ table RunPlanResult {
   experiment:[CardReusePreview] (id: 5);
   /// The selected Code Card can start fresh without consulting history.
   start_without_inputs:bool (id: 6);
+  /// Present only when the requested inputs passed the same checks as a Card start.
+  input_run:string (id: 7);
+  input_invocation:uint64 = null (id: 8);
 }
 
 table RunSummary {

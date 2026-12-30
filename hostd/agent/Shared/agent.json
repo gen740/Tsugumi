@@ -50,7 +50,7 @@
     },
     {
       "name": "edit",
-      "description": "Replace one exact match in a project file and save (layout.bin as JSON)."
+      "description": "Save one exact replacement in a project file (layout.bin as JSON). Use project/save for coordinated edits."
     },
     {
       "name": "add_note",
@@ -142,7 +142,7 @@
     }
   ],
   "runWait": {
-    "description": "Returns state, active/finished Cards, and failed Card log tails."
+    "description": "Returns progress and failure logs. If still_running, follow with run_status."
   },
   "saveNote": "For a new Card, include PutDefinition.readme with front matter, e.g. \"---\\ntitle: Fit\\ndescription: Estimate the slope\\n---\\n\". To preserve existing files set keep_readme and keep_comments. PutSource needs base_hash when replacing a file.",
   "notForModels": [
@@ -181,284 +181,6 @@
   "commentRequest": {
     "text": "Apply open requests on the listed Cards in {where}. Skip findings (finding=true) and resolved comments. Preserve IDs and wiring unless a request requires changes. For Drafts follow reference:cards.md. In the same save, mark only applied comments in _comments.json with \"resolved\": true and a one-line \"resolution\" in the user's language. Explain any remaining requests. Validate with tools (family project, action validate). For executable changes, run the affected work and read each result (run:<id>/<card>).\n{list}"
   },
-  "delegateTool": {
-    "name": "delegate",
-    "description": "Run parallel helper Agents. Card sets are exact paths; upstream Cards are also readable."
-  },
-  "guide": {
-    "tools": [
-      "read",
-      "project_inspect",
-      "project_file_list",
-      "project_file_read",
-      "run_status",
-      "run_history",
-      "run_record",
-      "log_range",
-      "artifact_list",
-      "artifact_read",
-      "template_list"
-    ],
-    "showTool": {
-      "name": "guide_show",
-      "description": "Point at a UI element with a speech bubble, reply choices and action buttons; an action runs when the user presses its button. Returns an acknowledgment."
-    },
-    "shown": "Shown. Nothing has happened yet: the user decides whether to press a button.",
-    "controls": [
-      {
-        "id": "run",
-        "label": "実行"
-      },
-      {
-        "id": "stop",
-        "label": "停止"
-      },
-      {
-        "id": "apply",
-        "label": "適用"
-      },
-      {
-        "id": "generate",
-        "label": "Card を生成"
-      },
-      {
-        "id": "from_comments",
-        "label": "コメントから生成"
-      },
-      {
-        "id": "versions",
-        "label": "版の履歴"
-      },
-      {
-        "id": "demos",
-        "label": "デモを見る"
-      },
-      {
-        "id": "new_project",
-        "label": "新しいプロジェクト"
-      },
-      {
-        "id": "show_demos",
-        "label": "ほかのデモ"
-      },
-      {
-        "id": "open_demo",
-        "label": "このデモを開く"
-      }
-    ],
-    "tourStart": "[Tour] The user chose to see the demo \"{demo}\" ({title}). An editable copy is open (the bundled original is untouched). Begin the tour at step 1.",
-    "tourResume": "[Tour] The user is back in the demo \"{demo}\". Continue the tour from where it was (look at the last run first).",
-    "event": "[Event] {event}",
-    "runEnded": "The run {run} ended: {state}.",
-    "disconnected": "The connection to the project's environment was lost; the run's outcome is unknown until it comes back.",
-    "reconnected": "The connection to the project's environment is back; the run's state is {state}."
-  },
-  "modelOptions": {
-    "efforts": [
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-      "max"
-    ],
-    "largeOutputTokens": 64000,
-    "connections": [
-      {
-        "provider": "anthropic",
-        "effort": [
-          {
-            "default": "medium",
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ],
-            "models": [
-              "claude-opus-5-5",
-              "claude-haiku-5-5"
-            ]
-          },
-          {
-            "default": "high",
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ],
-            "models": [
-              "claude-fable-5-1",
-              "claude-mythos-5-1",
-              "claude-fable-5",
-              "claude-mythos-5",
-              "claude-opus-5",
-              "claude-opus-4-8",
-              "claude-opus-4-7",
-              "claude-sonnet-5-5",
-              "claude-sonnet-5"
-            ]
-          },
-          {
-            "default": "high",
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "max"
-            ],
-            "models": [
-              "claude-mythos-preview",
-              "claude-opus-4-6",
-              "claude-sonnet-4-6"
-            ]
-          },
-          {
-            "default": "high",
-            "levels": [
-              "low",
-              "medium",
-              "high"
-            ],
-            "models": [
-              "claude-opus-4-5-20251101"
-            ]
-          }
-        ],
-        "fast": [
-          {
-            "model": "claude-opus-5-5",
-            "price": 2
-          }
-        ]
-      },
-      {
-        "provider": "openai",
-        "effort": [
-          {
-            "default": "medium",
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ],
-            "models": [
-              "gpt-6.1-sol",
-              "gpt-6.1-terra",
-              "gpt-6-sol",
-              "gpt-6-luna",
-              "gpt-5.6-sol",
-              "gpt-5.6-terra",
-              "gpt-5.6-luna"
-            ]
-          },
-          {
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ],
-            "models": [
-              "gpt-6-astra"
-            ]
-          },
-          {
-            "default": "medium",
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh"
-            ],
-            "models": [
-              "gpt-5.5"
-            ]
-          }
-        ],
-        "fast": [
-          {
-            "model": "gpt-6-astra",
-            "price": 2
-          },
-          {
-            "model": "gpt-6.1-sol",
-            "price": 2
-          },
-          {
-            "model": "gpt-6.1-terra",
-            "price": 2
-          },
-          {
-            "model": "gpt-6-sol",
-            "price": 2
-          },
-          {
-            "model": "gpt-6-luna",
-            "price": 2
-          },
-          {
-            "model": "gpt-5.6-sol",
-            "price": 2
-          },
-          {
-            "model": "gpt-5.6-terra",
-            "price": 2
-          },
-          {
-            "model": "gpt-5.6-luna",
-            "price": 2
-          },
-          {
-            "model": "gpt-5.5",
-            "price": 2.5
-          }
-        ]
-      },
-      {
-        "provider": "chatgpt",
-        "effort": [
-          {
-            "default": "medium",
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ],
-            "models": [
-              "gpt-6.1-sol",
-              "gpt-6.1-terra",
-              "gpt-6-sol",
-              "gpt-6-luna",
-              "gpt-5.6-sol",
-              "gpt-5.6-terra",
-              "gpt-5.6-luna"
-            ]
-          },
-          {
-            "levels": [
-              "low",
-              "medium",
-              "high",
-              "xhigh",
-              "max"
-            ],
-            "models": [
-              "gpt-6-astra"
-            ]
-          }
-        ],
-        "fast": []
-      }
-    ]
-  },
   "modelTools": {
     "core": [
       "read",
@@ -466,8 +188,7 @@
       "project_shell",
       "project_inspect",
       "run",
-      "run_status",
-      "delegate"
+      "run_status"
     ],
     "families": [
       {
@@ -704,7 +425,6 @@
       "demo_list",
       "demo_read",
       "reference_read",
-      "delegate",
       "artifact_read"
     ]
   }

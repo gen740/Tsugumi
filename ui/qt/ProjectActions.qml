@@ -20,13 +20,14 @@ Item {
     property var trust: null
     property bool checkingTrust: false
     readonly property bool trustPrompt: trustDialog.visible
-    readonly property string trustInfo: l("信頼すると、このプロジェクトの Skill が自動で適用され、組み込み Skill を上書きできます。信頼しなくても、プロジェクトを開いて読むことや、名前を指定して Skill を使うことはできます。")
+    readonly property bool handoffOpen: handoff.visible
+    readonly property string trustInfo: l("信頼すると、MCP でこのプロジェクトの Skill を自動で参照してよいことを伝えます。使うかどうかは外部クライアントが決めます。")
     function l(text) { return host.l(text) }
     onDirectoryChanged: {
         ++generation
         saving = checkingTrust = false
         trust = trustDialog.next = null
-        trustDialog.close(); result.close(); prompt.close()
+        trustDialog.close(); result.close(); prompt.close(); handoff.close()
     }
     function projectTrust(data, next) {
         if (!directory || checkingTrust || !session.canConnect) return
@@ -134,6 +135,14 @@ Item {
         mode = "draft"; heading = l("Draft Card を追加")
         entry.clear(); prompt.open(); entry.forceActiveFocus()
     }
+    function offerHandoff(keys, comments) {
+        const prefix = session.scope ? session.scope + "/" : ""
+        handoff.cards = keys.map(key => prefix + key)
+        handoff.comments = comments
+        handoff.copied = handoff.notified = false
+        requestText.text = session.handoffPrompt(handoff.cards,comments)
+        handoff.open()
+    }
     function remove() {
         targets = host.canvas.selection.map(id => (session.scope ? session.scope+"/" : "") + id)
         target = targets.join(", ")
@@ -155,6 +164,73 @@ Item {
             request("id",{name:"draft",project_path:scopePrefix},result => {
                 request("draft",{op_id:session.newId(),project_path:path,id:result.id,description:text},saved)
             })
+        }
+    }
+    Dialog {
+        id: handoff
+        property var cards: []
+        property bool comments: false
+        property bool notified: false
+        property bool copied: false
+        readonly property bool busy: actions.saving || actions.checkingTrust
+        parent: Overlay.overlay; anchors.centerIn: parent; modal: true; focus: true
+        closePolicy: busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        width: Math.min(620,actions.host.width-48); padding: 18
+        title: actions.l(comments ? "コメントの反映を依頼" : "Draft の実装を依頼")
+        function notify() {
+            if (!visible || notified || busy || !actions.host.editable) return
+            if (!actions.trust || actions.trust.decision === "Unknown") {
+                actions.projectTrust({},notify)
+                return
+            }
+            actions.saving = true
+            actions.request("show",{path:actions.directory},project => {
+                if (!project.project_id) {
+                    actions.saving = false
+                    actions.show(actions.l("失敗"),actions.l("未接続"))
+                    return
+                }
+                actions.request("HandoffRequest",{project_id:project.project_id,kind:comments ? "comments" : "draft",cards:cards},() => {
+                    actions.saving = false
+                    notified = true
+                })
+            })
+        }
+        ColumnLayout {
+            width: parent.width; spacing: 12
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: actions.l("依頼文をコピーして、Tsugumi MCP を使える外部エージェントに貼り付けてください。")
+            }
+            ScrollView {
+                Layout.fillWidth: true; Layout.preferredHeight: Math.min(260,actions.host.height*.4)
+                TextArea {
+                    id: requestText; objectName: "handoffPrompt"
+                    readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; textFormat: TextEdit.PlainText
+                    background: Rectangle { color: actions.host.field; radius: 6; border.color: actions.host.stroke }
+                }
+            }
+            Label {
+                visible: actions.session.canConnect
+                Layout.fillWidth: true; wrapMode: Text.Wrap; color: actions.host.muted
+                text: actions.l("このプロジェクトのイベントを購読中の MCP クライアントには、依頼の種類と対象の Card を通知できます。")
+            }
+            RowLayout {
+                ActionButton {
+                    objectName: "notifyMcp"; visible: actions.session.canConnect
+                    text: actions.l(handoff.notified ? "MCP に通知しました" : "MCP に通知")
+                    enabled: !handoff.notified && !handoff.busy && actions.host.editable
+                    onClicked: handoff.notify()
+                }
+                BusyIndicator { visible: handoff.busy; running: visible; implicitWidth: 22; implicitHeight: 22 }
+                Item { Layout.fillWidth: true }
+                ActionButton { objectName: "closeHandoff"; text: actions.l("閉じる"); enabled: !handoff.busy; onClicked: handoff.close() }
+                ActionButton {
+                    objectName: "copyHandoff"; primary: true
+                    text: actions.l(handoff.copied ? "コピーしました" : "依頼文をコピー")
+                    onClicked: { requestText.selectAll(); requestText.copy(); requestText.deselect(); handoff.copied = true }
+                }
+            }
         }
     }
     Dialog {

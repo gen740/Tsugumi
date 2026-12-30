@@ -143,25 +143,6 @@ public actor EnvironmentManager {
     }
   }
   public func stop(_ project: ProjectIdentity) async throws { _ = try await environment(project, .stop) }
-  public func attachFolders(_ project: ProjectIdentity, _ paths: [String]) async throws -> (Endpoint, [(folder: String, resource: String)]) {
-    await prepare()
-    let request = Tsugumi_Host_AttachFoldersRequestT()
-    request.project = project.url.path
-    request.folders = paths.map(Optional.some)
-    let reply: Tsugumi_Host_AttachedFoldersT = try await client.hostCall(.attachfoldersrequest, request)
-    let state = reply.state
-    guard let url = state.endpoint.flatMap(URL.init(string:)) else {
-      throw LauncherError.notReady("Invalid environment endpoint")
-    }
-    let endpoint = Endpoint(url: url, token: state.token ?? "", projectId: state.projectId ?? "")
-    set(state.key, .ready(endpoint))
-    let folders = reply.folders.compactMap { $0.map { (folder: $0.folder, resource: $0.resource) } }
-    return (endpoint, folders)
-  }
-  public func removeFolders(_ project: ProjectIdentity, _ paths: [String]) async throws {
-    await prepare()
-    _ = try await client.call("EnvironmentRequest", ["project": project.url.path, "action": Tsugumi_Host_EnvironmentAction.removefolders, "folders": paths])
-  }
   private func runtime(_ action: Tsugumi_Host_RuntimeAction = .state, project: String? = nil, command: Tsugumi_Host_RuntimeCommand = .unspecified) async throws -> Tsugumi_Host_HostRuntimeT {
     await prepare()
     let request = Tsugumi_Host_HostRuntimeRequestT()

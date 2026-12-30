@@ -6,9 +6,19 @@
 
 namespace tsugumi::agent {
 namespace {
-auto Scope(const json::Members& args, bool direct = false,
-           std::string identity = {}) -> HelperScope {
-  return HelperScope(ReadHelperTask(args), direct, std::move(identity));
+auto Scope(const json::Members& args) -> HelperScope {
+  auto list = [&](const char* name) -> std::unique_ptr<Tsugumi::Agent::HelperCardsT> {
+    if (!args.contains(name)) return {};
+    auto result = std::make_unique<Tsugumi::Agent::HelperCardsT>();
+    for (const auto& path : json::Array(args.at(name)))
+      result->cards.push_back(json::String(path));
+    return result;
+  };
+  Tsugumi::Agent::HelperScopeT scope;
+  scope.read_cards = list("read_cards");
+  scope.write_cards = list("write_cards");
+  scope.run_cards = list("run_cards");
+  return HelperScope(scope);
 }
 const HelperScope::Reader kRead = [](const std::string& path) -> std::string {
   if (path == "tsugumi.json")
@@ -403,26 +413,16 @@ TEST(HelperScope, InspectionDoesNotLeakOtherCardsOrProjectWideState) {
   EXPECT_FALSE(filtered.contains("SECRET"));
   EXPECT_TRUE(filtered.contains("VISIBLE"));
 }
-TEST(HelperScope,
-     UnscopedWorkRequiresTheUsersSettingAndCompleteSetsAreValidated) {
-  EXPECT_THROW(HelperScope::Validate(ReadHelperTask({}), false),
-               std::runtime_error);
-  EXPECT_NO_THROW(HelperScope::Validate(ReadHelperTask({}), true));
-  EXPECT_THROW(HelperScope::Validate(
-                   ReadHelperTask(json::Object(R"({"read_cards":[]})")), true),
-               std::runtime_error);
-  EXPECT_THROW(
-      HelperScope::Validate(
-          ReadHelperTask(json::Object(
-              R"({"read_cards":["../other"],"write_cards":[],"run_cards":[]})")),
-          false),
+TEST(HelperScope, EveryMcpHelperNeedsThreeExplicitCardLists) {
+  EXPECT_THROW(Scope({}), std::runtime_error);
+  EXPECT_THROW(Scope(json::Object(R"({"read_cards":[]})")), std::runtime_error);
+  EXPECT_THROW(Scope(json::Object(
+      R"({"read_cards":["../other"],"write_cards":[],"run_cards":[]})")),
       std::runtime_error);
-  EXPECT_NO_THROW(HelperScope::Validate(
-      ReadHelperTask(json::Object(
-          R"({"read_cards":["card_v2"],"write_cards":[],"run_cards":[]})")),
-      false));
+  EXPECT_NO_THROW(Scope(json::Object(
+      R"({"read_cards":["card_v2"],"write_cards":[],"run_cards":[]})")));
 }
-TEST(HelperScope, RunOwnershipComesFromReceiptsEvenAfterTranscriptCompaction) {
+TEST(HelperScope, RunOwnershipComesFromTheSessionReceipts) {
   const auto task = json::Object(
       R"({"read_cards":["a"],"write_cards":[],"run_cards":["a"]})");
   auto restored = Scope(task), sibling = Scope(task);
@@ -484,11 +484,8 @@ TEST(HelperScope, WriteDoesNotGrantRunAndReadRunDoesNotGrantWrite) {
   runner.Created("new", "", kRead);
   EXPECT_NO_THROW(runner.Check(
       "run", json::Object(R"({"card":{"segments":["new"]}})"), kRead));
-  EXPECT_THROW(
-      HelperScope::Validate(
-          ReadHelperTask(json::Object(R"({"read_cards":[],"write_cards":[]})")),
-          true),
-      std::runtime_error);
+  EXPECT_THROW(Scope(json::Object(R"({"read_cards":[],"write_cards":[]})")),
+               std::runtime_error);
 }
 TEST(HelperScope, ReadingIndexesEachDocumentOnceAndFollowsRewiring) {
   auto scope = Scope(json::Object(
@@ -759,59 +756,6 @@ TEST(HelperGraphScope, SaveReceiptFiltersOtherHelpersCards) {
   const auto filtered = scope.SaveResult(result, kRead);
   EXPECT_FALSE(filtered.contains("SECRET"));
   EXPECT_TRUE(filtered.contains("mine"));
-}
-TEST(HelperCapability, NarrowedChildrenCannotRegainAnAncestorsSets) {
-  const auto ancestor = json::Object(
-      R"({"depth":3,"count":4,"read_cards":["a","b"],"write_cards":["a","b"],"run_cards":["a","b"]})");
-  auto task = json::Object(
-      R"({"depth":2,"count":3,"read_cards":["a"],"write_cards":["a"],"run_cards":["a"]})");
-  auto outer = Scope(ancestor, false, "outer-scratch");
-  EXPECT_NO_THROW(outer.CheckChild(ReadHelperTask(task)));
-  auto parent = Scope(task, false, "parent-scratch");
-  EXPECT_EQ(parent.scratch_identity(), "parent-scratch");
-  EXPECT_EQ(parent.depth(), 2u);
-  EXPECT_EQ(parent.count(), 3u);
-  task["depth"] = "1";
-  EXPECT_NO_THROW(parent.CheckChild(ReadHelperTask(task)));
-  auto child = Scope(task, false, "child-scratch");
-  task["depth"] = "0";
-  EXPECT_NO_THROW(child.CheckChild(ReadHelperTask(task)));
-  for (const auto* field : {"read_cards", "write_cards", "run_cards"}) {
-    auto widened = task;
-    widened[field] = R"(["b"])";
-    EXPECT_THROW(parent.CheckChild(ReadHelperTask(widened)),
-                 std::runtime_error);
-    EXPECT_THROW(child.CheckChild(ReadHelperTask(widened)), std::runtime_error);
-  }
-  EXPECT_THROW(child.CheckChild({}), std::runtime_error);
-}
-
-TEST(HelperCapability, DefaultsCannotSpawnAndChildrenCannotWidenDepthOrSets) {
-  auto task = json::Object(
-      R"({"read_cards":["a"],"write_cards":["b"],"run_cards":["c"]})");
-  auto defaults = Scope(task);
-  EXPECT_EQ(defaults.depth(), 0u);
-  EXPECT_EQ(defaults.count(), 0u);
-  EXPECT_THROW(defaults.CheckChild(ReadHelperTask(task)), std::runtime_error);
-  task["depth"] = "2";
-  task["count"] = "3";
-  auto parent = Scope(task);
-  EXPECT_EQ(parent.count(), 3u);
-  EXPECT_THROW(parent.CheckChild(ReadHelperTask(task)), std::runtime_error);
-  task["depth"] = "1";
-  EXPECT_NO_THROW(parent.CheckChild(ReadHelperTask(task)));
-  for (const auto* access : {"read_cards", "write_cards", "run_cards"}) {
-    auto child = task;
-    child[access] = R"(["outside"])";
-    EXPECT_THROW(parent.CheckChild(ReadHelperTask(child)), std::runtime_error);
-  }
-  auto unscoped = json::Object(R"({"depth":0,"count":0})");
-  EXPECT_THROW(parent.CheckChild(ReadHelperTask(unscoped)), std::runtime_error);
-  for (const auto* invalid : {"-1", "1.5", "true", "\"1\""}) {
-    task["depth"] = invalid;
-    EXPECT_THROW(HelperScope::Validate(ReadHelperTask(task), false),
-                 std::runtime_error);
-  }
 }
 }  // namespace
 }  // namespace tsugumi::agent

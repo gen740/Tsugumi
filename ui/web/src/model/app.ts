@@ -6,7 +6,6 @@ import { agentAppearance } from './agentAppearance'
 import { api, onServerEvent, RouteError, Status } from '../api'
 import { FailureCode } from '../../shared/gen/tsugumi/service/failure-code'
 import { uuid } from '../wire/rpc'
-import { ChatController } from './chat'
 import { Observable } from './observable'
 import { raiseWindow, topWindow } from './windowOrder'
 import { CardKey } from './documentValues'
@@ -21,7 +20,6 @@ export type WindowKind =
   | { kind: 'executions'; card: CardKey }
   | { kind: 'artifacts'; card: CardKey }
   | { kind: 'workflowSettings' }
-  | { kind: 'chat' }
   | { kind: 'appSettings' }
 
 export interface DetailWindow {
@@ -37,7 +35,7 @@ export interface DetailWindow {
 
 const SIZES: Record<WindowKind['kind'], [number, number]> = {
   evidence: [900, 600], card: [860, 620], definitions: [900, 600], versions: [980, 620], executions: [900, 560], artifacts: [900, 560],
-  workflowSettings: [680, 480], chat: [460, 720], appSettings: [760, 520],
+  workflowSettings: [680, 480], appSettings: [760, 520],
 }
 
 export class AppModel extends Observable {
@@ -50,7 +48,6 @@ export class AppModel extends Observable {
   sessions = new Map<string, ProjectSession>()
   windows: DetailWindow[] = []
   readonly cardNavigators = new Map<ProjectSession, (card: CardKey) => void>()
-  private chats = new Map<string, ChatController>()
 
   constructor() {
     super()
@@ -96,12 +93,10 @@ export class AppModel extends Observable {
     return s
   }
 
-  /** The project was left: its windows and chat close with it (the Mac app's
+  /** The project was left: its windows close with it (the Mac app's
    *  ClosesWithProject and release). Opening it again starts anew. */
   closeProject(s: ProjectSession) {
     this.windows = this.windows.filter((w) => w.session !== s)
-    this.chats.get(s.key)?.close()
-    this.chats.delete(s.key)
     this.sessions.delete(s.key)
     s.close()
     this.changed()
@@ -135,16 +130,6 @@ export class AppModel extends Observable {
   request(what: 'requestNewProject' | 'requestOpenProject', v: boolean) {
     this[what] = v
     this.changed()
-  }
-
-  /** One chat per project, shared by its panel and its detached window. */
-  chat(s: ProjectSession): ChatController {
-    let c = this.chats.get(s.key)
-    if (!c) {
-      c = new ChatController(s, this)
-      this.chats.set(s.key, c)
-    }
-    return c
   }
 
   /** Opens a detail window, focusing an existing one for the same target. */

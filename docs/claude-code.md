@@ -15,7 +15,7 @@ Claude Code ── MCP (stdio) ── tsugumi mcp ── Agent RPC (external) �
 - The MCP server (`tsugumi mcp`, `cli/src/mcp.cc`) calls `tsugumi-hostd` on its Agent socket as the external-agent principal. The service validates tool arguments, applies saves with `origin: agent` and follows runs through the project RPC.
 - Agent events and project notifications let the app and the Web UI show the work and run progress. A model key in Tsugumi is not required for Claude Code to use the tools.
 - The MCP client controls tool approval. Tsugumi also asks for a decision when a save widens a Card's permissions (network, host folders, a host-kept secret, looser isolation) or when a public data download batch starts or retries failures. Deleting run history, clearing the build cache, version changes, lock updates and adding templates are done when you ask. The call returns `decision_required` naming what waits; the request stays open and the app or the Web UI shows it on the project, also when one opens later. A disconnected page does not cancel a core conversation. [Agent permission boundary](design/security.md#the-agents-permission-boundary)
-- The MCP server exposes hostd's tool catalog, `tsugumi_open`, `tsugumi_close`, `tsugumi_projects` (the open projects, then the recent ones, each with its display name, folder path and whether it is open, so a project known by name can be opened), and Agent API operations prefixed with `agent_` (described from the embedded `agent.bfbs`, `cli/src/agent_catalog.cc`). Its tool list names only the operations that read the person's side (`agent_decision_list`, `agent_conversation_list`, `agent_conversation_get`), since a client resends the list every turn. Other Agent operations remain callable through MCP subject to the host's access checks. Claude Code controls permissions for its own file tools and subagents.
+- The server exposes hostd’s tool catalog, project lifecycle operations and `agent_decision_list`. Clients can also discover [Tasks and Events](design/Agent.md#tasks-and-events).
 - Local stdio MCP also exposes [remote worker registration](codex.md#registering-a-remote-worker). `tsugumi_workers` lists registered remote services. `tsugumi_worker_put` can replace the execution destination and public key for all projects. Claude Code controls approval for this operation. Tsugumi does not prompt again.
 - Each open project's environment holds one of the shared VM's 16 project slots. A session holds the project it opened last until `tsugumi_close` or until it ends; a window or Web UI page holds the project it shows. When a start finds every slot taken, hostd stops the least recently used environment that nothing holds and nothing runs in; when none is free, the start fails and names what holds each slot.
 
@@ -79,13 +79,13 @@ tsugumi tool run '{"base_rev":"42","mode":"workflow"}'
 tsugumi tool run '{"base_rev":"42","mode":"experiment","card":"fit","propagate":false}'
 ```
 
-The CLI also lists three read-only `agent_*` tools for decisions and conversations. They run without a project argument. For a pending decision, use the conversation and request IDs returned in the tool response. Local administration commands such as `state`, `host-path` and `host-device` use the user's privileges and stay separate from Agent tools. Run `tsugumi --help` for the command list.
+Use `agent_decision_list` with the arguments returned in a pending tool response. Only a person in Tsugumi can resolve the decision. Local administration commands such as `state`, `host-path` and `host-device` use the user’s privileges and stay separate from Agent tools.
 
 ## Where Cards run
 
 Cards run in the environment of the host `tsugumi_open` reached: inside the shared VM for the app's command, the Mac's installed `tsugumi` command, or a host the app started. A command from a checkout that starts a host itself runs `tsugumid` directly on this machine.
 
-The plugin shares its project tools with the built-in Agent. The `maintenance`
+The `maintenance`
 family can clear the project cache and delete run history, and `versions`
 can check out a saved version. In the shared VM, `project_shell` can edit
 sources of writable Cards and use private scratch. Attached folders are

@@ -15,22 +15,16 @@ Rectangle {
     readonly property var requested: (graph.cards ?? []).filter(c => c.requests > 0)
     readonly property var chosenRequests: requested.filter(c => selection.includes(c.key))
     readonly property var comments: chosenRequests.length ? chosenRequests : requested
-    readonly property bool canAsk: host.editable && !host.editing && !host.actions.checkingTrust &&
-        !host.conversation.busy && !host.conversation.pending
-    readonly property bool canGenerate: !!drafts.length && canAsk
-    function generate(preferSelected) {
-        if (!canGenerate) return
+    readonly property bool canRequest: host.loaded && !host.locked && !host.editing && !host.actions.checkingTrust
+    readonly property bool canRequestDrafts: !!drafts.length && canRequest
+    function requestDrafts(preferSelected) {
+        if (!canRequestDrafts) return
         const selectedDrafts = preferSelected ? drafts.filter(id => selection.includes(id)) : []
-        const keys = selectedDrafts.length ? selectedDrafts : drafts
-        ask(keys,false)
+        host.actions.offerHandoff(selectedDrafts.length ? selectedDrafts : drafts,false)
     }
-    function ask(keys, fromComments) {
-        if (!keys.length || !canAsk) return
-        const path = host.session.scope ? host.session.scope + "/" : ""
-        host.showChat = true
-        host.conversation.send(host.session.generationRequest(keys.map(id => path+id),fromComments),
-            fromComments ? host.l("選択した Card のコメントに従って生成します") :
-            host.l("Draft {0} 枚から Card を生成します").replace("{0}",String(keys.length)))
+    function touchesSelection(wire) {
+        return selection.includes(wire.from) || selection.includes(wire.to) ||
+            (!!wire.adjacent && selection.some(key => wire.adjacent.includes(key)))
     }
     function selectAllCards() { wiring.reset(); selection = graph.cards.map(card => card.key) }
     GroupEditor { id: groupEditor; viewport: view }
@@ -53,13 +47,6 @@ Rectangle {
         MenuItem { text: view.host.l("Card 設定を開く"); onTriggered: view.details() }
         MenuItem { text: view.host.l("成果物を開く"); enabled: view.host.session.canConnect; onTriggered: view.host.artifacts(view.selected) }
         MenuItem { text: view.host.l("実行ログを開く"); onTriggered: view.host.bottom = "log" }
-        MenuItem {
-            text: view.host.l("チャットに参照を追加")
-            onTriggered: {
-                view.host.showChat = true
-                view.host.conversation.reference = view.host.selectedPath
-            }
-        }
         MenuSeparator {}
         MenuItem { text: view.host.l("接続"); enabled: view.host.editable; onTriggered: wiring.choose({card:view.selected.key}) }
         MenuItem { text: view.host.l("入力を切断"); enabled: view.host.editable && wiring.wires.some(w => w.to === view.selected?.key); onTriggered: view.host.actions.edit("disconnectInputs",{card:view.selected.key}) }
@@ -83,10 +70,12 @@ Rectangle {
         dy = (height + 8) / 2 - (r.top + r.h / 2) * zoom
         fitted = true
     }
+    signal zoomed()
     function zoomBy(factor, x = width / 2, y = height / 2) {
         const next = Math.max(.1, Math.min(3, zoom * factor))
         dx = x - (x - dx) * next / zoom
         dy = y - (y - dy) * next / zoom
+        if (zoom !== next) zoomed()
         zoom = next
         fitted = false
     }
@@ -107,7 +96,7 @@ Rectangle {
     Image {
         readonly property real pitch: (view.host.prefs.spacing ?? 20) * (view.zoom < .4 ? 2 : 1)
         readonly property real factor: view.zoom * pitch / 20
-        visible: view.zoom >= .17 && (view.host.prefs.grid ?? true)
+        visible: !!wiring.origin && view.zoom >= .17 && (view.host.prefs.grid ?? true)
         x: view.dx % (20*factor) - 20*factor
         y: view.dy % (20*factor) - 20*factor
         transformOrigin: Item.TopLeft; scale: factor
@@ -232,7 +221,8 @@ Rectangle {
             delegate: Shape {
                 required property var modelData
                 id: link
-                readonly property bool lit: wiring.selected?.path === modelData.path || (!!view.selected && (view.selected.key === modelData.from || view.selected.key === modelData.to))
+                readonly property bool lit: wiring.selected?.path === modelData.path || view.touchesSelection(modelData)
+                opacity: lit || !view.selection.length ? 1 : .28
                 ShapePath {
                     strokeWidth: Math.max(1/view.zoom, (link.lit ? 3 : 1.6) * Math.min(1,1.4/view.zoom),
                                           link.modelData.dotted ? 2.2/view.zoom : 0)
@@ -249,6 +239,7 @@ Rectangle {
             model: view.graph.forks ?? []
             delegate: Rectangle {
                 required property var modelData
+                opacity: !view.selection.length || view.touchesSelection(modelData) ? 1 : .28
                 x: modelData.left - 4
                 y: modelData.top - 4
                 width: 8
@@ -336,21 +327,21 @@ Rectangle {
                         (commentsButton.visible ? commentsButton.width : 0))
         ActionButton {
             id: draftsButton
-            objectName: "generateDrafts"; visible: !!view.drafts.length
-            text: "✧  " + view.host.l("Card を生成"); rounding: 15; height: 30; surface: view.host.material
-            enabled: view.canGenerate
-            hint: view.host.l("この階層の Draft をチャットで実装します。進捗はチャットに表示されます。")
-            onClicked: view.generate(false)
+            objectName: "requestDrafts"; visible: !!view.drafts.length
+            symbol: "draft"; rounding: 15; height: 30; surface: view.host.material; enabled: view.canRequestDrafts
+            text: view.host.l("Draft の実装を依頼…")
+            hint: view.host.l("この階層のすべての Draft を対象に、外部エージェントへの依頼文を表示します。")
+            onClicked: view.requestDrafts(false)
         }
         ActionButton {
             id: commentsButton
-            objectName: "generateComments"; visible: !!view.comments.length
-            symbol: "chat"; rounding: 15; height: 30; surface: view.host.material; enabled: view.canAsk
-            text: view.host.l("コメントから生成（{0}）").replace("{0}",String(view.comments.reduce((sum,c) => sum+c.requests,0)))
+            objectName: "requestComments"; visible: !!view.comments.length
+            symbol: "comments"; rounding: 15; height: 30; surface: view.host.material; enabled: view.canRequest
+            text: view.host.l("コメントの反映を依頼（{0}）…").replace("{0}",String(view.comments.reduce((sum,c) => sum+c.requests,0)))
             hint: view.host.l(view.chosenRequests.length ?
-                "選択した Card の未解決のコメントに従って、チャットで Card を書き換えます（コメントが求めれば Card を足します）。進捗はチャットに表示されます。" :
-                "この階層の Card の未解決のコメントに従って、チャットで Card を書き換えます（コメントが求めれば Card を足します）。進捗はチャットに表示されます。")
-            onClicked: view.ask(view.comments.map(c => c.key),true)
+                "選択した Card の未解決のコメントを対象に、外部エージェントへの依頼文を表示します。" :
+                "この階層の Card の未解決のコメントを対象に、外部エージェントへの依頼文を表示します。")
+            onClicked: view.host.actions.offerHandoff(view.comments.map(c => c.key),true)
         }
     }
     Rectangle {

@@ -16,7 +16,7 @@ TEST_F(AgentProjectFixture, UnwiredCodeStartsWithoutResolvingARecordedRun) {
   WriteRecordedCode(root / "definitions/fit");
   WriteRecordedCode(root / "definitions/plot");
   StartProject(false, R"({"canvas":{"cards":[{"id":"fit"},{"id":"plot"}],"connections":[{"from":{"card":"fit","port":"out"},"to":{"card":"plot","port":"in"}}]}})");
-  const auto conversation = Conversation("fresh-start");
+  const auto conversation = Session();
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
   auto run = [&](const std::string& card, const std::string& selector,
@@ -60,7 +60,7 @@ TEST_F(AgentProjectFixture,
   StartProject(
       false,
       R"({"nixPath": [],"canvas":{"cards":[{"id":"load"},{"id":"knn"},{"id":"nested"}],"connections":[{"from":{"card":"load","port":"out"},"to":{"card":"knn","port":"in"}}]}})");
-  const auto conversation = Conversation("missing-inputs");
+  const auto conversation = Session();
   const auto revision = JsonString(
       JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
   auto run = [&](const std::string& mode, const std::string& id) {
@@ -108,7 +108,7 @@ class AgentRunWaitFixture : public AgentProjectFixture {
           R"({"gate":"run-wait","error":"fixture completion"})");
     Write(directory.path / "project/definitions/start/_card.json", R"({"type":"trigger","symbol":"play.circle"})");
     StartProject(false, R"({"canvas":{"cards":[{"id":"start"},{"id":"work"}],"connections":[{"from":{"card":"start","port":"out"},"to":{"card":"work","port":"go"}}]}})");
-    const auto conversation = Conversation("run-wait");
+    const auto conversation = Session();
     return conversation;
   }
 
@@ -163,14 +163,6 @@ class AgentRunWaitFixture : public AgentProjectFixture {
         throw std::runtime_error("Wait tool did not start");
       std::this_thread::sleep_for(10ms);
     }
-  }
-  auto Stop(const std::string& conversation) -> Reply {
-    return Call(*human, A::RequestPayload::ConversationCancelRequest,
-                [&](Builder& b) {
-                  return A::CreateConversationCancelRequest(
-                             b, b.CreateString(conversation))
-                      .Union();
-                });
   }
   auto PendingStatus(const std::string& conversation, const std::string& run,
                      const std::string& operation, uint64_t& request_id)
@@ -233,7 +225,7 @@ TEST_F(AgentRunWaitFixture, ConcurrentWaitsLeaveNormalToolsAvailable) {
   }
   // Occupy the dedicated wait slots before invoking an ordinary tool.
   ToolStarted(conversation, "run_status", 4);
-  const auto other = Conversation("while-waiting");
+  const auto other = Session();
   // Inspect replies through the normal RPC path while wait slots are occupied.
   EXPECT_TRUE(Inspect(other).Code().empty());
   EXPECT_TRUE(
@@ -242,36 +234,6 @@ TEST_F(AgentRunWaitFixture, ConcurrentWaitsLeaveNormalToolsAvailable) {
           .empty());
   Release();
   for (auto& wait : waits) EXPECT_FALSE(wait.get().error);
-}
-
-TEST_F(AgentRunWaitFixture, DeletingAConversationStopsAndUnregistersItsWait) {
-  const auto conversation = Prepare();
-  const auto run = RunId(StartRun(conversation));
-  Entered();
-  auto pending = std::async(std::launch::async, [&] {
-    return Tool(conversation, "run_status", WaitArguments(run, 300),
-                "deleted-wait");
-  });
-  ToolStarted(conversation);
-  ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationDeleteRequest,
-                   [&](Builder& b) {
-                     return A::CreateConversationDeleteRequest(
-                                b, b.CreateString(conversation))
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  EXPECT_EQ(pending.get().Code(), "cancelled");
-  EXPECT_EQ(Conversation("run-wait"), conversation);
-  // Reusing the deleted ID/call must not find a leaked registration or old
-  // toolFinished event, and stopping a wait must leave the run active.
-  EXPECT_FALSE(Events(conversation).View().contains("deleted-wait"));
-  const auto current =
-      Tool(conversation, "run_status", WaitArguments(run, 0), "deleted-wait");
-  ASSERT_TRUE(current.Code().empty());
-  EXPECT_EQ(JsonString(JsonString(current.View(), "/text"), "/value/state"),
-            "preparing");
-  Release();
 }
 
 TEST_F(AgentRunWaitFixture, DisconnectingStopsAndUnregistersTheExternalWait) {
@@ -286,8 +248,14 @@ TEST_F(AgentRunWaitFixture, DisconnectingStopsAndUnregistersTheExternalWait) {
   EXPECT_TRUE(pending.get().error);
   // Agent tool history is queried via EventsRequest without a push event.
   const auto deadline = std::chrono::steady_clock::now() + 2s;
-  while (Events(conversation, true).View().find("cancelled") ==
-         std::string::npos) {
+  while (true) {
+    const auto reply = Events(conversation);
+    const auto* events = reply.Value()->value_as_EventsPage()->events();
+    if (events && std::any_of(events->begin(), events->end(), [](auto* row) {
+          const auto* e = row->event();
+          return e->kind() == A::EventKind::toolFinished && !e->ok() &&
+                 e->id()->string_view() == "disconnect-wait";
+        })) break;
     ASSERT_LT(std::chrono::steady_clock::now(), deadline);
     std::this_thread::sleep_for(10ms);
   }
@@ -304,41 +272,6 @@ TEST_F(AgentRunWaitFixture, DisconnectingStopsAndUnregistersTheExternalWait) {
   ASSERT_TRUE(retried.Code().empty()) << retried.Code();
   EXPECT_EQ(JsonString(JsonString(retried.View(), "/text"), "/wait_reason"),
             "ended");
-}
-
-TEST_F(AgentRunWaitFixture,
-       StopInterruptsStartAndStatusWithoutCancellingTheRun) {
-  const auto conversation = Prepare();
-  auto pending = std::async(std::launch::async, [&] {
-    return StartRun(conversation, 300, "start-wait");
-  });
-  Entered();
-  const auto current = Tool(conversation, "run_status", "{}", "get-active-run");
-  const auto status = JsonString(current.View(), "/text");
-  EXPECT_EQ(JsonString(status, "/value/state"), "preparing");
-  EXPECT_FALSE(::tsugumi::json::Object(status).contains("wait_reason"));
-  const auto run = JsonString(status, "/value/run_id");
-  auto status_wait = std::async(std::launch::async, [&] {
-    return Tool(conversation, "run_status", WaitArguments(run, 300),
-                "status-wait");
-  });
-  ToolStarted(conversation, "status-wait");
-  ASSERT_TRUE(Stop(conversation).Code().empty());
-
-  EXPECT_EQ(pending.get().Code(), "cancelled");
-  EXPECT_EQ(status_wait.get().Code(), "cancelled");
-  const auto after_stop =
-      Tool(conversation, "run_status", WaitArguments(run, 0));
-  const auto status_after_stop = JsonString(after_stop.View(), "/text");
-  EXPECT_EQ(JsonString(status_after_stop, "/value/state"), "preparing");
-  EXPECT_FALSE(
-      ::tsugumi::json::Object(status_after_stop).contains("wait_reason"));
-  Release();
-  const auto recovered = StartRun(conversation, 300, "start-wait");
-  ASSERT_TRUE(recovered.Code().empty()) << recovered.View();
-  const auto recovered_text = JsonString(recovered.View(), "/text");
-  EXPECT_EQ(JsonString(recovered_text, "/wait_reason"), "ended");
-  EXPECT_EQ(RunId(recovered), run);
 }
 
 TEST_F(AgentRunWaitFixture,
@@ -381,48 +314,6 @@ TEST_F(AgentRunWaitFixture, CoreExitEndsTheWaitWithAClearFailure) {
 }
 
 TEST_F(AgentRunWaitFixture,
-       ModelWaitIsOneToolCallAndDoesNotBlockOtherConversations) {
-  const auto conversation = Prepare();
-  const auto run = RunId(StartRun(conversation));
-  Entered();
-  ModelServer model;
-  model.Queue(AnthropicTool("wait-model", "run_status", WaitArguments(run, 300)));
-  model.Queue(AnthropicText("Run ended."));
-  Configure(model);
-  ASSERT_TRUE(Send(conversation, "Wait for the result.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(1));
-  ToolStarted(conversation, "run_status");
-  const auto other = Conversation("other-conversation");
-  ASSERT_TRUE(Inspect(other).Code().empty());
-  EXPECT_TRUE(JsonBool(Get(conversation).View(), "/busy"));
-  EXPECT_EQ(model.Requests().size(), 1u);
-  Release();
-  WaitUntilIdle(conversation);
-  ASSERT_EQ(model.Requests().size(), 2u);
-  const auto result =
-      JsonString(model.Requests()[1], "/messages/2/content/0/content");
-  EXPECT_EQ(JsonString(result, "/wait_reason"), "ended");
-  EXPECT_FALSE(JsonBool(result, "/still_running"));
-}
-
-TEST_F(AgentRunWaitFixture, StopInterruptsAModelWaitWithoutAnotherModelStep) {
-  const auto conversation = Prepare();
-  const auto run = RunId(StartRun(conversation));
-  Entered();
-  ModelServer model;
-  model.Queue(AnthropicTool("wait-stop", "run_status", WaitArguments(run, 300)));
-  Configure(model);
-  ASSERT_TRUE(Send(conversation, "Wait for this run.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(1));
-  ToolStarted(conversation, "run_status");
-  ASSERT_TRUE(Stop(conversation).Code().empty());
-  WaitUntilIdle(conversation);
-  EXPECT_EQ(model.Requests().size(), 1u);
-  EXPECT_TRUE(Events(conversation).View().contains("cancelled"));
-  Release();
-}
-
-TEST_F(AgentRunWaitFixture,
        IdleWaitReturnsImmediatelyAndInvalidTimeoutsAreRefused) {
   const auto conversation = Prepare();
   const auto reply =
@@ -439,239 +330,6 @@ TEST_F(AgentRunWaitFixture,
   }
 }
 
-TEST_F(AgentRunWaitFixture, HelperCanStartAndWaitWithinItsRunScope) {
-  const auto conversation = Prepare();
-  const auto revision = JsonString(
-      JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
-  ModelServer model;
-  model.Queue(AnthropicTool(
-      "helper-run", "run",
-      "{\"base_rev\":" + Quote(revision) +
-          ",\"mode\":\"workflow\",\"wait_seconds\":300}"));
-  model.Queue(AnthropicText("The run ended."));
-  Configure(model);
-  auto pending = std::async(std::launch::async, [&] {
-    return Tool(
-        conversation, "delegate",
-        R"({"tasks":[{"name":"runner","instruction":"Run work and wait for its result.","read_cards":["start","work"],"write_cards":[],"run_cards":["start","work"]}]})");
-  });
-  Entered();
-  Release();
 
-  const auto reply = pending.get();
-  ASSERT_TRUE(reply.Code().empty()) << reply.View();
-  ASSERT_EQ(model.Requests().size(), 2u);
-  const auto result =
-      JsonString(model.Requests()[1], "/messages/2/content/0/content");
-  EXPECT_FALSE(JsonBool(model.Requests()[1], "/messages/2/content/0/is_error"));
-  EXPECT_EQ(JsonString(result, "/value/run/state"), "failed");
-  EXPECT_FALSE(JsonBool(result, "/still_running"));
-}
-
-class AgentRunWakeFixture : public AgentRunWaitFixture {
- protected:
-  // The Agent starts the run without waiting, then ends its turn.
-  auto QueueStart(ModelServer& model, const std::string& conversation,
-                  bool hold_reply = false) -> void {
-    const auto revision = JsonString(
-        JsonString(Inspect(conversation).View(), "/text"), "/value/rev");
-    model.Queue(AnthropicTool(
-        "start-run", "run",
-        "{\"base_rev\":" + Quote(revision) +
-            ",\"mode\":\"workflow\",\"wait_seconds\":0}"));
-    model.Queue(AnthropicText("Run started."), hold_reply);
-  }
-  auto RunEnded(const std::string& conversation) -> void {
-    const auto deadline = std::chrono::steady_clock::now() + 10s;
-    while (true) {
-      const auto status = JsonString(
-          Tool(conversation, "run_status", R"({"wait_seconds":0})").View(),
-          "/text");
-      const auto state = JsonString(status, "/value/state");
-      if (state == "failed" || state == "succeeded") break;
-      if (std::chrono::steady_clock::now() >= deadline)
-        throw std::runtime_error("Run did not end: " + status);
-      std::this_thread::sleep_for(20ms);
-    }
-  }
-  static auto LastUserText(const std::string& request) -> std::string {
-    const auto messages = ::tsugumi::json::Array(
-        ::tsugumi::json::Get(::tsugumi::json::Object(request), "messages"));
-    return ::tsugumi::json::Get(::tsugumi::json::Object(messages.back()),
-                                "content");
-  }
-};
-
-TEST_F(AgentRunWakeFixture, ARunEndingAfterTheTurnBringsTheAgentBackOnce) {
-  const auto conversation = Prepare();
-  ModelServer model;
-  QueueStart(model, conversation);
-  model.Queue(AnthropicText("The run failed; looking at why."));
-  Configure(model);
-  ASSERT_TRUE(Send(conversation, "Run it.").Code().empty());
-  WaitUntilIdle(conversation);
-  ASSERT_EQ(model.Requests().size(), 2u);
-  Entered();
-  Release();
-  ASSERT_TRUE(model.WaitForRequests(3, 10s));
-  WaitUntilIdle(conversation);
-  const auto note = LastUserText(model.Requests()[2]);
-  EXPECT_TRUE(note.contains("[Tsugumi, not the person] Run ")) << note;
-  EXPECT_TRUE(note.contains("failed")) << note;
-  EXPECT_TRUE(note.contains("fixture completion")) << note;
-  // Shown as a note row, not as the person's message.
-  const auto reply = Get(conversation, true);
-  const auto* rows =
-      reply.Value()->value_as_ConversationResult()->conversation()->rows();
-  ASSERT_NE(rows, nullptr);
-  size_t notes = 0;
-  for (const auto* row : *rows) {
-    if (row->kind() == A::ChatRowKind::note) {
-      ++notes;
-      EXPECT_TRUE(row->summary_ja()->string_view().contains(
-          "が終わりました（失敗）— 続けています"));
-      EXPECT_TRUE(row->summary_en()->string_view().contains("ended (failed)"));
-    }
-    if (row->text())
-      EXPECT_FALSE(
-          row->text()->string_view().contains("[Tsugumi, not the person]"));
-  }
-  EXPECT_EQ(notes, 1u);
-  EXPECT_FALSE(model.WaitForRequests(4, 1500ms));
-}
-
-TEST_F(AgentRunWakeFixture, ARunDoesNotBringTheAgentBackAfterThePersonSpoke) {
-  const auto conversation = Prepare();
-  ModelServer model;
-  QueueStart(model, conversation);
-  model.Queue(AnthropicText("Answering the new question."));
-  Configure(model);
-  ASSERT_TRUE(Send(conversation, "Run it.").Code().empty());
-  WaitUntilIdle(conversation);
-  ASSERT_TRUE(Send(conversation, "Something else.", "turn-2").Code().empty());
-  WaitUntilIdle(conversation);
-  ASSERT_EQ(model.Requests().size(), 3u);
-  Entered();
-  Release();
-  RunEnded(conversation);
-  EXPECT_FALSE(model.WaitForRequests(4, 1500ms));
-}
-
-TEST_F(AgentRunWakeFixture, ARunDoesNotBringTheAgentBackAfterTheAnswerStopped) {
-  const auto conversation = Prepare();
-  ModelServer model;
-  QueueStart(model, conversation, true);
-  Configure(model);
-  ASSERT_TRUE(Send(conversation, "Run it.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(2, 10s));
-  ASSERT_TRUE(Stop(conversation).Code().empty());
-  WaitUntilIdle(conversation);
-  model.Release();
-  Entered();
-  Release();
-  RunEnded(conversation);
-  EXPECT_FALSE(model.WaitForRequests(3, 1500ms));
-}
-
-TEST_F(AgentRunWakeFixture, ARunEndingDuringATurnWaitsForThatTurnToEnd) {
-  const auto conversation = Prepare();
-  ModelServer model;
-  QueueStart(model, conversation, true);
-  model.Queue(AnthropicText("It ended while I was answering."));
-  Configure(model);
-  ASSERT_TRUE(Send(conversation, "Run it.").Code().empty());
-  ASSERT_TRUE(model.WaitForRequests(2, 10s));
-  Entered();
-  Release();
-  RunEnded(conversation);
-  EXPECT_FALSE(model.WaitForRequests(3, 1000ms));
-  EXPECT_TRUE(JsonBool(Get(conversation, true).View(), "/busy"));
-  model.Release();
-  ASSERT_TRUE(model.WaitForRequests(3, 10s));
-  WaitUntilIdle(conversation);
-  EXPECT_TRUE(
-      LastUserText(model.Requests()[2]).contains("ended after your reply"));
-}
-
-TEST_F(AgentRunWakeFixture, ThePersonCanTurnRunWakesOffForAConversation) {
-  const auto conversation = Prepare();
-  EXPECT_TRUE(JsonBool(Get(conversation, true).View(), "/run_wake"));
-  ASSERT_TRUE(Call(*human, A::RequestPayload::ConversationRunWakeRequest,
-                   [&](Builder& b) {
-                     return A::CreateConversationRunWakeRequest(
-                                b, b.CreateString(conversation), false)
-                         .Union();
-                   })
-                  .Code()
-                  .empty());
-  EXPECT_FALSE(JsonBool(Get(conversation, true).View(), "/run_wake"));
-  ModelServer model;
-  QueueStart(model, conversation);
-  Configure(model);
-  ASSERT_TRUE(Send(conversation, "Run it.").Code().empty());
-  WaitUntilIdle(conversation);
-  Entered();
-  Release();
-  RunEnded(conversation);
-  EXPECT_FALSE(model.WaitForRequests(3, 1500ms));
-}
-
-TEST_F(AgentRunWaitFixture, AHelperSavesACardOutsideTheActiveRun) {
-  const auto other = directory.path / "project/definitions/other";
-  Write(other / "_card.json", FixtureCodeCard());
-  Write(other / "README.md",
-        "---\ntitle: other\ndescription: Not in the run\n---\n");
-  Write(other / "_outputs.fbs", "table Outputs {} root_type Outputs;");
-  Write(other / "default.nix", "{}");
-  Write(other / "value.txt", "old\n");
-  const auto conversation = Prepare();
-  const auto run = RunId(StartRun(conversation));
-  Entered();
-  ModelServer model;
-  model.Queue(AnthropicTool(
-      "helper-edit", "edit",
-      R"({"path":"definitions/other/value.txt","old_string":"old","new_string":"new"})"));
-  model.Queue(AnthropicTool(
-      "helper-edit-running", "edit",
-      R"({"path":"definitions/work/default.nix","old_string":"{}","new_string":"{ }"})"));
-  model.Queue(AnthropicText("Saved the change for the next run."));
-  Configure(model);
-  const auto delegated = Tool(
-      conversation, "delegate",
-      R"({"tasks":[{"name":"fixer","instruction":"Fix other.","read_cards":["work","other"],"write_cards":["work","other"],"run_cards":[]}]})");
-  ASSERT_TRUE(delegated.Code().empty()) << delegated.View();
-  ASSERT_EQ(model.Requests().size(), 3u);
-  EXPECT_FALSE(JsonBool(model.Requests()[1], "/messages/2/content/0/is_error"))
-      << JsonString(model.Requests()[1], "/messages/2/content/0/content");
-  EXPECT_EQ(Read(other / "value.txt"), "new\n");
-  // The Card the run still evaluates keeps its files until the run ends.
-  const auto refused =
-      JsonString(model.Requests()[2], "/messages/4/content/0/content");
-  EXPECT_TRUE(JsonBool(model.Requests()[2], "/messages/4/content/0/is_error"));
-  EXPECT_TRUE(refused.contains("after the run ends")) << refused;
-  const auto status = JsonString(
-      Tool(conversation, "run_status", WaitArguments(run, 0)).View(), "/text");
-  EXPECT_EQ(JsonString(status, "/value/state"), "preparing");
-  Release();
-}
-
-TEST_F(AgentRunWaitFixture, HelperCannotWaitOnAnUnownedRun) {
-  const auto conversation = Prepare();
-  const auto run = RunId(StartRun(conversation));
-  Entered();
-  ModelServer model;
-  model.Queue(AnthropicTool("helper-wait", "run_status", WaitArguments(run, 300)));
-  model.Queue(AnthropicText("Run is outside my scope."));
-  Configure(model);
-  const auto delegated = Tool(
-      conversation, "delegate",
-      R"({"tasks":[{"name":"scoped","instruction":"Wait for the given run.","read_cards":["start","work"],"write_cards":[],"run_cards":["start","work"]}]})");
-  ASSERT_TRUE(delegated.Code().empty()) << delegated.View();
-  ASSERT_EQ(model.Requests().size(), 2u);
-  EXPECT_TRUE(JsonBool(model.Requests()[1], "/messages/2/content/0/is_error"));
-  EXPECT_TRUE(JsonString(model.Requests()[1], "/messages/2/content/0/content")
-                  .contains("unowned run"));
-  Release();
-}
 }  // namespace
 }  // namespace tsugumi::test

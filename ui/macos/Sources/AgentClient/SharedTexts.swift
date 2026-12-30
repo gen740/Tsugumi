@@ -2,9 +2,7 @@ import Foundation
 
 enum Shared {
   struct Catalog: Decodable {
-    let guide: [String: String]
     let requests: [String: [String: String]]
-    let connections: [String: ModelOptions.Connection]
   }
 
   static let catalog = try! JSONDecoder().decode(Catalog.self, from: Data(catalogJSON.utf8))
@@ -16,7 +14,7 @@ enum Shared {
   }
 }
 
-/// Button requests use the same model text as the Web UI.
+/// MCP requests use the same instructions as the Web UI.
 public enum AgentRequests {
   public static func make(_ kind: String, scope: [String], cards: [String]) -> String {
     let request = Shared.catalog.requests[kind]!

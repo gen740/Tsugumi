@@ -119,3 +119,7 @@ The same command runs one tool at a time, as the external principal Codex uses (
 ```bash
 "/Applications/Tsugumi.app/Contents/Helpers/tsugumi" project inspect --project <folder>
 ```
+
+## Waiting for a Run
+
+Keep the Run ID returned by `run`. Use `run_status` with that ID to check the result, including after reconnecting. [Tasks and Events](design/Agent.md#tasks-and-events) are optional. The client decides whether a notification starts a new turn. When no listener is active, copy the Draft or comment request into the client.

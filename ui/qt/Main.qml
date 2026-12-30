@@ -14,10 +14,13 @@ ApplicationWindow {
     minimumHeight: Math.min(680,Screen.height)
     readonly property var prefs: session.preferences
     property bool dark: prefs.appearance ? prefs.appearance === "dark" : Qt.styleHints.colorScheme === Qt.Dark
+    // Qt 6.10 added accessibility hints. Older runtimes still show shape and text.
+    readonly property bool highContrast: !!Qt.styleHints.accessibility &&
+        Qt.styleHints.accessibility.contrastPreference === Qt.HighContrast
     readonly property int editorSize: prefs.editorSize ?? 13
     property alias permissions: approval
     readonly property bool approving: approval.visible || operations.trustPrompt
-    readonly property bool editing: settingsDialog.visible || artifactsDialog.visible || view.groups.visible || approving
+    readonly property bool editing: settingsDialog.visible || artifactsDialog.visible || view.groups.visible || operations.handoffOpen || approving
     property alias sheet: settingsDialog
     readonly property bool mac: session.nativeMenus
     flags: Qt.Window | (mac ? Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.FramelessWindowHint)
@@ -43,24 +46,22 @@ ApplicationWindow {
     readonly property var states: ({
         idle: l("未実行"), queued: l("実行待機中"), preparing: l("準備中"), running: l("実行中"),
         cancelling: l("キャンセル中"), succeeded: l("成功"), failed: l("失敗"), cancelled: l("キャンセル済み"),
-        blocked: l("ブロック"), skipped: l("スキップ"), prepare: l("準備中"), evaluate: l("準備中"),
+        blocked: l("上流で停止"), skipped: l("スキップ"), waiting: l("入力待ち"), ready: l("実行待ち"),
+        done: l("完了"), pending: l("未開始"), cached: l("キャッシュを利用"), reused: l("再利用"),
+        not_started: l("未実行"), prepare: l("実行環境を準備中"), evaluate: l("Nix を評価中"),
         build: l("ビルド中"), execute: l("実行中"), validate: l("検証"), save: l("保存")
     })
-    property bool showSidebar: true
-    property bool showChat: true
+    property bool showSidebar: false
     property bool experiment: false
     property int sidebarWidth: 250
-    property int chatWidth: 480
     property string bottom: ""
     readonly property int side: showSidebar ? Math.min(sidebarWidth,width-540) : 0
-    readonly property int chatSize: showChat ? Math.min(width-side-360,chatWidth) : 0
     readonly property int stripHeight: mac && visibility !== Window.FullScreen ? 52 : 50
     property alias canvas: view
     property alias actions: operations
     readonly property string selectedPath: chosen ? (session.scope ? session.scope + "/" : "") + chosen.key : ""
     readonly property bool editable: loaded && session.canConnect && !locked
     property alias chooser: home
-    property alias conversation: chat
     onClosing: event => {
         if (settingsDialog.visible && (settingsDialog.dirty || operations.saving)) {
             event.accepted = false
@@ -91,6 +92,12 @@ ApplicationWindow {
         const time = Qt.formatDateTime(new Date(Number(run.accepted_at)), "yyyy/MM/dd hh:mm:ss")
         return run.run_id.slice(0, 8) + " · " + time + " · " + runLabel(run.state)
     }
+    property alias results: output
+    function showResults() {
+        if (bottom) { bottom = ""; return }
+        output.followCurrent()
+        bottom = session.state === "failed" ? "log" : "timeline"
+    }
     function count(id) {
         return session.counts[(session.scope ? session.scope + "/" : "") + id] ?? ""
     }
@@ -108,11 +115,11 @@ ApplicationWindow {
         view.forceActiveFocus()
     }
     function togglePanel(kind) { bottom = bottom === kind ? "" : kind }
+    function toggleMcpActivity() { topStrip.activity.visible = !topStrip.activity.visible }
     function openProject() { folder.open() }
     function newProject() { newName.clear(); creation.open(); newName.forceActiveFocus() }
     function help() { Qt.openUrlExternally("https://gen740.github.io/Tsugumi/") }
-    function askGuide(text) { guideChat.open(); guide.send(text) }
-    function artifacts(card) { artifactsDialog.present(card) }
+    function artifacts(card, run = null) { artifactsDialog.present(card, run) }
     property alias browser: artifactsDialog
     Artifacts { id: artifactsDialog; host: window }
     function settings() { settingsDialog.present(null) }
@@ -169,11 +176,6 @@ ApplicationWindow {
     }
     SettingsSheet { id: settingsDialog; host: window }
     PermissionPrompt { id: approval; host: window }
-    Dialog {
-        id: guideChat
-        anchors.centerIn: parent; width: 440; height: Math.min(520,window.height-40); padding: 0
-        Chat { id: guide; anchors.fill: parent; host: window; guide: true; onHide: guideChat.close() }
-    }
     Connections {
         target: session
         function onRunChanged() { if (!session.busy) view.keepCamera = false }
@@ -207,40 +209,30 @@ ApplicationWindow {
         visible: window.loaded
         Sidebar { id: sidebar; host: window; width: window.side; height: parent.height; visible: width > 0 }
         ColumnLayout {
-            x: window.side; width: parent.width - x - window.chatSize
+            x: window.side; width: parent.width - x
             height: parent.height; spacing: 0
             Workflow { id: view; host: window; Layout.fillWidth: true; Layout.fillHeight: true }
             Panels { id: output; objectName: "panels"; host: window; visible: !!window.bottom; Layout.fillWidth: true; Layout.preferredHeight: Math.min(205,window.height*.36) }
         }
-        Chat {
-            id: chat; objectName: "chat"; host: window
-            anchors.right: parent.right; height: parent.height; width: window.chatSize; visible: window.showChat
-            onHide: window.showChat = false
-        }
-        component Splitter: Rectangle {
-            property bool isLeft: false
+        Rectangle {
+            x: window.side; visible: window.showSidebar
             width: 1; height: parent.height; color: window.stroke
             MouseArea {
                 width: 9; height: parent.height; x: -4
                 cursorShape: Qt.SplitHCursor
                 onPositionChanged: event => {
-                    if (!pressed) return
-                    const delta = event.x - 4
-                    if (parent.isLeft) window.sidebarWidth = Math.min(380,Math.max(200,window.side+delta))
-                    else window.chatWidth = Math.min(900,Math.max(320,window.chatSize-delta))
+                    if (pressed) window.sidebarWidth = Math.min(380,Math.max(200,window.side+event.x-4))
                 }
             }
         }
-        Splitter { isLeft: true; x: window.side; visible: window.showSidebar }
-        Splitter { x: parent.width-window.chatSize; visible: window.showChat }
     }
     MouseArea {
-        width: parent.width - (window.loaded ? window.chatSize : 0)
+        width: parent.width
         height: window.loaded ? window.stripHeight : 40
         onPressed: window.startSystemMove()
         onDoubleClicked: window.toggleZoom()
     }
-    Strip { host: window; visible: window.loaded; height: window.stripHeight; width: parent.width }
+    Strip { id: topStrip; host: window; visible: window.loaded; height: window.stripHeight; width: parent.width }
     Rectangle {
         visible: !!session.error
         anchors.top: parent.top; anchors.topMargin: 64; anchors.horizontalCenter: parent.horizontalCenter

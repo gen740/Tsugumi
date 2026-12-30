@@ -37,20 +37,17 @@ def schema_tables(source):
     return tables
 
 
-def test_credentials_are_host_only_inputs_and_absent_from_model_selection_and_replies():
+def test_mcp_has_no_model_credentials_or_provider_configuration():
     common = schema_tables((ROOT / "protocol/service_common.fbs").read_text())
     host_source = (ROOT / "protocol/host.fbs").read_text()
     host = schema_tables(host_source)
     agent = schema_tables((ROOT / "protocol/agent.fbs").read_text())
-    selection = common["ProviderSelection"]
-    profile_type, profile_attributes = selection["profile"]
-    assert profile_type == "string" and "required" in profile_attributes
-    assert not selection.keys() & {"api_key", "access_token", "refresh_token", "credential", "endpoint"}
-    assert host["ProviderInput"]["api_key"][0] == "string"
-    assert host["ProviderSetRequest"]["provider"][0] == "ProviderInput"
-    assert agent["ConfigureRequest"]["provider"][0] == "Tsugumi.Service.ProviderSelection"
-    assert all(kind.split(".")[-1] != "ProviderInput"
-               for fields in [*common.values(), *agent.values()] for kind, _ in fields.values())
+    assert not common.keys() & {"ProviderSelection", "Usage"}
+    assert not host.keys() & {"ProviderSetRequest", "ProviderInput", "SignInBeginRequest", "ModelsListRequest"}
+    assert not agent.keys() & {"ConfigureRequest", "ConversationSendRequest", "ConversationCreateRequest"}
+    for fields in agent.values():
+        assert not fields.keys() & {"api_key", "access_token", "refresh_token", "credential"}
+    assert "trace_secret" in host["CardSecretSetRequest"]["value"][1]
     reply = re.search(r"\bunion\s+ReplyPayload\s*\{([^}]+)\}", host_source)[1]
     reply = re.sub(r"//[^\n]*", "", reply)
     reply_types = {variant.partition("=")[0].split(":")[-1].strip().rsplit(".", 1)[-1]

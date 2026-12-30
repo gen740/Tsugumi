@@ -21,7 +21,7 @@ export function Button(props: {
   iconOnly?: boolean
   pressed?: boolean
   type?: 'button' | 'submit'
-  /** What the guide may point at (guide_show "highlight"). */
+  /** Target of a scripted guide highlight. */
   guide?: string
 }) {
   const k = props.kind ?? 'bordered'
@@ -467,13 +467,15 @@ function SplitPane({ children, width, flex }: { children: ReactNode; width: numb
 export async function copyText(t: string) {
   try {
     await navigator.clipboard.writeText(t)
+    return true
   } catch {
     const ta = document.createElement('textarea')
     ta.value = t
     document.body.appendChild(ta)
-    ta.select()
-    document.execCommand('copy')
-    ta.remove()
+    try {
+      ta.select()
+      return document.execCommand('copy')
+    } finally { ta.remove() }
   }
 }
 

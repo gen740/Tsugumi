@@ -1,9 +1,8 @@
 # The README's images (docs/assets/screenshots), from a copy of casa:
-# workflow / timeline / card-source, and the thrush with $demo (guide).
+# workflow / timeline / card-source, and the scripted demo guide.
 # The sidebar is hidden, so the Canvas is wide and its text readable.
 size 1440 900
 sidebar hide
-chat show
 wait 3
 run
 waitrun
@@ -21,7 +20,6 @@ wait 2
 capture card-source spectrum
 close spectrum
 wait 1
-chatsend $demo Show me the spectrum Card on the screen
-waitchat 5
+guide
 wait 3
 capture guide

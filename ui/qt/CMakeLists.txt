@@ -27,9 +27,9 @@ endif()
 add_library(desktop OBJECT "${wire_geometry}" requests.cc channel.cc artifacts.cc report.cc report.hh art.cc library.cc session.cc session.hh workflow.cc workflow.hh "${layout}")
 target_include_directories(desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" ../../util/include)
 target_link_libraries(desktop PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Svg flatbuffers::flatbuffers LibArchive::LibArchive)
-qt_add_resources(desktop screens PREFIX "/" FILES Main.qml Home.qml Sidebar.qml Strip.qml Workflow.qml GroupEditor.qml Choice.qml Chat.qml PermissionPrompt.qml Panels.qml
-    ProjectActions.qml CardNode.qml CanvasBar.qml Ports.qml ActionButton.qml KindIcon.qml AppMenu.qml ResizeHandles.qml Wiring.qml SettingsSheet.qml HostSettings.qml ChatGPTConnection.qml CardFiles.qml CardLog.qml Artifacts.qml grid.svg)
-# Extract the same button text as the Swift and browser clients.
+qt_add_resources(desktop screens PREFIX "/" FILES Main.qml Home.qml Sidebar.qml Strip.qml Workflow.qml GroupEditor.qml Choice.qml McpActivity.qml PermissionPrompt.qml Panels.qml
+    ProjectActions.qml CardNode.qml CanvasBar.qml Ports.qml ActionButton.qml KindIcon.qml AppMenu.qml ResizeHandles.qml Wiring.qml SettingsSheet.qml HostSettings.qml CardFiles.qml CardLog.qml Artifacts.qml grid.svg)
+# Share the external agent's handoff prompts with the Swift and browser clients.
 set(catalog "${CMAKE_CURRENT_SOURCE_DIR}/../../hostd/agent/Shared/agent.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${catalog}")
 file(READ "${catalog}" agent_texts)

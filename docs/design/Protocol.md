@@ -240,7 +240,7 @@ No fields.
 
 | Request | Response | Description |
 | --- | --- | --- |
-| [`RunPlan`](#runplan) | RunPlanResult | List reachable Cards and optionally preview saved I/O reuse for an Experiment. propagate default true. |
+| [`RunPlan`](#runplan) | RunPlanResult | Preview reachable Cards and optionally check saved inputs without starting a Run. Set propagate=false for one Card. |
 | [`Run`](#run) | RunAccepted | Start a run from card at base_rev. propagate (default true) runs the Cards downstream; false runs card alone. |
 | [`RunCancel`](#runcancel) | RunStatus | Cancel run_id. |
 | [`RunStatus`](#runstatus) | RunStatus | Read a run's state: run_id, or omitted, the active run, else the latest started run. |
@@ -256,6 +256,8 @@ No fields.
 | `card` | `CardPath` | yes |  |
 | `propagate` | `bool` |  |  |
 | `preview_reuse` | `bool` |  |  |
+| `from_run` | `string` |  | Check this Run's inputs against the current wiring. Ignored with no incoming wires on a Code Card. |
+| `invocation` | `uint64` |  | Invocation in from_run. Defaults to the last completed invocation. |
 
 ### Run
 
@@ -616,9 +618,9 @@ The `value` inside a `RunEvent` has one of these types.
 
 ## Host and Agent service contracts
 
-Both services include [service_common.fbs](../../protocol/service_common.fbs): Hello, Failure, Acknowledgement, ProviderSelection, Access, PermissionKind, Usage and TextResult have one definition. Secret ProviderInput belongs only to Host.
+Both services include [service_common.fbs](../../protocol/service_common.fbs) for the authenticated connection, error, acknowledgement, text and permission types.
 
-Agent keeps conversations, turns, tools and conversation access prompts. Host keeps shared operations, including reference demos and version notes; model use does not decide the contract. External Agents read demos through ToolCall (demo_list/demo_read), not direct Host RPC.
+Agent RPC carries MCP calls, activity, handoffs and permission decisions. Host RPC carries shared operations, including reference demos and version notes. External Agents read demos through ToolCall (demo_list/demo_read), not direct Host RPC.
 
 ### Agent service
 
@@ -627,28 +629,20 @@ Separate listener: `TSA0`, WebSocket subprotocol `tsugumi.agent.v0`; authenticat
 | Request | Fields |
 | --- | --- |
 | `HelloRequest` | `token: string` (required), `client: Tsugumi.Trace.Client` |
-| `ConfigureRequest` | `provider: Tsugumi.Service.ProviderSelection` (required), `conversation_id: string` (required) |
-| `ConversationCreateRequest` | `conversation_id: string`, `project_id: string`, `role: ConversationRole` |
-| `ConversationListRequest` | `project_id: string` |
-| `ConversationGetRequest` | `conversation_id: string` (required) |
-| `ConversationDeleteRequest` | `conversation_id: string` (required) |
-| `ConversationSendRequest` | `conversation_id: string` (required), `turn_id: string` (required), `text: string` (required), `selected_cards: [string]`, `selected_displays: [string]`, `skill_names: [string]`, `intent: string`, `attached_resources: [string]`, `display: string`, `scoped_skill: string` |
-| `ConversationActionRequest` | `conversation_id: string` (required), `action: Action`, `focus: string` |
-| `ConversationCancelRequest` | `conversation_id: string` (required) |
 | `EventsRequest` | `conversation_id: string` (required), `after_seq: ulong`, `limit: uint` |
 | `ToolCatalogRequest` | None |
 | `ToolCallRequest` | `conversation_id: string` (required), `project_id: string`, `name: string` (required), `arguments_json: string` (required), `op_id: string` (required), `scope: HelperScope` |
 | `DecisionResolveRequest` | `request_id: string` (required), `allow: bool` |
 | `DecisionListRequest` | `conversation_id: string`, `request_id: string`, `project_id: string`, `pending_only: bool`, `cursor: long` |
-| `ConversationSummarizeRequest` | `conversation_id: string` (required), `provider: Tsugumi.Service.ProviderSelection` |
 | `ToolCallCancelRequest` | `request_id: ulong` |
 | `CallIdRequest` | `conversation_id: string` (required), `name: string`, `arguments_json: string`, `project_id: string` |
 | `ShowRequest` | `path: string`, `card: string`, `create: bool`, `browser: bool`, `hold_only: bool` |
-| `ConversationRunWakeRequest` | `conversation_id: string` (required), `run_wake: bool` |
 | `CloseRequest` | `path: string` (required) |
 | `SavedStateRequest` | `database: string`, `discard: [string]` |
+| `HandoffRequest` | `project_id: string` (required), `kind: string` (required), `cards: [string]` |
+| `HandoffReadRequest` | `project_id: string` (required), `after: ulong` |
 
-Reply variants: `HelloResult`, `Acknowledgement`, `ConversationResult`, `ConversationList`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`, `Closed`, `SavedState`.
+Reply variants: `HelloResult`, `Acknowledgement`, `HandoffPage`, `EventsPage`, `ToolCatalog`, `ToolResult`, `DecisionList`, `TextResult`, `Failure`, `CallId`, `Shown`, `Closed`, `SavedState`.
 
 ### Host service
 
@@ -666,12 +660,7 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `HostRuntimeRequest` | `action: RuntimeAction`, `project_id: string`, `project: string`, `command: RuntimeCommand` |
 | `HostTerminalRequest` | `project: string`, `action: TerminalAction`, `session: ulong`, `rows: uint`, `cols: uint`, `data: [ubyte]` |
 | `SettingsGetRequest` | `profile: string` (required) |
-| `SettingsUpdateRequest` | `profile: string` (required), `revision: string` (required), `changes: [Setting]`, `chatgpt_account: ExpectedAccount` |
-| `ProviderSetRequest` | `profile: string` (required), `id: Tsugumi.Service.ProviderId`, `provider: ProviderInput`, `remove: bool` |
-| `ProviderStatusRequest` | `profile: string` (required), `id: Tsugumi.Service.ProviderId` |
-| `SignInBeginRequest` | `profile: string` (required), `client_id: string`, `consent: bool`, `issuer: string`, `resource: string`, `replace_pending: bool` |
-| `SignInActionRequest` | `profile: string` (required), `attempt_id: string`, `action: SignInAction`, `client_id: string` |
-| `SignInStatusRequest` | `profile: string` (required), `attempt_id: string` |
+| `SettingsUpdateRequest` | `profile: string` (required), `revision: string` (required), `changes: [Setting]` |
 | `ExecutionServicesRequest` | None |
 | `ExecutionServicePutRequest` | `id: string` (required), `name: string` (required), `endpoint: string` (required), `worker_public_key: string` (required), `verify: bool` |
 | `ExecutionServiceRemoveRequest` | `id: string` (required) |
@@ -680,9 +669,8 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `RegisterProjectRequest` | `project_id: string` (required), `endpoint: string` (required), `token: string`, `title: string`, `path: string` |
 | `RegisterFolderRequest` | `project_id: string` (required), `resource_id: string` (required), `folder: string` (required), `title: string` |
 | `AttachFoldersRequest` | `project: string` (required), `folders: [string]` |
-| `SkillsListRequest` | `project_path: string`, `folders: [string]`, `conversation_id: string` |
+| `SkillsListRequest` | `project_path: string`, `folders: [string]` |
 | `ProjectTrustRequest` | `path: string` (required), `decision: ProjectTrustDecision` |
-| `ModelsListRequest` | `provider_id: Tsugumi.Service.ProviderId`, `refresh: bool`, `profile: string`, `account_profile: string` |
 | `HostProjectDefaultsRequest` | None |
 | `HostProjectInfoRequest` | `path: string` (required) |
 | `HostProjectCreateRequest` | `parent: string` (required), `name: string` (required) |
@@ -698,7 +686,6 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `HostVersionGraphRequest` | `project: string` (required), `language: Language`, `limit: uint` |
 | `PermissionKindsRequest` | None |
 | `ProjectOperateRequest` | `project_id: string` (required), `op_id: string` (required), `body: ProjectOperationBody` |
-| `ModelSelectionRequest` | `profile: string` (required), `purpose: Tsugumi.Service.ModelPurpose` |
 | `DemoListRequest` | None |
 | `DemoReadRequest` | `path: string` (required) |
 | `VersionNoteRequest` | `project_id: string` (required), `commit: string` (required), `language: Language` |
@@ -740,4 +727,4 @@ Separate listener: `TSH0`, WebSocket subprotocol `tsugumi.host.v0`; authenticate
 | `HostDeviceSetRequest` | `project_id: string` (required), `scope: string`, `name: string` (required), `kind: Tsugumi.Document.DeviceKind`, `device: string`, `remove: bool` |
 | `CanvasPresentationRequest` | `project_id: string` (required), `session: string` (required), `scope: string`, `closed: bool` |
 
-Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProviderStatus`, `SignInBegin`, `SignInStatus`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `ModelList`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `ModelSelection`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`, `SavedState`, `McpRegistration`, `McpWaiting`, `McpAuthorization`, `McpTokens`, `McpIdentity`, `McpConnections`, `HostDevices`.
+Reply variants: `ProjectOperationResult`, `VersionComments`, `HelloResult`, `Acknowledgement`, `BinaryCaches`, `GuideState`, `EnvironmentState`, `AttachedFolders`, `HostRuntime`, `HostTerminal`, `ExecutionServices`, `ExecutionAuthorization`, `Settings`, `ProjectDefaults`, `ProjectInfo`, `ProjectLocation`, `RecentProject`, `RecentList`, `DemoList`, `SkillsList`, `ProjectTrust`, `Failure`, `LayoutValidated`, `VersionCanvas`, `FileFormatResult`, `VersionGraph`, `PermissionKinds`, `DemoPaths`, `TextResult`, `Identifier`, `InputTypes`, `HostActivity`, `HostTrace`, `EnvironmentList`, `HostHome`, `FolderListing`, `CardSecretList`, `HostPathBindings`, `RunCategoryDeleteResult`, `TemplateList`, `ViewWindows`, `ViewActionResult`, `CachePushTarget`, `LayoutCompleted`, `SavedState`, `McpRegistration`, `McpWaiting`, `McpAuthorization`, `McpTokens`, `McpIdentity`, `McpConnections`, `HostDevices`.

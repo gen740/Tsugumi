@@ -140,7 +140,7 @@ extension ProjectSession {
     guard let v = e.value else { return }
     switch v.type {
     case .runacceptedevent:
-      for bird in presences { bird.running() }
+      presence.running()
       if let s = (v.value as? Tsugumi_RPC_RunAcceptedEventT)?.status, currentRunId != s.runId {
         runStatus = s
         sampleClock(s.acceptedAt)

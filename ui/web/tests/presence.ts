@@ -16,7 +16,7 @@ assert.deepEqual(presence.step?.cards, new Set(['c']), 'a newer save replaces th
 assert.equal(presence.step?.wires.size, 0, 'source edits do not reconnect existing wires')
 
 // The production document/run adapter starts a single cue at the landed delta
-// and clears it on the actual accepted-run notification, independently of chat.
+// and clears it on the actual accepted-run notification.
 {
   const { ProjectSession } = await import('../src/model/session')
   const R = await import('../shared/gen/tsugumi/rpc')

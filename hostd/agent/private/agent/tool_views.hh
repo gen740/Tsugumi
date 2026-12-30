@@ -9,7 +9,7 @@
 #include <string_view>
 #include <utility>
 
-#include "agent/runtime.hh"
+#include "agent/tool_types.hh"
 #include "host/failure.hh"
 #include "tsugumi/util/json_object.hh"
 

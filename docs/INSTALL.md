@@ -20,7 +20,7 @@ curl -fL -o /tmp/Tsugumi.zip https://github.com/gen740/Tsugumi/releases/latest/d
 
 Releases through 0.10.17 used ad hoc signing. The new release workflow requires Developer ID signing and Apple notarization. For a browser install, choose a release whose notes confirm notarization.
 
-From "Browse Demos" on the home screen, choose "Open a Copy" on the demo you want to try, and once the first preparation is done, press ▶ on the start Card (or ⌘R). On first start, connect the Agent with an Anthropic or OpenAI API key, or choose "Continue with ChatGPT" to use your ChatGPT plan. Plan usage is separate from API key billing; Tsugumi charges nothing. You can also choose "Skip and Start" and connect later under "API" in Settings. In the Web UI, ChatGPT sign-in is available only when the page is opened at localhost or 127.0.0.1 in a browser on the server’s machine; use an API key from a non-local page. The basic operations are in [Usage](Usage.md#following-an-experiment-on-screen); what data is sent to outside models is in [Security and isolation](design/security.md#what-is-sent-to-the-model).
+From "Browse Demos" on the home screen, choose "Open a Copy" on the demo you want to try, and once the first preparation is done, press ▶ on the start Card (or ⌘R). To use an Agent, connect an external MCP client such as [Codex](codex.md) or [Claude Code](claude-code.md). See [Usage](Usage.md#following-an-experiment-on-screen) and [Security and isolation](design/security.md#what-is-sent-to-the-model).
 
 ### Automatic updates
 

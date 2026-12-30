@@ -5,7 +5,6 @@
 
 #include <gtest/gtest.h>
 
-#include "agent/runtime.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
 #include "tsugumi/protocol/host_generated.h"
@@ -309,15 +308,9 @@ TEST(AgentCatalog, ExposesThePublicTools) {
 TEST(AgentCatalog, TemplateToolsUseTheExpectedApprovalAndRolePolicy) {
   const Catalog catalog;
   EXPECT_EQ(catalog.Find("document_template"), nullptr);
-  EXPECT_TRUE(catalog.Allows("template_list", ModelRole::Guide));
-  EXPECT_FALSE(catalog.Allows("template_copy", ModelRole::Guide));
   EXPECT_FALSE(catalog.Allows("template_copy", ModelRole::ScopedHelper));
   EXPECT_EQ(catalog.FamilyTool("templates", "copy", ModelRole::Main),
             "template_copy");
-  // The guide lists templates; it copies none.
-  const auto guide = catalog.FamilySpecs("templates", ModelRole::Guide);
-  ASSERT_EQ(guide.size(), 1u);
-  EXPECT_EQ(guide.front().name, "list");
   for (const auto* name :
        {"template_list", "template_copy", "template_add", "template_import"}) {
     const auto* tool = catalog.Find(name);
@@ -365,7 +358,7 @@ TEST(AgentCatalog, TheModelGetsTheGeneralToolsAndTsugumiActions) {
   for (const auto& spec : catalog.ModelSpecs()) names.push_back(spec.name);
   EXPECT_EQ(names, (std::vector<std::string>{
                        "read", "edit", "project_shell", "project_inspect",
-                       "run", "run_status", "delegate", "tools"}));
+                       "run", "run_status", "tools"}));
   for (const auto& spec : catalog.ModelSpecs()) {
     EXPECT_FALSE(spec.input_schema.contains("timeout_ms")) << spec.name;
     EXPECT_FALSE(spec.input_schema.contains("\"inputs\"")) << spec.name;

@@ -22,7 +22,7 @@ void InstallReportPreview();
 
 class ArtifactZip;
 
-// One request in flight and one coalesced invalidation per screen.
+// The decision stream coalesces invalidations while a request is in flight.
 class DesktopChannel final : public QObject {
   Q_OBJECT
  public:
@@ -41,12 +41,11 @@ class DesktopChannel final : public QObject {
   QProcess* process_ = nullptr;
   QTimer refresh_;
   QVariantMap queued_;
-  bool pending_ = false, changed_ = false, browser_ = false;
+  bool pending_ = false, changed_ = false;
 };
 
 class Session : public QObject {
   Q_OBJECT
-  Q_PROPERTY(DesktopChannel* accounts READ accounts CONSTANT)
   Q_PROPERTY(DesktopChannel* decisions READ decisions CONSTANT)
   Q_PROPERTY(QUrl reportView READ reportView CONSTANT)
   Q_PROPERTY(QVariantMap graph READ graph NOTIFY graphChanged)
@@ -61,7 +60,6 @@ class Session : public QObject {
   Q_PROPERTY(QString fixedFont READ fixedFont CONSTANT)
   Q_PROPERTY(bool nativeMenus READ nativeMenus CONSTANT)
   Q_PROPERTY(QVariantMap preferences READ preferences NOTIFY preferencesChanged)
-  Q_PROPERTY(bool english READ english CONSTANT)
   Q_PROPERTY(QString error READ error NOTIFY errorChanged)
   Q_PROPERTY(bool canConnect READ canConnect CONSTANT)
   Q_PROPERTY(QString revision READ revision NOTIFY runChanged)
@@ -71,6 +69,8 @@ class Session : public QObject {
   Q_PROPERTY(qint64 startTime MEMBER start_ NOTIFY runChanged)
   Q_PROPERTY(qint64 endTime MEMBER end_ NOTIFY runChanged)
   Q_PROPERTY(bool active READ active NOTIFY runChanged)
+  Q_PROPERTY(bool partialRun MEMBER partial_run_ NOTIFY runChanged)
+  Q_PROPERTY(bool usesPartialResult MEMBER uses_partial_result_ NOTIFY runChanged)
   Q_PROPERTY(QVariantMap counts READ counts NOTIFY runChanged)
   Q_PROPERTY(QVariantMap activity READ activity NOTIFY runChanged)
 
@@ -79,17 +79,13 @@ class Session : public QObject {
   explicit Session(bool english, Mode mode = Mode::Test);
   static QString preferredLanguage();
   QUrl reportView() const;
-  DesktopChannel* accounts() { return &accounts_; }
   DesktopChannel* decisions() { return &decisions_; }
-  Q_INVOKABLE void observeAccounts();
   Q_INVOKABLE void observeDecisions();
-  Q_INVOKABLE QString generationRequest(const QStringList& ids,
-                                        bool comments) const;
+  Q_INVOKABLE QString handoffPrompt(const QStringList& ids, bool comments) const;
   Q_INVOKABLE QStringList groupIds() const;
   auto preferences() const -> QVariantMap { return preferences_; }
   Q_INVOKABLE QString shortcut(int key, int modifiers) const;
   Q_INVOKABLE void prefer(const QString& name, const QVariant& value);
-  auto english() const -> bool { return english_; }
   auto fixedFont() const -> QString {
     return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
   }
@@ -175,13 +171,14 @@ class Session : public QObject {
   void status();
   void updateRun(const QJsonObject& run, const QJsonObject& reply);
 
-  DesktopChannel accounts_, decisions_;
+  DesktopChannel decisions_;
   QJsonObject translations_;
   QDir root_;
   QStringList path_;
   QString project_, error_;
   QVariantMap graph_;
   QString cli_, revision_, run_id_, state_;
+  bool partial_run_ = false, uses_partial_result_ = false;
   QVariantMap activity_, counts_;
   QProcess process_;
   QTimer poll_;

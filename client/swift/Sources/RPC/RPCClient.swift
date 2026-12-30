@@ -10,12 +10,6 @@ public typealias FailureKind = Tsugumi_Data_FailureKind
 extension Tsugumi_Data_FailureKind: @unchecked Sendable {}
 extension Tsugumi_Trace_Mode: @unchecked Sendable {}
 extension Tsugumi_Service_FailureCode: @unchecked Sendable {}
-extension Tsugumi_Service_ModelPurpose: @unchecked Sendable, Codable {}
-extension Tsugumi_Service_ProviderId: @unchecked Sendable, Codable {}
-extension Tsugumi_Agent_ConversationRole: @unchecked Sendable {}
-extension Tsugumi_Agent_ChatRowKind: @unchecked Sendable {}
-extension Tsugumi_Agent_ChatRowState: @unchecked Sendable {}
-extension Tsugumi_Agent_Role: @unchecked Sendable {}
 extension Tsugumi_Host_EnvironmentStage: @unchecked Sendable {}
 
 /// A structured failure returned by tsugumid (never matched by its text).

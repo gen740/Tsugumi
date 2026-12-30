@@ -499,16 +499,26 @@ struct CardSettingsEditor: View {
     case .code: return CardEditorCategory.allCases
     case .draft, .invalid: return [.general, .notes]
     case .subgraph, .checkpoint: return [.general, .ports, .executions, .notes]
-    default: return [.general, .ports, .log, .executions, .artifacts, .notes]
+    default: return [.general, .ports, .executions, .log, .artifacts, .notes]
     }
   }
 
   private func content(_ m: CardEditorModel) -> some View {
-    HStack(spacing: 0) {
-      SettingsSidebar(items: categories(m), selection: Binding(get: { m.category }, set: { m.category = $0 }),
-                      title: \.title, symbol: \.symbol, width: 160)
+    let options = categories(m)
+    let pages = options.filter { $0.section == m.category.section }
+    return HStack(spacing: 0) {
+      SettingsSidebar(items: options.filter { $0.section == $0 },
+                      selection: Binding(get: { m.category.section }, set: { m.category = $0 }),
+                      title: \.sectionTitle, symbol: \.symbol, width: 160)
       Divider()
       VStack(spacing: 0) {
+        if pages.count > 1 {
+          Picker(m.category.section.sectionTitle, selection: Binding(get: { m.category }, set: { m.category = $0 })) {
+            ForEach(pages) { page in Text(page.title).tag(page) }
+          }
+          .labelsHidden().pickerStyle(.segmented).fixedSize().padding(8)
+          Divider()
+        }
         // The preview belongs to General; editors, ports and history use the whole height.
         if m.category == .general {
           CardPreview(session: session, model: m)
@@ -523,7 +533,7 @@ struct CardSettingsEditor: View {
           case .log: CardLogView(session: session, model: m)
           case .dependencies: DependenciesCategory(model: m)
           case .executions: CardExecutionView(session: session, model: m)
-          case .artifacts: CardArtifactsView(session: session, cardKey: ref.card)
+          case .artifacts: CardArtifactsView(session: session, cardKey: m.cardKey, model: m)
           case .notes: CommentsCategory(session: m.session, card: m.cardKey)
           }
         }
@@ -1270,7 +1280,7 @@ private struct CommentsCategory: View {
     let resolved = comments.filter(\.resolved)
     ScrollView {
       VStack(alignment: .leading, spacing: 8) {
-        Text("この Card をどう変えたいかを書きます。Canvas の「コメントから生成」で Agent が従います（_comments.json に保存され、版の履歴に残ります）。")
+        Text("この Card をどう変えたいかを書きます。コメントは _comments.json に保存され、版の履歴に残ります。Canvas から外部クライアント向けの依頼を作れます。")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         TextField("例: y 軸を対数にしてください", text: $text, axis: .vertical)
           .lineLimit(3...8).textFieldStyle(.roundedBorder)

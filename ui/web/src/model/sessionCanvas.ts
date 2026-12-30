@@ -7,7 +7,7 @@ import { JUNCTION_INPUTS, junctionPlace, type JunctionPlace } from './junctions'
 import { H, sceneRequest } from '../wire/hostLayout'
 import { arr, dbl, get, isObj, J, obj, real, str } from '../../shared/json'
 import { D } from '../wire/rpc'
-import { CardGeometry, CardNodeData, orderedPorts, PortData, Pt, snapToGrid } from './canvasKit'
+import { CardGeometry, CardNodeData, currentStage, orderedPorts, PortData, Pt, snapToGrid, stageOfPhase, Stage, STAGE_INFO } from './canvasKit'
 import type { LayoutBar, LayoutScene } from '../../shared/layoutScene'
 import { type CardKey, key, path, portTypeName } from './documentValues'
 import { noteRect } from './noteGeometry'
@@ -255,14 +255,22 @@ export abstract class SessionCanvas extends SessionRuns {
       recorded: this.recordedPort(k, port.name, output),
     }))
     const editing = kind === 'draft' && this.inlineDraft?.card === k
+    const stage = empty ? undefined : this.stageProgress(k)
     const pending = state?.executionState === D.RemoteExecutionState.queued || state?.executionState === D.RemoteExecutionState.disconnected ||
       state?.executionState === D.RemoteExecutionState.cancelling ? remoteExecutionLabel(state.executionState) : undefined
+    const phase = state && (state.state === D.CardState.running || state.state === D.CardState.preparing) ? stageOfPhase(state.phase) : undefined
+    const detail = state?.transfer ?? executionActivityText(state)?.short ?? pending
+    const shown = currentStage(stage)?.stage
+    const activity = detail ?? (phase === Stage.prepare ? L('実行環境を準備中')
+      : phase === Stage.evaluate ? L('Nix を評価中') : phase === Stage.build || shown === Stage.build ? L('ビルド中')
+      : phase !== undefined ? STAGE_INFO[phase].active : undefined)
     return {
       title: title?.trim() ? title : this.displayName(k), kind, runMark: state || batch ? runMark(this.runStatus) : undefined, symbol: cardIcon(kind, str(get(def, 'symbol'))), summary: summary || undefined,
       inputs: visualPorts(ports.inputs, false), outputs: visualPorts(opts.outputs ?? ports.outputs, true),
       result: !state && kind !== 'draft' && this.waitsOnDraft(k, opts.waiting) ? L('Draft のため実行しない') : undefined,
-      activity: state?.transfer ?? executionActivityText(state)?.short ?? pending,
-      state: kind === 'subgraph' ? this.compositeState(k) : this.canvasCardState(k), stage: empty ? undefined : this.stageProgress(k), executionList,
+      reusedOutput: !!state?.reusedRun,
+      activity,
+      state: kind === 'subgraph' ? this.compositeState(k) : this.canvasCardState(k), stage, executionList,
       invocation: empty ? 0n : state?.invocation ?? 0n, runContinues: this.runActive,
       failure: state && (state.state === D.CardState.failed || state.state === D.CardState.blocked) ? state.failure ?? cardState(state.state).label : undefined,
       notStarted: state?.state === D.CardState.failed ? state.notStarted : undefined,

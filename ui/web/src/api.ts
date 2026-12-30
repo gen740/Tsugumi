@@ -1,8 +1,6 @@
-import { modelErrorMessage } from './i18n'
+import { hostErrorMessage } from './i18n'
 import { pageRoutes, RouteError } from './host/routes'
 import type { FailureCode } from '../shared/gen/tsugumi/service/failure-code'
-import { DecisionState } from '../shared/gen/tsugumi/agent/decision-state'
-import { EventKind } from '../shared/gen/tsugumi/agent/event-kind'
 export { RouteError }
 // Calls to hostd (files, processes, the Agent), assembled in the page.
 
@@ -16,22 +14,22 @@ const local = () => (routes ??= pageRoutes((v) => {
 /** What answers api() and feeds onServerEvent: the page's routes, or a
  *  test double (tests/fetchTransport.ts). */
 export interface ApiTransport {
-  call(path: string, body: unknown, signal?: AbortSignal): Promise<unknown>
+  call(path: string, body: unknown): Promise<unknown>
   start(emit: (v: unknown) => void): void
 }
 let transport: ApiTransport | undefined
 export function useApiTransport(t: ApiTransport) { transport = t }
 
-export async function api<T = any>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T = any>(path: string, body?: unknown): Promise<T> {
   let v: any
   try {
-    v = transport ? await transport.call(path, body, signal) : await local().call(body === undefined ? 'GET' : 'POST', path, body, signal)
+    v = transport ? await transport.call(path, body) : await local().call(body === undefined ? 'GET' : 'POST', path, body)
   } catch (e) {
-    if (e instanceof RouteError) throw new RouteError(e.status, modelErrorMessage(e.message, e.code), e.code)
-    if (transport && e instanceof Error) throw new Error(modelErrorMessage(e.message, (e as { code?: FailureCode }).code))
+    if (e instanceof RouteError) throw new RouteError(e.status, hostErrorMessage(e.message, e.code), e.code)
+    if (transport && e instanceof Error) throw new Error(hostErrorMessage(e.message, (e as { code?: FailureCode }).code))
     throw e
   }
-  if (path === '/api/settings' && body !== undefined) emit({ type: 'settingsChanged', provider: v.chatProvider })
+  if (path === '/api/settings' && body !== undefined) emit({ type: 'settingsChanged' })
   return v as T
 }
 
@@ -47,7 +45,7 @@ const report = (project?: string) => (transport
   ? transport.call('/api/page', { project, detached: detached() })
   : local().core.user.call('HostPageRequest', { project, detached: detached() })).catch(() => {})
 
-/** Tells hostd what this page shows now (it picks a free page for Claude Code's projects). */
+/** Tells hostd what this page shows now (it picks a free page for projects opened through MCP). */
 export function reportPageProject(project?: string) {
   reported = project
   void report(project)
@@ -61,22 +59,10 @@ export async function closePageProject(_project: string) {
   return { ok: true }
 }
 
-/** Claude Code waits for the person's decision, now or since before this page
- *  opened: the page on its project shows it. */
-async function showExternalDecisions() {
-  try {
-    const list = await local().core.user.call<{ decisions: { id: string; state: DecisionState; conversation_id: string; project_path?: string; asked: string[]; call_id?: string }[] }>('DecisionListRequest', { pending_only: true })
-    for (const r of list.decisions)
-      if (r.state === DecisionState.pending && r.conversation_id.startsWith('external-') && r.project_path)
-        emit({ type: 'chat', project: r.project_path, session: 'external',
-          event: { kind: EventKind.decision, id: r.id, asked: r.asked, call_id: r.call_id, from: 'Claude Code' } })
-  } catch { /* the next change reads it again */ }
-}
-
 /** The guide's progress is the same on every page of this origin. */
 let guideChannel: BroadcastChannel | undefined
 
-/** Events of hostd and this page: page routing, settings, the guide, Claude Code's decisions. */
+/** Events of hostd and this page: page routing, settings, the guide, MCP activity. */
 export function onServerEvent(fn: Listener): () => void {
   listeners.add(fn)
   if (!started && transport) {
@@ -90,7 +76,7 @@ export function onServerEvent(fn: Listener): () => void {
     core.observeHost(({ type, value }) => {
       if (type === 'PageShow') emit({ type: 'agentOpen', project: value.project })
       else if (type === 'PageClosed') emit({ type: 'projectClosed', project: value.project })
-      else if (type === 'ConversationChanged' && String(value.conversation_id ?? '').startsWith('external-')) void showExternalDecisions()
+      else if (type === 'ConversationChanged') emit({ type: 'mcpChanged', id: value.conversation_id, answered: value.answeredDecision })
       else if (type === 'Disconnected') {
         lost = true
         // Events sent while the socket was down are lost: once it is back,
@@ -109,7 +95,7 @@ export function onServerEvent(fn: Listener): () => void {
       guideChannel = new BroadcastChannel('tsugumi.guide')
       guideChannel.onmessage = (m) => emit(m.data)
     }
-    void core.connectHost().then(() => { void showExternalDecisions(); return report(reported) }).catch(() => {})
+    void core.connectHost().then(() => report(reported)).catch(() => {})
   }
   return () => listeners.delete(fn)
 }
@@ -146,10 +132,8 @@ export interface Status {
   launchProject: string | null
   /** Cards can use folders of this host at /host/<name>. */
   hostFolders: boolean
-  /** The nixpkgs this Tsugumi builds with (new projects are pinned to it). */
+  /** Paths excluded from external agents by default. */
   agentExclude: string[]
-  chatAvailable: boolean
-  chatError: string | null
 }
 
 export interface FolderListing {

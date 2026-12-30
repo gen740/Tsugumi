@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Host-owned trust shared by every UI and Agent conversation on this machine.
+/// Host-owned trust shared by every UI and MCP client on this machine.
 struct TrustedFoldersSettings: View {
   @HostStorage("agent.trustedFolders") private var folders: [String] = []
   @State private var settings = CorePreferences.shared

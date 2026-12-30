@@ -68,7 +68,7 @@ extension ProjectSession {
     viewEventsTask?.cancel()
     viewEventsTask = nil
     startTask?.cancel()
-    attachmentTask?.cancel()
+    mcp.stop()
     listenTask?.cancel()
     listenTask = nil
     reconnectTask?.cancel()
@@ -90,13 +90,13 @@ extension ProjectSession {
     environment = .stopped
   }
 
-  private func connect(endpoint: Endpoint? = nil, action: Tsugumi_Host_EnvironmentAction = .start) async {
+  private func connect(action: Tsugumi_Host_EnvironmentAction = .start) async {
     guard !closed else { return }
     connectionMessage = nil
     do {
       try await refreshProjectTrust()
       let ep: Endpoint
-      if let o = endpoint ?? endpointOverride {
+      if let o = endpointOverride {
         ep = o
       } else {
         ep = try await environments.start(identity, action: action)
@@ -118,6 +118,7 @@ extension ProjectSession {
       if Task.isCancelled || closed { await c.close(); return }
       client = c
       receiveProjectSnapshot(opened.snapshot, projectId: ep.projectId)
+      if endpointOverride == nil { mcp.observe(project: ep.projectId, session: self) }
       if let path = opened.movedState, !path.isEmpty {
         notice = .info(String(localized: "古い保存データを「\(path)」に退避しました。不要になったら削除できます。"))
       }
@@ -169,7 +170,7 @@ extension ProjectSession {
   /// checked against the revision it was based on, so a change made
   /// elsewhere meanwhile is a conflict, never overwritten).
   func reconnect() {
-    guard !closed, attachmentTask == nil, reconnectTask == nil else { return }
+    guard !closed, reconnectTask == nil else { return }
     environment = .reconnecting
     listenTask?.cancel()
     reconnectTask = Task {
@@ -178,7 +179,7 @@ extension ProjectSession {
       client = nil
       setConnected(false)
       // Hostd's Start waits for the current environment transition, including
-      // a guest restart caused by another chat or client.
+      // a guest restart caused by another client.
       if Task.isCancelled { return }
       await connect()
       if connected || Task.isCancelled { return }
@@ -189,53 +190,6 @@ extension ProjectSession {
       // A completed host start/connection failure remains explicitly retryable.
       environment = .failed(message: String(localized: "tsugumid に再接続できませんでした") + (connectionMessage.map { ": \($0)" } ?? ""), log: "",
                             recovery: String(localized: "「再試行」で接続し直します。未保存の変更は保持しています。"))
-    }
-  }
-
-  /// Hostd owns sharing, restart, readiness and registration. Suspend the old
-  /// listener before asking, then open this view on the returned new endpoint.
-  func attachFolders(_ paths: [String]) async throws -> [(folder: String, resource: String)] {
-    // Several chats/windows share this session; each opens it only after the
-    // preceding attachment has finished reconnecting its view.
-    let previous = attachmentTask
-    let id = UUID()
-    let task = Task {
-      if let previous { _ = try? await previous.value }
-      guard !closed else { throw RPCError.disconnected }
-      return try await performAttachFolders(paths)
-    }
-    attachmentID = id
-    attachmentTask = task
-    defer { if attachmentID == id { attachmentTask = nil; attachmentID = nil } }
-    return try await task.value
-  }
-
-  private func performAttachFolders(_ paths: [String]) async throws -> [(folder: String, resource: String)] {
-    restartingEnvironment = true
-    defer { restartingEnvironment = false }
-    listenTask?.cancel()
-    let reconnecting = reconnectTask
-    reconnecting?.cancel()
-    await reconnecting?.value
-    reconnectTask = nil
-    await client?.close()
-    client = nil
-    setConnected(false)
-    environment = .starting(.connecting)
-    var registered: [(folder: String, resource: String)]?
-    do {
-      let (endpoint, folders) = try await environments.attachFolders(identity, paths)
-      registered = folders
-      await connect(endpoint: endpoint)
-      guard connected else { throw RPCError.disconnected }
-      return folders
-    } catch {
-      // Recover this view after either a host rollback or a transient failure
-      // to reach its ready endpoint. A completed registration stays successful
-      // when the replacement connection has recovered.
-      if !connected { await connect() }
-      if connected, let registered { return registered }
-      throw error
     }
   }
 

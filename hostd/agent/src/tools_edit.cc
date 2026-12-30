@@ -322,7 +322,7 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
     auto use_inspection = [&](const host::SaveBase& base) {
       if (policy) return;
       policy = ExclusionsFor(project, base);
-      if (boundary && boundary->scoped())
+      if (boundary)
         read = HelperReader(project, stop, {}, &base);
     };
     host::OperationContext context;
@@ -332,7 +332,7 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
       use_inspection(base);
       policy->Check(path);
       if (std::filesystem::path(path).is_absolute()) return;
-      if (!boundary || !boundary->scoped()) return;
+      if (!boundary) return;
       // Project documents are read by the host only; the expanded graph diff is
       // checked below. Source and definition reads require the exact read set.
       if (path == "tsugumi.json" ||
@@ -347,10 +347,6 @@ auto Tools::EditProjectTool(const std::string& project, const ToolCall& call,
             input, stop, [&](const auto& path) { excluded.Check(path); });
       };
     context.authorize = [&](host::SavePlan& plan, const host::SaveBase& base) {
-      {
-        std::lock_guard lock(mutex);
-        if (boundary) RequireHelperPermission(*boundary);
-      }
       if (expected_rev) {
         // The selection is checked against the revision the caller read, in
         // the same inspection the save is based on.

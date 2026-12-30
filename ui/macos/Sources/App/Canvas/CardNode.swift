@@ -244,6 +244,7 @@ extension ProjectSession {
       activity: activity,
       state: pending != nil ? .preparing : (kind == .subgraph ? compositeState(k) : canvasCardState(k)), executionList: executionList, stage: progress,
       invocation: empty ? 0 : state?.invocation ?? 0, runContinues: runActive, runMark: (state != nil || batch != nil ? runMark(runStatus) : nil),
+      reusedOutput: state?.reusedRun?.isEmpty == false,
       failure: state.flatMap { $0.state == .failed || $0.state == .blocked ? ($0.failure ?? $0.state.label) : nil },
       notStarted: state.flatMap { $0.state == .failed ? $0.notStarted : nil },
       // The core's clock, on this Mac's.

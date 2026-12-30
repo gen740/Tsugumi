@@ -1,11 +1,11 @@
 # Usage
 
 You do not need to read this first. Open a demo and **let the thrush point out where to run it, view its results and try a parameter change**.
-If something is unclear, ask in the chat on the right. The Agent knows the open project and the operations on screen.
+For help with your own project, connect an [external Agent](#working-with-the-agent) over MCP.
 
 ## The first five minutes
 
-The steps are in the README's [First steps](../README.md#first-steps). The first time you open the app, after entering an API key (which you can skip), the thrush in the bottom right asks "What would you like to do?" and takes you to a demo chosen by field or from the Drafts.
+See [First steps](../README.md#first-steps). Open a writable copy of a demo to try it. The scripted guide runs locally.
 
 ## Following an experiment on screen
 
@@ -20,7 +20,7 @@ Switch to the deep observation ObsID 114 (50 ks, about 15 million photons in the
 A sticky note states the aim of the analysis. Two branches leave the `start` Trigger. `load` pins the observation and `ciao` supplies the analysis tool. They meet at `bands`, which feeds `rgb` and `spectrum`.
 When it runs, each Card shows its progress on the Canvas, and the table of photon counts per band, the RGB image and the spectrum appear in the Cards' views as they are made.
 The spectrum shows that the green band (1.65–2.25 keV) contains exactly the Si line, while S, Ar, Ca and Fe fall in blue. What the colours of the image mean can be checked on the same screen.
-From the chat on the right you can ask the Agent to implement or change things.
+An external Agent connected to the same project can implement a change while you inspect it on the Canvas.
 
 ### Reading the code and trying other conditions
 
@@ -46,7 +46,7 @@ Most of the time you handle it as a single Card; when you want to check, you can
 
 ### Letting the thrush show you around
 
-In a project, the chat is the thrush. Write `$demo` and it flies around the screen, pointing at Cards, the start Card's run button and a Card's settings, and explains one step at a time with choices to pick from ([Working with the Agent](#working-with-the-agent)). It needs an OpenAI or Anthropic API key, or a ChatGPT plan; without a key, Data to report has a fixed script.
+On macOS, choose **Show Demo Guide** from the Project menu in a demo project. Start the tour to see which Card runs the Workflow and where to inspect the results.
 
 <a href="https://gen740.github.io/Tsugumi/#demo-casa"><img src="assets/casa-guide.svg" alt="The thrush flying to the spectrum Card and explaining it in a speech bubble with choices" width="100%"></a>
 
@@ -54,18 +54,24 @@ In a project, the chat is the thrush. Write `$demo` and it flies around the scre
 
 Choose **New Project** on Home and select a destination. A new folder is created if it does not exist; an existing folder must be completely empty, including hidden files. A non-empty folder is refused without overwriting its contents. Folder names cannot be empty, `.` or `..`, contain separators, control characters or `< > : " | ? *`, start or end with a space, or end with a dot.
 
-**Open a Copy** on a bundled demo and **Duplicate Project** make writable copies of saved files. Copies omit `.tsugumi` run history, Agent conversations and state, `.git` repository identity and symbolic links; they start as independent projects.
+**Open a Copy** on a bundled demo and **Duplicate Project** make writable copies of saved files. Copies omit `.tsugumi` run history, local state, `.git` repository identity and symbolic links; they start as independent projects.
 
 A project made before the run settings became required does not open: the page says which settings its `tsugumi.json` leaves out. **Add Run Settings and Open** (**実行の設定を追加して開く**) writes them into that file at a new project's values and opens the project; check them in Project Settings. Nothing is written until you press it ([Project files](Reference.md)).
 
 ## The screen
 
+The Canvas opens with both side panels closed. At the top level, click the project name to show the sidebar. The sidebar button also works inside a nested Workflow. Open MCP activity to follow external tools.
+
+A hollow circle means a Code Card has yet to run. A checkmark means it succeeded. A return arrow with **Reused output** means the Card took its output from a previous run. The run clock shows Experiment Mode and actual reuse separately. A cached build alone does not count as reusing a Card’s output.
+
+Hover over a Code Card or select it to see its port names, status and three stages (build, run and validation). Names stay visible on sides with multiple ports. Selecting a Card highlights its connections. During execution, the Card shows the current stage. A failed Card keeps its error visible while downstream Cards show **Blocked upstream**.
+
 | Where | What is there |
 | --- | --- |
 | Centre (Canvas) | Cards, wires and notes |
-| Right (chat) | Requests and questions to the Agent (the thrush) |
+| MCP activity | Recent external operations and their outcomes |
 | Left (sidebar) | The hierarchy of Workflows and the list of Cards |
-| Bottom (panel) | The run's state, logs and the timeline |
+| Bottom (panel) | Timeline, logs, artifacts and the project terminal |
 
 ## Operations you use most
 
@@ -77,7 +83,7 @@ A project made before the run settings became required does not open: the page s
 | Connect | Drag from an output port or a Draft’s outgoing edge; drop on an input port or anywhere on a Draft |
 | See or fix what is inside a Card | `s`, or "Settings" in the context menu (source, ports, Nix definition, run history) |
 | Explore using recorded outputs | Click the workflow icon beside the run clock to enter **Experiment Mode**, then start the workflow |
-| Leave implementation to the Agent | "Generate Cards", at the top right when there are Drafts |
+| Ask an external Agent to implement Drafts | Preview the request, then copy it or notify an MCP client |
 | Go inside a child Workflow | Double-click |
 | Move and zoom | Drag to pan; pinch or `⌘` + scroll to zoom |
 | Duplicate, select a range | `c`; `Shift` + drag |
@@ -109,7 +115,7 @@ To confirm the result, click the flask to return to normal mode and run the work
 
 You can keep editing while a run is in progress. The run keeps the revision it started with, and the run control shows **Running rev N (edits apply to the next run)** once a later revision is saved. Files of a Card the run has yet to evaluate stay as they are until it ends: a save that changes them is refused with that reason.
 
-Use the bottom **Timeline** to see which steps ran. Select a Card there to inspect its log, or open **Card settings → Run History** to choose an earlier invocation. [Run history](RunHistory.md)
+Click the run clock to open the results panel. The **Timeline** shows which steps ran. Select a bar to inspect the log for that invocation, or open **Card settings → Run results → Run History** to choose an earlier invocation. [Run history](RunHistory.md)
 
 A thick wire carries a batch of values. Its count shows how many items are in that batch. Connect it to a Collect Card to pass one `Collected` list to the next step. [Run lists and Collect](design/Workflow.md#run-lists-and-collect)
 
@@ -148,7 +154,7 @@ On Mac, the app and the installed browser command use the project's environment 
 - Make your first Card yourself: [Your first Card](CardGuide.md)
 - What each demo does and what you can try: [The bundled demos](Demos.md)
 - How the screen is organised, and the settings: [The screen](#the-screen)
-- Installation, and how API keys are handled: [Installation and development builds](INSTALL.md), [What is sent to the model](design/security.md#what-is-sent-to-the-model)
+- [Installation](INSTALL.md) and [what an external Agent can read](design/security.md#what-is-sent-to-the-model)
 
 ## Manage build cache space
 
@@ -160,7 +166,7 @@ Run scratch needs no cleanup: the runtime erases each invocation's scratch when 
 
 ## Card settings and app settings
 
-Card names appear on the Canvas and in lists, history and chat references. Editing the display name writes `title` in the Card's README. Tools, file paths and connections identify the Card by its id. The UI shows that id if the README cannot be read.
+Card names appear on the Canvas and in lists, history and MCP activity. Editing the display name writes `title` in the Card's README. Tools, file paths and connections identify the Card by its id. The UI shows that id if the README cannot be read.
 
 Open a Card's settings to edit its working copy, then choose **Apply**. A parameter edit rewrites its current literal in `params.nix` and preserves the surrounding source. Settings JSON, Card settings and project settings use the same revision check. Inline value edits use the revision at which editing began; leaving an unchanged value does not save it. Text entered while Apply or Save is pending stays unapplied after the submitted text is saved. If another save conflicts, choose **Overwrite** or **Keep edits and reload**; the latter keeps your previous text available to reapply. Tabs include Source, Ports, Comments, Nix Definition, Run History and Artifacts; the available tabs depend on the Card's kind. Run history and artifacts remain readable while running, but changes to Cards and closing a running project are blocked.
 
@@ -172,7 +178,7 @@ Use the app settings for language, appearance, model connections, Skills and sho
 
 The Mac app shows one project or Home per window. **⌘⇧N** adds a Home window; **⌘N**, **⌘O**, demos and duplicates open in a new window. Opening an already open project brings its window forward. **⌘W** saves and closes that project; **⌘Q** checks unsaved changes across windows. The shared VM supports up to 16 open projects.
 
-Closing a project window leaves its execution environment resident. Stop it explicitly through the environment controls when it should end. Workflows, history, chats and selections are separate; API keys, app settings and the shared VM/store are shared. The Web UI uses [one project per browser tab](WebUI.md#several-projects). Several UI connections can open the same project and present the same live Card view.
+Closing a project window leaves its execution environment resident. Stop it explicitly through the environment controls when it should end. Each project has its own Workflow, history and selection. Projects share app settings, the VM and its store. The Web UI uses [one project per browser tab](WebUI.md#several-projects). Several UI connections can open the same project and present the same live Card view.
 
 ## Working with the Agent
 
@@ -182,29 +188,15 @@ Use `project_copy` to copy a bundled demo Card with `source: "demo"`, a language
 
 Drafts have no ports; any number of wires can attach to the Card itself. To implement one by hand, choose **Implement Draft by hand** in Card settings → General, then specify every real endpoint under **Ports → Rebind wires** and Apply. Even a single candidate must be stated. The definition and all endpoint choices are saved together.
 
-To implement a plan, describe Drafts, connect their wires and choose **Generate Cards**. Review the saved source and each Card's run record. On failure or cancellation, completed saves remain; the save in progress is not applied. Saves widening permissions require [approval](design/security.md#the-agents-permission-boundary).
+Connect [Codex](codex.md), [Claude Code](claude-code.md) or another MCP client and open the same project there.
 
-To request a change, open **Comments…** on a Card (or its badge), write the request and choose **Generate from comments**. Selected Cards with open comments take precedence; otherwise the button uses all open comments at the current level. Resolved comments are folded and can be reopened. The save row and [version history](Versions.md#comments) show who changed them.
-
-Send **$demo** in a project's chat for a short tour: run, open the result, and optionally change a parameter, Apply and run again. You can also rerun with unchanged settings to explore reproducibility. The thrush points at controls and result locations; you read and judge the results, without a checklist to confirm. An action runs only when you press its button. **⌥⌘J** opens or closes the chat. Ask for more detail in the ordinary chat.
+- For new Cards, describe the steps in Drafts and connect them. For changes to existing Cards, leave comments and select the Cards you want to address.
+- Preview the request. Copy it into your client, or send a notification if the client listens for [MCP handoffs](design/Agent.md#generating-cards-from-drafts). A registration confirms that the host recorded the request. It does not confirm that anyone picked it up.
+- Review saved changes and their Run records. Saves widening permissions require [approval](design/security.md#the-agents-permission-boundary). You can see pending requests even when MCP activity is closed.
 
 ### Agent activity
 
-The Canvas bird and its speech bubble show current work. File and patch previews remain marked **Not saved** until the save succeeds. On Mac, choose a thrush, a dot or nothing under **Appearance → The Agent at work**.
-
-Turn on **Draw thoughts** below the chat input for model-written activity summaries. It asks for consent and shows separate token usage; turning it off restores the activity line. Review actual saved files and results before judging progress.
-
-### Skills and conversations
-
-Add Skill folders in settings or keep Skills under the project's `skills/`; call one with **$name**. Use the conversation list to open or compact a conversation. **Web search** under **API** is on by default; turn it off when the provider should receive no search terms. [Search and privacy](design/security.md#web-search)
-
-Project conversations are saved in `.tsugumi/sessions/`, one readable JSONL file per conversation, outside git, alongside the project's run records. Copy the whole project folder, including `.tsugumi/`, to keep what the Agent said and did and the records linked in its replies. Stop the Agent service before copying. Home conversations stay on the host. API keys, provider settings and access grants stay on the host too: approve project and attached-folder access again on another machine. The Mac app, Web UI and plugin use the same Agent service. Open a copied project to see its saved chats in the conversation list. Deleting a conversation removes it from its project. Resetting host state keeps project conversations. [Storage and deletion](design/security.md#8-where-data-is-kept-and-how-to-delete-it)
-
-One host service at a time can open a project's conversations. If another host service has them open, the chat shows its application name and process ID (PID) when it can verify them. Quit the indicated host service and click **Reload** (`再読込`) to open the conversations here. On a Mac, you can find the host process by its PID in Activity Monitor. Host services can keep running after their browser tab or last project window closes.
-
-When a run the Agent started in a conversation ends after its answer, the conversation continues on its own once, with a note row such as **Run b8f65325 ended (failed) — continuing**, so the Agent can look at the outcome. This does not happen after you wrote another message or stopped the answer (**Continue** stays yours), and it waits while a turn is still running. Turn it off for a conversation with **Continue When a Run the Agent Started Ends** in the chat's **⋯** menu.
-
-An interrupted conversation stays interrupted when opened, refreshed, reconnected or after a service restart. The chat shows the operation recorded by the core at interruption (including the tool call and its arguments, when applicable). Choose **Resume** to continue, or send a new message. Resuming reconciles in-flight tool calls against their durable receipts; it does not blindly run them again. Work still running in the core can be observed from another window without resuming it.
+MCP activity lists recent tool calls. The external client manages its own conversations, model and credentials. Long-running experiments continue after a disconnect. Give the client the Run ID to inspect the outcome if it did not receive a completion event.
 
 ### Canvas presentation
 

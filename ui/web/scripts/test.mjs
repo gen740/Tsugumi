@@ -8,7 +8,7 @@ import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
 // The developer's own keys never reach a test host.
-for (const key of ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']) delete process.env[key]
+for (const key of Object.keys(process.env)) if (key.endsWith('_API_KEY')) delete process.env[key]
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tsugumi-behavior-'))

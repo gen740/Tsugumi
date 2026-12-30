@@ -177,12 +177,9 @@ struct Guide::State {
     const bool english = language == H::Language::En;
     const auto& script = english ? en : ja;
     using Kind = H::GuideInputKind;
-    using Note = H::GuideNote;
     using Run = Tsugumi::Data::RunState;
     if (e.kind == Kind::action_finished) return Show(session, p, script);
     bool present = false;
-    Note note = Note::none;
-    std::string asked;
     // What the client sees of the project: its latest run and that run's
     // state, or offline.
     const auto observed =
@@ -233,9 +230,7 @@ struct Guide::State {
       play(script.Demo(e.text) + "/pick");
     } else if (e.kind == Kind::resume && p.tour) {
       baseline();
-      note = Note::resume;
-      if (e.scripted)
-        play(p.step.starts_with(p.tour->demo + "/")
+      play(p.step.starts_with(p.tour->demo + "/")
                  ? p.step
                  : script.Start(p.tour->demo));
     } else if (e.kind == Kind::message) {
@@ -292,8 +287,7 @@ struct Guide::State {
       if (!p.tour->started && e.connected) {
         p.tour->started = true;
         baseline();
-        note = Note::start;
-        if (e.scripted) play(script.Start(p.tour->demo));
+        play(script.Start(p.tour->demo));
       } else {
         const auto& now = observed;
         const auto before = p.seen;
@@ -301,10 +295,8 @@ struct Guide::State {
           baseline();
         else if (before != now) {
           if (!e.connected) {
-            if (p.active) note = Note::disconnected;
             p.seen = now;
           } else if (before == "offline") {
-            if (p.active) note = Note::reconnected;
             baseline();
           } else if (e.active) {
             if (!p.finished.contains(e.run)) {
@@ -320,9 +312,8 @@ struct Guide::State {
                    (p.active || !before.starts_with(e.run + ":"))) {
             p.finished.insert(e.run);
             baseline();
-            note = Note::run;
             const auto current = script.steps.find(p.step);
-            if (e.scripted && current != script.steps.end() &&
+            if (current != script.steps.end() &&
                 !current->second.finished.empty())
               play(e.state == Run::succeeded ? current->second.finished
                                           : p.tour->demo + "/failed");
@@ -334,36 +325,10 @@ struct Guide::State {
                                std::string(H::EnumNameGuideInputKind(e.kind)));
     }
     ++p.revision;
-    if (present && e.scripted) p.answer_revision = p.revision;
+    if (present) p.answer_revision = p.revision;
     if (Persistent(p) != before_persistent) Save(session, p);
     auto out = Show(session, p, script);
-    out.present = present && e.scripted;
-    out.note = note;
-    // Display strings match the clients' run labels in both languages.
-    if (note == Note::start)
-      asked = english ? "Starting the tour of the demo “" + e.title + "”"
-                      : "デモ「" + e.title + "」の案内を始めます";
-    if (note == Note::resume)
-      asked = english ? "Continuing the demo tour" : "デモの案内を続けます";
-    if (note == Note::disconnected)
-      asked = english ? "Lost the connection to the environment"
-                      : "実行環境との接続が切れました";
-    if (note == Note::reconnected)
-      asked = english ? "Reconnected to the environment"
-                      : "実行環境に再接続しました";
-    if (note == Note::run) {
-      const std::map<Run, std::pair<std::string, std::string>> labels{
-          {Run::succeeded, {"成功", "Succeeded"}},
-          {Run::failed, {"失敗", "Failed"}},
-          {Run::cancelled, {"停止済み", "Stopped"}}};
-      const auto label =
-          labels.contains(e.state)
-              ? (english ? labels.at(e.state).second : labels.at(e.state).first)
-              : std::string(Tsugumi::Data::EnumNameRunState(e.state));
-      asked = english ? "The run ended (" + label + ")"
-                      : "実行が終わりました（" + label + "）";
-    }
-    out.asked = asked;
+    out.present = present;
     return out;
   }
 };

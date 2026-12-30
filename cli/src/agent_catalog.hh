@@ -12,8 +12,8 @@
 namespace tsugumi::cli {
 
 struct AgentOperation {
-  std::string tool;          // agent_conversation_list
-  std::string request;       // ConversationListRequest (the union member)
+  std::string tool;          // agent_decision_list
+  std::string request;       // DecisionListRequest (the union member)
   std::string description;
   std::string input_schema;  // JSON
 };

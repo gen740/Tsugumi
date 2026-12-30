@@ -278,7 +278,7 @@ def host(tmp_path, request):
                     if reply.valueType == ReplyPayload.Failure: return {"code": reply.value.code}
                     value = view(reply.value)
                     # An empty vector is absent from the unpacked reply.
-                    lists = {"HostRecentListRequest": "projects", "HostDemoListRequest": "demos", "ModelsListRequest": "models"}
+                    lists = {"HostRecentListRequest": "projects", "HostDemoListRequest": "demos"}
                     return value.get(lists[method], []) if method in lists else value
 
             yield call, source, state
@@ -294,12 +294,12 @@ def host(tmp_path, request):
 
 @pytest.mark.parametrize("host,database,affected,preserved", [
     (("host.sqlite", """
-        CREATE TABLE credentials(id TEXT PRIMARY KEY,json TEXT);
-        INSERT INTO credentials VALUES('id','fixture-private-value');
-        CREATE TABLE accounts(profile TEXT,id TEXT,record TEXT NOT NULL,PRIMARY KEY(profile,id));
+        CREATE TABLE secrets(id TEXT PRIMARY KEY,json TEXT);
+        INSERT INTO secrets VALUES('id','fixture-private-value');
+        CREATE TABLE folders(profile TEXT,id TEXT,record TEXT NOT NULL,PRIMARY KEY(profile,id));
         CREATE TABLE identifiers(scope TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(scope,id));
         INSERT INTO identifiers VALUES('kept','unchanged');
-    """), "host.sqlite", ["accounts", "credentials"], "identifiers"),
+    """), "host.sqlite", ["folders", "secrets"], "identifiers"),
     (("execution.sqlite", """
         CREATE TABLE services(id TEXT PRIMARY KEY,json TEXT);
         INSERT INTO services VALUES('id','fixture-private-value');
@@ -342,10 +342,10 @@ def test_old_state_requires_confirmation_and_preserves_other_tables(host, databa
             assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
 
 
-@pytest.mark.parametrize("host", [("host.sqlite", "CREATE TABLE credentials(json TEXT)")], indirect=True)
+@pytest.mark.parametrize("host", [("host.sqlite", "CREATE TABLE secrets(json TEXT)")], indirect=True)
 def test_host_can_quit_while_awaiting_a_reset(host):
     call, _, _ = host
-    assert call("SavedStateRequest") == {"database": "host.sqlite", "tables": ["credentials"]}
+    assert call("SavedStateRequest") == {"database": "host.sqlite", "tables": ["secrets"]}
 
 
 def test_failure_while_redacting_a_handler_error_still_replies(host):
@@ -353,7 +353,7 @@ def test_failure_while_redacting_a_handler_error_still_replies(host):
     call, _, state = host
     # Simulate a second exception after dispatch, during exception translation.
     with sqlite3.connect(state / "host.sqlite") as db:
-        db.execute("ALTER TABLE credentials RENAME COLUMN record TO json")
+        db.execute("ALTER TABLE secrets RENAME COLUMN id TO json")
     assert call("HostProjectInfoRequest", {"path": "relative"}) == {"code": FailureCode.internal_error}
     assert "code" not in call("HostActivityRequest")
 

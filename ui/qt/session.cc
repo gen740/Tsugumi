@@ -270,6 +270,8 @@ void Session::updateRun(const QJsonObject& run, const QJsonObject& reply) {
   end_ = run["ended_at"].toVariant().toLongLong();
   state_ = run["state"].toString();
   run_id_ = run["run_id"].toString();
+  partial_run_ = run["partial_run"].toBool();
+  uses_partial_result_ = run["uses_partial_result"].toBool();
   activity_.clear();
   counts_.clear();
   auto add = [&](const QJsonArray& list, bool active) {

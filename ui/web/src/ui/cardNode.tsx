@@ -2,7 +2,7 @@
 // player, at the screen scale `zoom`:
 // fonts and spacing are multiplied by the zoom, so text stays sharp at any
 // zoom and the hit areas are the geometry's. Also the wire layer.
-import { CSSProperties, useEffect, useState } from 'react'
+import { CSSProperties } from 'react'
 import {
   CardGeometry, CardNodeData, notRunStages, Pt, Rect, STAGE_INFO,
   markedStages, StageProgress,
@@ -18,22 +18,11 @@ import { CardStateMark, SECTION_STATUS_LABEL, sectionStatus, StageDot } from './
 import { permissionInfo } from '../model/permissions'
 import { L } from '../i18n'
 import { colorVar } from './dom/stage'
-import { cardAppearance, portLabel, checkpointMark, runText, statusLine, portHelp, stageHelp, GEAR_PATH, wireStrokes, WIRE_DOT, WIRE_DOT_MIN, WIRE_DOT_SELECTED } from './dom/cardVisuals'
+import { cardAppearance, faceDisplay, portLabel, checkpointMark, runText, statusLine, portHelp, stageHelp, GEAR_PATH, wireStrokes, WIRE_DOT, WIRE_DOT_MIN, WIRE_DOT_SELECTED } from './dom/cardVisuals'
 
 export { StageDot }
 export { checkpointMark, gridStyle, runText, idleText, statusLine, type StatusLine } from './dom/cardVisuals'
 export { drive } from './dom/gestures'
-
-/** Now, again every 30 seconds while `on` (for "3 min ago"). */
-function useNow(on: boolean): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!on) return
-    const t = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(t)
-  }, [on])
-  return on ? now : Date.now()
-}
 
 // ---- Card view -----------------------------------------------------------------------
 
@@ -80,7 +69,7 @@ export function CardNodeView(p: CardNodeProps) {
   const draft = data.kind === 'draft'
   const w = s(g.size.width), h = s(g.size.height)
   return (
-    <div className={`cv-card ${p.className ?? ''}`} style={{ width: w, height: h, ...p.style }} data-guide={p.guide} role="group" aria-label={label}
+    <div className={`cv-card ${selected ? 'selected ' : ''}${p.className ?? ''}`} style={{ width: w, height: h, ...p.style }} data-guide={p.guide} role="group" aria-label={label}
       onPointerDown={p.onPointerDown} onDoubleClick={p.onDoubleClick} onContextMenu={p.onContextMenu}>
       <svg className="cv-card-fill" width={w} height={h}>
         <path d={outline} fill={fill} style={{ filter: `drop-shadow(0 1px ${selected ? 4 : 1.5}px rgba(0,0,0,${selected ? 0.2 : 0.07}))` }} />
@@ -168,9 +157,10 @@ function CardFace({ p, g, marks }: { p: CardNodeProps; g: CardGeometry; marks: J
   const z = p.zoom ?? 1
   const s = (v: number) => v * z
   const font = (size: number) => size * z
-  const line = statusLine(data, useNow(data.state === D.CardState.succeeded))
+  const line = statusLine(data)
+  const { compact, stages, mark, color } = faceDisplay(data)
   return (
-    <div className="cv-face" style={{ height: s(CardGeometry.face), padding: `0 ${s(9)}px 0 ${s(10)}px`, gap: s(8) }}>
+    <div className={`cv-face${compact ? ' compact' : ''}${stages && g.stages ? ' stages' : ''}`} style={{ height: s(CardGeometry.face), padding: `0 ${s(9)}px 0 ${s(22)}px`, gap: s(4) }}>
       <div className="cv-face-text" style={{ gap: s(1) }}>
         <div className="cv-face-name" style={{ gap: s(4) }}>
           <span className="cv-name" style={{ fontSize: font(12), lineHeight: `${s(15)}px`, maxHeight: s(30) }}>{data.title}</span>
@@ -180,8 +170,9 @@ function CardFace({ p, g, marks }: { p: CardNodeProps; g: CardGeometry; marks: J
             // Too small to read, it keeps its room (the name stays where it is).
             visibility: font(10) < CardGeometry.minText ? 'hidden' : undefined }}>{line.text}</span>
       </div>
+      <span aria-hidden="true" className="cv-face-symbol" style={{ fontSize: font(12), width: s(13), color: colorVar(color) }}>{mark}</span>
       {g.stages ? <StageDots progress={markedStages(data.stage && data.invocation > 0n ? data.stage : notRunStages(true), data.state)} zoom={z} />
-        : data.kind === 'subgraph' ? <span className="secondary cv-center"><Icon name={data.symbol ?? 'link'} size={font(10)} /></span> : null}
+        : data.kind === 'subgraph' ? <span className="secondary cv-center cv-face-link"><Icon name={data.symbol ?? 'link'} size={font(10)} /></span> : null}
     </div>
   )
 }
@@ -263,7 +254,7 @@ function PortLabels({ data, g, z }: { data: CardNodeData; g: CardGeometry; z: nu
     if (!g.showLabels(!output)) continue
     for (const p of list) {
       const style = portLabel(g, p.name, output, z)
-      out.push(<span key={(output ? 'o:' : 'i:') + p.name} className="cv-port-label secondary" style={{ ...style, fontSize: font(9.5) }}>{p.name}</span>)
+      out.push(<span key={(output ? 'o:' : 'i:') + p.name} className={'cv-port-label secondary' + (g.face && list.length === 1 ? ' cv-single-port' : '')} style={{ ...style, fontSize: font(9.5) }}>{p.name}</span>)
     }
   }
   return <>{out}</>

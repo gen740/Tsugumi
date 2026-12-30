@@ -716,12 +716,11 @@ extension ProjectOperationTests {
     #expect(Set(s.groups(in: []).first?["cards"]?.array?.compactMap(\.string) ?? []) == ["a", "b"])
   }
 
-  @Test func helpersSavesAreDrawnByTheirOwnBirds() throws {
+  @Test func oneMcpSaveHighlightsAllChangedCards() throws {
     let dir = try directory()
     defer { try? FileManager.default.removeItem(at: dir) }
     let s = try offlineSession(dir, cards: ["a", "b", "c"].map { ($0, fixtureCardJSON(.code)) })
-    s.startHelpers([(name: "first", cards: ["a"]), (name: "second", cards: ["b"])])
-    let saved = delta(0, "helper save", "unused")
+    let saved = delta(0, "MCP save", "unused")
     saved.origin = "agent"; saved.project = nil
     saved.definitionsUpsert = ["b", "c"].map { id in
       let definition = Tsugumi_RPC_DefinitionT()
@@ -729,12 +728,28 @@ extension ProjectOperationTests {
       return definition
     }
     s.applyDelta(saved)
-    let helper = try #require(s.helperPresences.first { $0.label == "second" })
-    let helperSave = AgentPresence.Beat.save([.init(card: "b", reveal: false)], [])
-    let mainSave = AgentPresence.Beat.save([.init(card: "c", reveal: false)], [])
-    #expect(helper.beats.contains { $0.beat == helperSave })
-    #expect(s.presence.beats.contains { $0.beat == mainSave })
-    #expect(!s.presence.beats.contains { $0.beat == helperSave })
+    #expect(s.presence.beats.last?.beat == .save([.init(card: "b", reveal: false), .init(card: "c", reveal: false)], []))
+  }
+
+  @Test func draftHandoffUsesSelectedDraftsOrEveryDraftWhenNoneIsSelected() throws {
+    let dir = try directory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let s = try offlineSession(dir, cards: [("one", fixtureCardJSON(.draft)), ("two", fixtureCardJSON(.draft)),
+                                            ("other", fixtureCardJSON(.code))])
+    let tab = WorkflowTab(scope: [], selection: ["other"])
+    #expect(McpHandoff.targets(.draft, session: s, tab: tab) == ["one", "two"])
+    s.projectId = "project"
+    s.connected = true
+    tab.selection = ["two", "other"]
+    let request = try #require(McpHandoff(.draft, session: s, tab: tab))
+    #expect(request.cards == ["two"])
+    #expect(request.projectId == "project")
+    #expect(request.text.contains("tsugumi_open") && request.text.contains(s.identity.url.path))
+    #expect(request.text.contains("- two") && !request.text.contains("- one"))
+    tab.selection = ["one"]
+    #expect(request.cards == ["two"])
+    s.connected = false
+    #expect(McpHandoff(.draft, session: s, tab: tab) == nil)
   }
 
   @Test func commentEditsStayOnTheirCardAndReopeningClearsTheResolution() async throws {
@@ -756,6 +771,8 @@ extension ProjectOperationTests {
     #expect(s.rev == 0)
     try await s.addComment("plan", "  Check units  ")
     #expect(s.cardsWithOpenComments(in: []) == ["plan"])
+    let tab = WorkflowTab(scope: [])
+    #expect(McpHandoff.targets(.comments, session: s, tab: tab) == ["plan"])
     let comment = try #require(s.comments("plan").first)
     #expect(comment.text == "Check units" && comment.author == "user")
 
@@ -767,6 +784,7 @@ extension ProjectOperationTests {
     resolved.definitionsUpsert = [definition]
     s.applyDelta(resolved)
     #expect(s.openComments("plan").isEmpty)
+    #expect(McpHandoff.targets(.comments, session: s, tab: tab).isEmpty)
     s.setCommentResolved("plan", id: comment.id, false)
     await s.save()
     let reopened = try #require(s.openComments("plan").first)

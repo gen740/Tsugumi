@@ -9,7 +9,7 @@ enum PresenceEvents {
   }
 
   /// The Card a tool call looks at: a file under `definitions/<id>/` or a
-  /// `card` argument, a CardPath as the model writes it
+  /// `card` argument, a CardPath in MCP arguments
   /// (`{"segments": ["bands"]}`, or a bare list).
   static func look(tool: String, arguments: String) -> Look? {
     guard let obj = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] else { return nil }
@@ -37,22 +37,9 @@ enum PresenceEvents {
     case "run_record", "log_range", "run_invocations", "run_history", "run_plan": String(localized: "実行の記録を見ています")
     case "artifact_list", "artifact_read": String(localized: "出力を見ています")
     case "project_file_list", "project_file_read": String(localized: "ファイルを読んでいます")
-    case "attached_folder_read": String(localized: "添えられたフォルダを読んでいます")
     case "run_cancel": String(localized: "実行を止めています")
-    case "delegate": String(localized: "手分けして進めています")
-    case "web_search": String(localized: "Web を検索しています")
     default: nil
     }
-  }
-
-  /// The tools whose arguments carry whole files, shown as they are written.
-  static func writesSources(tool: String) -> Bool { tool == "project_save" }
-
-  /// `definitions/<id>/<file>` → (id, file).
-  static func fileOfCard(_ path: String) -> (card: String, file: String)? {
-    let parts = path.split(separator: "/", omittingEmptySubsequences: true)
-    guard parts.count >= 3, parts[0] == "definitions" else { return nil }
-    return (String(parts[1]), parts[2...].joined(separator: "/"))
   }
 
   /// `definitions/<id>/...` → id.

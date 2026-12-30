@@ -47,7 +47,7 @@ public struct BFBS {
 
   public init(data: Data) throws {
     let bb = ByteBuffer(data: data)
-    guard data.count > 8 else { throw AgentError.schema("schema too short") }
+    guard data.count > 8 else { throw SchemaError.tooShort }
     let root = Int32(bb.read(def: UInt32.self, position: 0))
     let schema = Table(bb: bb, position: root)
     objects = BFBS.tables(schema, 0).map(BFBS.object)
@@ -111,15 +111,8 @@ public struct BFBS {
   }
 }
 
-public enum AgentError: LocalizedError, CustomStringConvertible {
-  case schema(String)
-  case provider(String)
+private enum SchemaError: LocalizedError {
+  case tooShort
 
-  public var errorDescription: String? { description }
-  public var description: String {
-    switch self {
-    case .schema(let s): return "schema: \(s)"
-    case .provider(let s): return "model provider: \(s)"
-    }
-  }
+  var errorDescription: String? { "FlatBuffers schema too short" }
 }

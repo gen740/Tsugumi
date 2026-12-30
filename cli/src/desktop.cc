@@ -247,8 +247,7 @@ void PrintValue(const Reply<T>& result) {
   parser.opts.output_default_scalars_in_json = true;
   std::string text;
   constexpr bool host = std::is_same_v<T, H::ExecutionServices> ||
-                        std::is_same_v<T, H::BinaryCaches> ||
-                        std::is_same_v<T, H::ProviderStatus>;
+                        std::is_same_v<T, H::BinaryCaches>;
   if (!parser.Deserialize(
           host ? tsugumi_host_bfbs : tsugumi_rpc_bfbs,
           host ? tsugumi_host_bfbs_size : tsugumi_rpc_bfbs_size) ||
@@ -262,7 +261,6 @@ void PrintValue(const Reply<T>& result) {
 // stored credential or add one to the command line or project documents.
 void Settings(C::Connection& host, const std::string& action,
               const json::Members& data) {
-  using Provider = Tsugumi::Service::ProviderId;
   if (action == "services") {
     PrintValue(
         HostCall<H::ExecutionServices>(host, H::ExecutionServicesRequestT{}));
@@ -298,28 +296,6 @@ void Settings(C::Connection& host, const std::string& action,
       request.caches.push_back(std::move(cache));
     }
     PrintValue(HostCall<H::BinaryCaches>(host, std::move(request)));
-  } else if (action == "providerStatus" || action == "putProvider") {
-    const auto id = json::String(data.at("id"));
-    if (id != "openai" && id != "anthropic")
-      throw std::runtime_error("Unknown provider");
-    const auto provider =
-        id == "openai" ? Provider::openai : Provider::anthropic;
-    if (action == "providerStatus") {
-      H::ProviderStatusRequestT request;
-      request.profile = "desktop";
-      request.id = provider;
-      PrintValue(HostCall<H::ProviderStatus>(host, std::move(request)));
-    } else {
-      H::ProviderSetRequestT request;
-      request.profile = "desktop";
-      request.id = provider;
-      request.remove = json::Bool(json::Get(data, "remove"));
-      if (!request.remove) {
-        request.provider = std::make_unique<H::ProviderInputT>();
-        request.provider->api_key = json::String(data.at("api_key"));
-      }
-      PrintValue(HostCall<H::ProviderStatus>(host, std::move(request)));
-    }
   } else
     throw std::runtime_error("Unknown desktop setting");
 }
@@ -398,93 +374,6 @@ void Member(C::Connection& project, const json::Members& data) {
   } while (remaining);
 }
 
-// Desktop conversations belong to the person, including a Draft request.
-// Don't expose arbitrary user-principal RPC or relay the model transcript.
-void Conversation(const Ready& ready, const std::string& action,
-                  const json::Members& data) {
-  namespace A = Tsugumi::Agent;
-  auto agent = ConnectAgent(ready, true);
-  auto id = json::Text(data, "conversation_id");
-  if (action == "ConversationListRequest") {
-    A::ConversationListRequestT list;
-    list.project_id = json::String(data.at("project_id"));
-    auto page = AgentCall<A::ConversationList>(*agent, std::move(list));
-    std::vector<std::string> entries;
-    if (auto* conversations = page.view->conversations())
-      for (auto* item : *conversations)
-        entries.push_back(json::Encode(json::Members{
-            {"id", json::Quote(flatbuffers::GetString(item->id()))},
-            {"title", json::Quote(flatbuffers::GetString(item->title()))}}));
-    std::cout << json::Encode(
-                     json::Members{{"conversations", json::Encode(entries)}})
-              << '\n';
-    return;
-  }
-  auto read = [&]() -> Reply<A::ConversationResult> {
-    if (action == "ConversationCreateRequest") {
-      A::ConversationCreateRequestT create;
-      if (json::Text(data, "role") == "guide")
-        create.role = A::ConversationRole::guide;
-      else
-        create.project_id = json::String(data.at("project_id"));
-      return AgentCall<A::ConversationResult>(*agent, std::move(create));
-    }
-    if (action == "ConversationSendRequest") {
-      A::ConversationSendRequestT send;
-      send.conversation_id = id;
-      send.text = json::String(data.at("text"));
-      send.display = json::Text(data, "display");
-      send.turn_id = json::String(data.at("turn_id"));
-      for (const auto& card :
-           json::Array(json::Get(data, "selected_cards", "[]")))
-        send.selected_cards.push_back(json::String(card));
-      AgentCall<Tsugumi::Service::Acknowledgement>(*agent, std::move(send));
-    } else if (action == "ConversationCancelRequest") {
-      A::ConversationCancelRequestT stop;
-      stop.conversation_id = id;
-      AgentCall<Tsugumi::Service::Acknowledgement>(*agent, std::move(stop));
-    } else if (action != "ConversationGetRequest") {
-      throw std::runtime_error("Unknown desktop conversation action");
-    }
-    // Send and Cancel acknowledge the command. Read the accepted state,
-    // including a turn that finished before this second call.
-    A::ConversationGetRequestT get;
-    get.conversation_id = id;
-    return AgentCall<A::ConversationResult>(*agent, std::move(get));
-  };
-  const auto state = read();
-  const auto* chat = state.view->conversation();
-  std::vector<std::string> rows;
-  if (auto* visible = chat->rows()) {
-    for (auto* row : *visible) {
-      if (row->archived()) continue;
-      rows.push_back(json::Encode(json::Members{
-          {"role", json::Quote(A::EnumNameRole(row->role()))},
-          {"text", json::Quote(flatbuffers::GetString(row->text()))},
-          {"name", json::Quote(flatbuffers::GetString(row->name()))},
-          {"summary_ja",
-           json::Quote(flatbuffers::GetString(row->summary_ja()))},
-          {"summary_en",
-           json::Quote(flatbuffers::GetString(row->summary_en()))}}));
-    }
-  }
-  const auto* model = state.view->model_binding();
-  std::cout
-      << json::Encode(json::Members{
-             {"busy", state.view->busy() ? "true" : "false"},
-             {"model_binding",
-              json::Encode(json::Members{
-                  {"model",
-                   json::Quote(model ? flatbuffers::GetString(model->model())
-                                     : "")}})},
-             {"conversation",
-              json::Encode(json::Members{
-                  {"id", json::Quote(chat->id()->string_view())},
-                  {"title", json::Quote(flatbuffers::GetString(chat->title()))},
-                  {"rows", json::Encode(rows)}})}})
-      << '\n';
-}
-
 void Documents(C::Connection& project, const json::Members& data) {
   // Pin every file to the same revision, including the Markdown metadata.
   const auto rev = json::UInt(data.at("revision"));
@@ -517,12 +406,9 @@ auto RunDesktop(const std::filesystem::path& executable,
     throw std::runtime_error(
         "Usage: tsugumi desktop <operation> [--project <folder>]");
   const auto& action = args[1];
-  if ((action == "chatgpt" && args.size() == 2) ||
-      (action == "decisions" && args.size() == 4)) {
+  if (action == "decisions" && args.size() == 4) {
     DesktopEvents(LaunchFromEnvironment(executable, "tsugumi desktop"),
-                  action == "decisions"
-                      ? std::filesystem::canonical(args[3]).string()
-                      : "");
+                  std::filesystem::canonical(args[3]).string());
     return 0;
   }
   const bool write = action == "connect" || action == "disconnect" ||
@@ -549,8 +435,38 @@ auto RunDesktop(const std::filesystem::path& executable,
     return 0;
   }
   auto readyHost = EnsureHost(launch);
-  if (args.size() == 2 && action.starts_with("Conversation")) {
-    Conversation(readyHost, action, data);
+  if (args.size() == 2 && action == "EventsRequest") {
+    namespace A = Tsugumi::Agent;
+    A::EventsRequestT request;
+    request.conversation_id = json::String(data.at("conversation_id"));
+    request.limit = 256;
+    const auto result = AgentCall<A::EventsPage>(*ConnectAgent(readyHost, true), std::move(request));
+    std::vector<std::string> rows;
+    if (auto* events = result.view->events()) {
+      for (auto* item : *events) {
+        auto* event = item->event();
+        const auto call = json::Quote(flatbuffers::GetString(event->id()));
+        rows.push_back(json::Encode(json::Members{
+            {"seq", std::to_string(item->seq())},
+            {"event", json::Encode(json::Members{
+                {"kind", json::Quote(A::EnumNameEventKind(event->kind()))},
+                {"id", call}, {"call_id", call},
+                {"name", json::Quote(flatbuffers::GetString(event->name()))},
+                {"ok", event->ok() ? "true" : "false"}})}}));
+      }
+    }
+    std::cout << json::Encode(json::Members{{"events", json::Encode(rows)},
+        {"busy", result.view->busy() ? "true" : "false"}}) << '\n';
+    return 0;
+  }
+  if (args.size() == 2 && action == "HandoffRequest") {
+    Tsugumi::Agent::HandoffRequestT request;
+    request.project_id = json::String(data.at("project_id"));
+    request.kind = json::String(data.at("kind"));
+    for (const auto& card : json::Array(json::Get(data, "cards", "[]")))
+      request.cards.push_back(json::String(card));
+    AgentCall<Tsugumi::Service::Acknowledgement>(*ConnectAgent(readyHost, true), std::move(request));
+    std::cout << R"({"ok":true})" << '\n';
     return 0;
   }
   auto host = ConnectUserHost(readyHost);

@@ -1,9 +1,7 @@
 // The canvas with its floating controls: the project's title (with where the
 // canvas is), the run control, Drafts and the project's actions at the top;
-// zoom and layout controls at the bottom.
+// temporary zoom and sync notices at the bottom.
 import { ReactNode, useEffect, useRef, useState } from 'react'
-import { guide } from '../model/guide'
-import { app } from '../model/app'
 import { canvasFor } from '../model/canvas'
 import { useObserve } from './useObserve'
 import { prefs, tip } from '../model/prefs'
@@ -18,7 +16,7 @@ import { D } from '../wire/rpc'
 import { GraphCanvas } from './canvas'
 import { RunGear } from './cardNode'
 import { newCardItems, TemplatePicker, type TemplatePlacement } from './cardTemplates'
-import { GuideNest } from './guide'
+import { GuideCorner, GuideNest } from './guide'
 import { Button, Divider, MenuButton, Popover } from './controls'
 import { Icon } from './icons'
 import { IssueList } from './workbench'
@@ -37,14 +35,14 @@ export function CanvasWorkspace({ workspace, session, tab, onSwitchProject, bott
       <GraphCanvas workspace={workspace} session={session} tab={tab} />
       {/* One row so the controls never overlap; the run control stays centered when there is room. */}
       <div className="cv-top">
-        <Breadcrumbs session={session} tab={tab} />
+        <Breadcrumbs workspace={workspace} session={session} tab={tab} />
         <span className="cv-spacer" />
         <CanvasRunControl workspace={workspace} session={session} tab={tab} />
-        <span className="cv-spacer" />
         <CanvasDraftControls workspace={workspace} session={session} tab={tab} />
         <CanvasCommentControls workspace={workspace} session={session} tab={tab} />
         <ProjectActions workspace={workspace} session={session} onSwitchProject={onSwitchProject} />
       </div>
+      {onSwitchProject && <GuideCorner session={session} tab={tab} />}
       <div className="cv-bottom">
         <ViewControls session={session} tab={tab} />
         <span className="cv-spacer" />
@@ -54,32 +52,23 @@ export function CanvasWorkspace({ workspace, session, tab, onSwitchProject, bott
   )
 }
 
-/** Back to Home (as the menu does, with its refusal while a run is on), chat: beside the run control, the same look. */
-export function ProjectActions({ workspace, session, onSwitchProject }: { workspace: Workspace; session: ProjectSession; onSwitchProject?: () => void }) {
-  useObserve(guide)
+/** Project navigation, the demo guide and external activity. */
+export function ProjectActions({ workspace, onSwitchProject }: { workspace: Workspace; session: ProjectSession; onSwitchProject?: () => void }) {
   return (
     <div className="capsule material cv-actions">
       {onSwitchProject && <Button kind="borderless" iconOnly icon="house" guide="home" onClick={onSwitchProject} help={tip(L('Home へ戻る'), 'home')} />}
       {/* Another project beside this one: each browser tab has its own. */}
       {onSwitchProject && <Button kind="borderless" iconOnly icon="plus.square" onClick={() => window.open(location.pathname, '_blank')} help={L('新しいタブで Home を開く')} />}
-      {!workspace.showChat && onSwitchProject && guide.present ? (
-        // While the chat is closed, Tsugumi waits on its button.
-        <button type="button" className="btn btn-borderless btn-icon guide-nest-button" data-guide="chat" title={tip(L('チャットを開く'), 'toggleChat')}
-          aria-label={tip(L('チャットを開く'), 'toggleChat')} onClick={() => workspace.set('showChat', true)}>
-          <GuideNest busy={app.chat(session).busy} small />
-        </button>
-      ) : (
-        <Button kind="borderless" iconOnly icon={workspace.showChat ? 'bubble.left.and.text.bubble.right.fill' : 'bubble.left.and.text.bubble.right'}
-          pressed={workspace.showChat} guide="chat"
-          help={workspace.showChat ? tip(L('チャットを閉じる'), 'toggleChat') : tip(L('チャットを開く'), 'toggleChat')}
-          onClick={() => workspace.set('showChat', !workspace.showChat)} />
-      )}
+      {onSwitchProject && <GuideNest />}
+      <Button kind="borderless" small pressed={workspace.showMcpActivity} guide="mcp"
+        help={tip(L('MCP のアクティビティ'), 'toggleMcpActivity')}
+        onClick={() => workspace.set('showMcpActivity', !workspace.showMcpActivity)}>MCP</Button>
     </div>
   )
 }
 
 /** The project's title and where the canvas is (Card in Card), in one place. */
-function Breadcrumbs({ session, tab }: { session: ProjectSession; tab: WorkflowTab }) {
+function Breadcrumbs({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
   const goUp = () => {
     if (tab.back.length) tab.goBack()
     else if (tab.scope.length) tab.enter(tab.scope.slice(0, -1))
@@ -87,7 +76,8 @@ function Breadcrumbs({ session, tab }: { session: ProjectSession; tab: WorkflowT
   return (
     <div className="capsule material cv-breadcrumbs">
       {!(tab.scope.length === 0 && tab.back.length === 0) && <Button kind="borderless" small iconOnly icon="chevron.backward" help={L('戻る')} onClick={goUp} />}
-      <button type="button" className="cv-crumb-root" title={session.dir} onClick={() => tab.enter([])}>{session.scopeName([])}</button>
+      <button type="button" className="cv-crumb-root" title={session.dir} aria-expanded={tab.scope.length ? undefined : workspace.showSidebar} onClick={() => tab.scope.length ? tab.enter([]) : workspace.set('showSidebar', !workspace.showSidebar)}>{session.scopeName([])}</button>
+      {!tab.scope.length && <Icon name="chevron.down" className="secondary" size={9} />}
       {tab.scope.map((_, i) => (
         <span key={i} className="cv-crumb">
           <Icon name="chevron.right" size={9} className="secondary" />
@@ -140,7 +130,19 @@ export function CanvasRunControl({ workspace, session, tab }: { workspace: Works
   const st = session.runStatus?.state ?? D.RunState.idle
   const label = session.stopRequested ? L('停止を要求中')
     : shownActive && !session.runActive ? runState(D.RunState.running).label : runState(st).label
-  const problems = session.diagnostics.filter((d) => d.error).length + [...session.cardStates.values()].filter((s) => s.state === D.CardState.failed).length
+  const failed = [...session.cardStates].filter(([, s]) => s.state === D.CardState.failed)
+  const problems = session.diagnostics.length + (failed.length || (session.runStatus?.failure ? 1 : 0))
+
+  const results = () => {
+    if (workspace.showBottom) return workspace.set('showBottom', false)
+    const cause = failed[0]?.[0]
+    const selected = tab.selection.size === 1 ? [...tab.selection][0] : undefined
+    workspace.logRunId = session.currentRunId
+    workspace.logStage = workspace.logInvocation = undefined
+    if (cause || st === D.RunState.failed) return workspace.showLog(cause)
+    workspace.logCard = selected
+    workspace.togglePanel('timeline')
+  }
 
   // What the run is doing now: the stage of a running Card, or how many run.
   let activity: string | undefined
@@ -168,15 +170,19 @@ export function CanvasRunControl({ workspace, session, tab }: { workspace: Works
           {session.stopError}
         </span>
       ) : (
-        <span className="cv-run-state"
+        <button type="button" className="btn btn-borderless cv-run-state" aria-label={L('実行結果') + ' · ' + label}
+          aria-expanded={workspace.showBottom} onClick={results}
           title={shownActive ? (session.stopRequested ? label : (activity ?? runState(st).label)) + L('（経過時間は Run の受付から、実行環境の時計で計ります）') : L('Run の状態と経過時間')}>
           <RunStateIndicator active={shownActive} waiting={session.runActive && session.runOnlyWaits} state={st} />
-          <span className="nowrap">{label}</span>
+          {(shownActive || st !== D.RunState.succeeded) && <span className="nowrap">{label}</span>}
+          {rs?.partialRun && <span className="caption">{L('実験モード')}</span>}
+          {rs?.usesPartialResult && <span className="caption">{L('再利用あり')}</span>}
           <span className="secondary mono-digits nowrap">{elapsed}</span>
+          <Icon name={workspace.showBottom ? 'chevron.up' : 'chevron.down'} size={9} />
           {/* Saved while it runs: the run keeps the revision it started with. */}
           {session.runActive && rs?.rev != null && rs.executionRev != null && rs.executionRev !== session.executionRev &&
             <span className="caption secondary nowrap">{L('実行中の版: rev {0}（編集は次の実行に反映）', String(rs.rev))}</span>}
-        </span>
+        </button>
       )}
       <button type="button" className="btn btn-borderless btn-icon cv-run-mode" disabled={session.runActive}
         aria-label={L('実験モード')} aria-pressed={session.reuseWorkflowOutputs}
@@ -184,13 +190,13 @@ export function CanvasRunControl({ workspace, session, tab }: { workspace: Works
         onClick={() => { session.reuseWorkflowOutputs = !session.reuseWorkflowOutputs; session.changed() }}>
         <Icon name={session.reuseWorkflowOutputs ? 'flask.fill' : 'workflow'} size={16} />
       </button>
-      <span ref={issues}>
-        <Button kind="borderless" small icon={problems > 0 ? 'exclamationmark.triangle.fill' : 'checkmark.seal'}
+      {(problems > 0 || showIssues) && <span ref={issues}>
+        <Button kind="borderless" small icon="exclamationmark.triangle.fill"
           style={{ color: problems > 0 ? 'var(--orange)' : 'var(--secondary)' }}
           help={L('問題 {0} 件（一覧から対象の Card やログへ移動できます）', problems)} onClick={() => setShowIssues((v) => !v)}>
           <span className="mono-digits">{problems}</span>
         </Button>
-      </span>
+      </span>}
       <Popover open={showIssues} onClose={() => setShowIssues(false)} anchor={issues} width={460} height={320}>
         <IssueList workspace={workspace} session={session} tab={tab} onDone={() => setShowIssues(false)} />
       </Popover>
@@ -205,33 +211,27 @@ export function CanvasRunControl({ workspace, session, tab }: { workspace: Works
   )
 }
 
-/** Shown when the current scope has Draft Cards: generate them with the chat. */
+/** Offer the selected Drafts, or all Drafts in the current scope. */
 function CanvasDraftControls({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
-  const chat = app.chat(session)
-  useObserve(session, chat)
+  useObserve(session, tab)
   const drafts = session.cards(tab.scope).map((c) => str(get(c, 'id'))).filter((x): x is string => !!x)
     .map((id) => key([...tab.scope, id])).filter((k) => session.kind(k) === 'draft')
   if (!drafts.length) return null
+  const chosen = drafts.filter(k => tab.selection.has(k))
   return (
     <div className="capsule material cv-drafts">
-      <Button icon="wand.and.stars" small guide="generate" disabled={session.dirty || !session.connected || session.runActive || chat.busy}
-        help={session.dirty ? L('先に変更を保存してください（配線と Draft の内容を確定してから生成します）')
-          : L('この階層の Draft をチャットで実装します。進捗はチャットに表示されます。')}
-        onClick={() => {
-          workspace.set('showChat', true)
-          chat.generateDrafts(tab.scope, drafts)
-        }}>
-        {L('Card を生成')}
+      <Button icon="wand.and.stars" small guide="generate" disabled={session.dirty || !session.connected || session.runActive}
+        help={session.dirty ? L('先に変更を保存してください') : tip(L('Draft の実装依頼'), 'generateDrafts')}
+        onClick={() => workspace.previewRequest('draft', tab.scope, chosen.length ? chosen : drafts)}>
+        {L('Draft を依頼')}
       </Button>
     </div>
   )
 }
 
-/** Shown when Cards of the current scope have open comments: the selected ones
- *  (or all of them) go to the chat. */
+/** The selected Cards with open change requests, or all in this scope. */
 function CanvasCommentControls({ workspace, session, tab }: { workspace: Workspace; session: ProjectSession; tab: WorkflowTab }) {
-  const chat = app.chat(session)
-  useObserve(session, chat, tab)
+  useObserve(session, tab)
   const cards = session.cardsWithOpenComments(tab.scope)
   if (!cards.length) return null
   const chosen = cards.filter((k) => tab.selection.has(k))
@@ -239,37 +239,34 @@ function CanvasCommentControls({ workspace, session, tab }: { workspace: Workspa
   const count = asked.reduce((n, k) => n + session.changeRequests(k).length, 0)
   return (
     <div className="capsule material cv-drafts">
-      <Button icon="bubble.left" small guide="from_comments" disabled={session.dirty || !session.connected || chat.busy}
+      <Button icon="bubble.left" small guide="from_comments" disabled={session.dirty || !session.connected}
         help={session.dirty ? L('先に変更を保存してください')
-          : L('{0}の未解決のコメントに従って、チャットで Card を書き換えます（コメントが求めれば Card を足します）。進捗はチャットに表示されます。', chosen.length ? L('選択した Card') : L('この階層の Card'))}
-        onClick={() => {
-          workspace.set('showChat', true)
-          chat.generateFromComments(tab.scope, asked)
-        }}>
-        {L('コメントから生成（{0}）', count)}
+          : L('{0}の未解決のコメントをもとに依頼文を用意します。', chosen.length ? L('選択した Card') : L('この階層の Card'))}
+        onClick={() => workspace.previewRequest('comments', tab.scope, asked)}>
+        {L('コメントへの対応を依頼（{0}）', count)}
       </Button>
     </div>
   )
 }
 
-/** Zoom and layout controls, floating at the bottom left. */
+/** Automatic framing and restoring a saved camera do not announce a zoom. */
 function ViewControls({ session, tab }: { session: ProjectSession; tab: WorkflowTab }) {
   const cv = canvasFor(session, tab)
-  useObserve(cv, prefs, tab)
-  const zoom = cv.camera.zoom
+  useObserve(cv)
+  const { zoomGesture } = cv
+  const previous = useRef(zoomGesture)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (previous.current === zoomGesture) return
+    previous.current = zoomGesture
+    setVisible(true)
+    const timer = setTimeout(() => setVisible(false), 1000)
+    return () => clearTimeout(timer)
+  }, [zoomGesture])
+  if (!visible) return null
   return (
     <div className="capsule material cv-view-controls" data-guide="view">
-      <Button kind="borderless" small iconOnly icon="minus.magnifyingglass" help={tip(L('縮小'), 'zoomOut')} onClick={() => cv.zoomFromControls(zoom / 1.2)} />
-      <Button kind="borderless" small help={tip(L('100% に戻す'), 'actualSize')} onClick={() => cv.zoomFromControls(1)}>
-        <span className="mono-digits" style={{ display: 'inline-block', minWidth: 34, textAlign: 'center' }}>{Math.round(zoom * 100)}%</span>
-      </Button>
-      <Button kind="borderless" small iconOnly icon="plus.magnifyingglass" help={tip(L('拡大'), 'zoomIn')} onClick={() => cv.zoomFromControls(zoom * 1.2)} />
-      <Divider vertical />
-      <Button kind="borderless" small iconOnly icon="arrow.up.left.and.down.right.magnifyingglass" help={tip(L('全体表示'), 'fitAll')} onClick={() => cv.fitAll()} />
-      {/* Notes, groups and folding are in the canvas's context menu and the menu, where they are named. */}
-      <Button kind="borderless" small iconOnly icon="rectangle.grid.2x2" help={L('整列（配置だけを変更）')} onClick={() => void canvasFor(session, tab).arrange()} />
-      <Divider vertical />
-      <Button kind="borderless" small iconOnly icon="grid" pressed={prefs.showGrid} help={L('グリッド')} onClick={() => prefs.set('showGrid', !prefs.showGrid)} />
+      <span className="mono-digits">{Math.round(cv.camera.zoom * 100)}%</span>
     </div>
   )
 }

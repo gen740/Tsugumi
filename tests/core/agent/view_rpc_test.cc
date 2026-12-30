@@ -10,11 +10,6 @@
 namespace tsugumi::test {
 namespace {
 
-// The Canvas request must not renumber the Host requests shipped in 0.10.16.
-static_assert(static_cast<int>(H::RequestPayload::ExecutionProbeRemeasureRequest) == 69);
-static_assert(static_cast<int>(H::RequestPayload::HostDeviceSetRequest) == 82);
-static_assert(static_cast<int>(H::RequestPayload::CanvasPresentationRequest) == 83);
-
 constexpr auto kViewSession = "eb560243-b30c-4510-aaac-1b2ad4fedf38";
 constexpr auto kPng =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMICAj4DwAD1AHw41"
@@ -60,9 +55,7 @@ class ViewRpcFixture : public AgentProjectFixture {
 
 TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   StartProject();
-  ModelServer model;
-  Configure(model);
-  const auto conversation = Conversation("view-tools");
+  const auto conversation = Session();
 
   auto renderer = ConnectHost();
   ASSERT_TRUE(Report(*renderer).Code().empty());
@@ -90,20 +83,13 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
       capture->set_value(std::move(
           *std::unique_ptr<H::ViewActionDispatchT>(action->UnPack())));
   });
-  model.Queue(AnthropicFamilyTool("list", "views", "list", "{}"));
-  model.Queue(AnthropicFamilyTool(
-      "text", "views", "input",
-      json::Encode(json::Members{
-          {"session", Quote(kViewSession)},
-          {"action_type", Quote("ViewText")},
-          {"action", json::Encode(json::Members{{"text", Quote(kText)}})}})));
-  model.Queue(AnthropicFamilyTool(
-      "capture", "views", "snapshot",
-      json::Encode(json::Members{{"session", Quote(kViewSession)}})));
-  model.Queue(AnthropicText("View checked."));
-  ASSERT_TRUE(
-      Send(conversation, "Check the view's input and output.").Code().empty());
-
+  const auto session = json::Encode(json::Members{{"session", Quote(kViewSession)}});
+  EXPECT_TRUE(Tool(conversation, "view_windows", "{}").View().contains(kViewSession));
+  auto input_call = std::async(std::launch::async, [&] {
+    return Tool(conversation, "view_input", json::Encode(json::Members{
+          {"session", Quote(kViewSession)}, {"action_type", Quote("ViewText")},
+          {"action", json::Encode(json::Members{{"text", Quote(kText)}})}}));
+  });
   ASSERT_EQ(input_ready.wait_for(5s), std::future_status::ready);
   const auto event = input_ready.get();
   EXPECT_EQ(event.project_id, project_id);
@@ -112,19 +98,19 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
   EXPECT_EQ(event.action.AsViewText()->text, kText);
   EXPECT_EQ(Complete(*host, event).Code(), "permission_denied");
   ASSERT_TRUE(Complete(*renderer, event).Code().empty());
-
+  EXPECT_TRUE(input_call.get().Code().empty());
+  auto capture_call = std::async(std::launch::async, [&] {
+    return Tool(conversation, "view_snapshot", session);
+  });
   ASSERT_EQ(capture_ready.wait_for(5s), std::future_status::ready);
   const auto screenshot = capture_ready.get();
   std::string png;
   ASSERT_TRUE(crypto::base64_decode(kPng, png));
   ASSERT_TRUE(Complete(*renderer, screenshot, png).Code().empty());
 
-  EXPECT_TRUE(WaitUntilIdle(conversation).contains("View checked."));
-  const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 4u);
-  EXPECT_TRUE(requests[1].contains(kViewSession));
-  EXPECT_TRUE(requests.back().contains("image/png"));
-  EXPECT_TRUE(requests.back().contains(kPng));
+  const auto result = capture_call.get().View();
+  EXPECT_TRUE(result.contains("image/png"));
+  EXPECT_TRUE(result.contains(kPng));
 
   ASSERT_TRUE(Report(*renderer, true).Code().empty());
   const auto kept = List();
@@ -141,9 +127,7 @@ TEST_F(ViewRpcFixture, AgentListsSendsInputAndReceivesTheRendererPng) {
 
 TEST_F(ViewRpcFixture, CanvasSnapshotRequiresAPresentedTabAndReturnsItsScope) {
   StartProject();
-  ModelServer model;
-  Configure(model);
-  const auto conversation = Conversation("canvas");
+  const auto conversation = Session();
   EXPECT_EQ(Tool(conversation, "project_snapshot", "{}").Code(), "not_found");
 
   auto renderer = ConnectHost();
@@ -174,20 +158,18 @@ TEST_F(ViewRpcFixture, CanvasSnapshotRequiresAPresentedTabAndReturnsItsScope) {
       capture->set_value(std::move(
           *std::unique_ptr<H::ViewActionDispatchT>(action->UnPack())));
   });
-  model.Queue(AnthropicFamilyTool("capture", "project", "snapshot", "{}"));
-  model.Queue(AnthropicText("Canvas checked."));
-  ASSERT_TRUE(Send(conversation, "Check the workflow.").Code().empty());
+  auto capture_call = std::async(std::launch::async, [&] {
+    return Tool(conversation, "project_snapshot", "{}");
+  });
   ASSERT_EQ(ready.wait_for(5s), std::future_status::ready);
   const auto event = ready.get();
   EXPECT_EQ(event.session, kViewSession);
   std::string png;
   ASSERT_TRUE(crypto::base64_decode(kPng, png));
   ASSERT_TRUE(Complete(*renderer, event, png).Code().empty());
-  EXPECT_TRUE(WaitUntilIdle(conversation).contains("Canvas checked."));
-  const auto requests = model.Requests();
-  ASSERT_EQ(requests.size(), 2u);
-  EXPECT_TRUE(requests.back().contains("nested/inner"));
-  EXPECT_TRUE(requests.back().contains(kPng));
+  const auto result = capture_call.get().View();
+  EXPECT_TRUE(result.contains("nested/inner"));
+  EXPECT_TRUE(result.contains(kPng));
   ASSERT_TRUE(report(true).Code().empty());
   EXPECT_EQ(Tool(conversation, "project_snapshot", "{}").Code(), "not_found");
 }

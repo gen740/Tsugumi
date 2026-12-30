@@ -2,7 +2,7 @@
 
 #include <ranges>
 
-#include "agent/store.hh"
+#include "agent/tool_types.hh"
 #include "agent/wire.hh"
 #include "host/enum_names.hh"
 #include "host/failure.hh"

@@ -120,20 +120,3 @@ struct EvidenceTarget: Hashable, Identifiable {
     } catch { return false }
   }
 }
-
-/// Source-citing paragraphs can be kept individually; ordinary answers stay in chat.
-struct ChatFinding: Identifiable {
-  var id: String { text }
-  let text: String
-  let target: EvidenceTarget
-  static func list(_ text: String) -> [Self] {
-    guard let regex = try? NSRegularExpression(pattern: #"\[[^\]]*\]\((card:[^\s)]+)\)"#) else { return [] }
-    return text.components(separatedBy: "\n\n").compactMap { paragraph in
-      for match in regex.matches(in: paragraph, range: NSRange(paragraph.startIndex..., in: paragraph)) {
-        guard let range = Range(match.range(at: 1), in: paragraph), let target = EvidenceTarget.parse(String(paragraph[range])), target.file != nil else { continue }
-        return Self(text: paragraph, target: target)
-      }
-      return nil
-    }
-  }
-}

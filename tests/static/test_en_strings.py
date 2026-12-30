@@ -154,10 +154,6 @@ def test_product_strings_have_english_translations():
             strings = re.findall(r'"([^"\n]*)"', path.read_text(encoding="utf-8"))
             check(path, {s for s in strings if GENERATOR["JAPANESE"].search(s)})
 
-    catalog = ROOT / "hostd/agent/Shared/agent.json"
-    controls = json.loads(catalog.read_text(encoding="utf-8"))["guide"]["controls"]
-    check(catalog, {control["label"] for control in controls})
-
     # CMake fails on a missing label, including non-Japanese dashboard keys.
     labels = subprocess.run(
         ["cmake", "-P", ROOT / "workerd/cmake/dashboard.cmake"], capture_output=True, text=True,

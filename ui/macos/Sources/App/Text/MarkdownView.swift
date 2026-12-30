@@ -14,20 +14,13 @@ struct MarkdownView: View {
   var selectable = true
   /// Lines shown at most (nil: all), for one-line previews.
   var lineLimit: Int? = nil
-  /// Code blocks with their language and a copy button (chat).
-  var codeTools = false
-  /// New blocks fade in (an answer being written).
-  var fadeIn = false
-
   var body: some View {
     let doc = MarkdownDocument.parse(text)
     VStack(alignment: .leading, spacing: fontSize * 0.55) {
       ForEach(Array(doc.blocks.enumerated()), id: \.offset) { _, b in
-        BlockView(block: b, fontSize: fontSize, lineLimit: lineLimit, codeTools: codeTools)
-          .transition(.opacity.animation(.easeOut(duration: 0.25)))
+        BlockView(block: b, fontSize: fontSize, lineLimit: lineLimit)
       }
     }
-    .animation(fadeIn ? .easeOut(duration: 0.25) : nil, value: doc.blocks.count)
     .modifier(SelectableText(on: selectable))
   }
 }
@@ -44,7 +37,6 @@ private struct BlockView: View {
   let block: MarkdownDocument.Block
   let fontSize: CGFloat
   var lineLimit: Int?
-  var codeTools = false
 
   var body: some View {
     switch block {
@@ -55,8 +47,6 @@ private struct BlockView: View {
       InlineText.make(inlines, size: fontSize * scale, bold: true, links: links)
         .padding(.top, fontSize * (level <= 2 ? 0.35 : 0.15))
         .fixedSize(horizontal: false, vertical: true)
-    case .code(let code, let language) where codeTools:
-      ChatCodeBlock(code: code.hasSuffix("\n") ? String(code.dropLast()) : code, language: language ?? "")
     case .code(let code, _):
       ScrollView(.horizontal, showsIndicators: false) {
         SwiftUI.Text(code.hasSuffix("\n") ? String(code.dropLast()) : code)
@@ -71,7 +61,7 @@ private struct BlockView: View {
       HStack(alignment: .top, spacing: fontSize * 0.6) {
         Rectangle().fill(Color.secondary.opacity(0.4)).frame(width: max(2, fontSize * 0.2))
         VStack(alignment: .leading, spacing: fontSize * 0.4) {
-          ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, fontSize: fontSize, codeTools: codeTools) }
+          ForEach(Array(blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, fontSize: fontSize) }
         }
         .foregroundStyle(.secondary)
       }
@@ -89,7 +79,7 @@ private struct BlockView: View {
             .font(.system(size: fontSize).monospacedDigit())
             .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: fontSize * 0.3) {
-              ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, fontSize: fontSize, codeTools: codeTools) }
+              ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, b in BlockView(block: b, fontSize: fontSize) }
             }
           }
         }

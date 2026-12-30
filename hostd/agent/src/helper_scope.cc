@@ -138,12 +138,11 @@ auto ValidCard(const std::string& card) -> bool {
     begin = end + 1;
   } while (true);
 }
-using Task = Tsugumi::Agent::HelperTaskT;
 using Cards = Tsugumi::Agent::HelperCardsT;
 
 auto Set(const std::unique_ptr<Cards>& cards, const std::string& field)
     -> std::set<std::string> {
-  if (!cards) return {};
+  if (!cards) throw std::runtime_error("Missing helper Card list: " + field);
   for (const auto& card : cards->cards)
     if (!ValidCard(card))
       throw std::runtime_error("Invalid helper Card path in " + field);
@@ -151,72 +150,13 @@ auto Set(const std::unique_ptr<Cards>& cards, const std::string& field)
 }
 }  // namespace
 
-auto ReadHelperTask(const json::Members& args) -> Task {
-  Task task;
-  task.name = json::Text(args, "name");
-  task.instruction = json::Text(args, "instruction");
-  task.skill_path = json::Text(args, "skill_path");
-  auto cards = [&](const char* key) -> std::unique_ptr<Cards> {
-    if (!args.contains(key)) return nullptr;
-    auto result = std::make_unique<Cards>();
-    for (const auto& raw : json::Array(args.at(key)))
-      result->cards.push_back(json::String(raw));
-    return result;
-  };
-  auto capability = [&](const char* key) -> std::optional<uint64_t> {
-    if (!args.contains(key)) return std::nullopt;
-    const auto& raw = args.at(key);
-    const auto value = json::UInt(raw);
-    if (std::to_string(value) != raw)
-      throw std::runtime_error(
-          "Helper capability must be a nonnegative integer");
-    return value;
-  };
-  task.read_cards = cards("read_cards");
-  task.write_cards = cards("write_cards");
-  task.run_cards = cards("run_cards");
-  task.depth = capability("depth");
-  task.count = capability("count");
-  return task;
-}
-
-HelperScope::HelperScope(const Task& task, bool direct,
+HelperScope::HelperScope(const Tsugumi::Agent::HelperScopeT& cards,
                          std::string scratch_identity)
-    : depth_(task.depth.value_or(0)),
-      count_(task.count.value_or(0)),
-      scoped_(task.read_cards && task.write_cards && task.run_cards),
-      reads_(Set(task.read_cards, "read_cards")),
-      writes_(Set(task.write_cards, "write_cards")),
-      runs_(Set(task.run_cards, "run_cards")),
-      direct_(direct),
+    : reads_(Set(cards.read_cards, "read_cards")),
+      writes_(Set(cards.write_cards, "write_cards")),
+      runs_(Set(cards.run_cards, "run_cards")),
       scratch_identity_(std::move(scratch_identity)) {}
 
-auto HelperScope::Validate(const Task& task, bool allow_unscoped) -> void {
-  const HelperScope scope(task);
-  if ((task.read_cards || task.write_cards || task.run_cards) &&
-      !scope.scoped())
-    throw std::runtime_error(
-        "Supply read_cards, write_cards and run_cards (empty arrays are "
-        "allowed)");
-  if (!scope.scoped() && !allow_unscoped)
-    throw std::runtime_error(
-        "Unscoped helpers are disabled; supply read_cards, write_cards and "
-        "run_cards");
-}
-auto HelperScope::CheckChild(const Task& task) const -> void {
-  const HelperScope child(task);
-  if (!depth_ || child.depth_ >= depth_)
-    Deny("child depth exceeds the parent's capability");
-  if (!scoped_) return;
-  if (!child.scoped_ ||
-      !std::includes(reads_.begin(), reads_.end(), child.reads_.begin(),
-                     child.reads_.end()) ||
-      !std::includes(writes_.begin(), writes_.end(), child.writes_.begin(),
-                     child.writes_.end()) ||
-      !std::includes(runs_.begin(), runs_.end(), child.runs_.begin(),
-                     child.runs_.end()))
-    Deny("child Card sets exceed the parent's sets");
-}
 auto HelperScope::Require(const std::string& card, bool writing) const -> void {
   if (!(writing ? writes_ : reads_).contains(card))
     Deny(std::string(writing ? "write of " : "read of ") +
@@ -252,7 +192,7 @@ auto HelperScope::Root(const std::string& card, const Reader& read) const
 }
 auto HelperScope::Reading(const Reader& read) const -> HelperScope {
   auto scope = *this;
-  if (!scoped_ || widened_) return scope;
+  if (widened_) return scope;
   scope.widened_ = true;
   // Follow wires backwards from every assigned Card: within a project
   // document, out of a nested project through its boundary inputs and into a
@@ -322,7 +262,6 @@ auto HelperScope::Reading(const Reader& read) const -> HelperScope {
 }
 auto HelperScope::CheckFile(const std::string& path, bool writing,
                             const Reader& read) const -> void {
-  if (!scoped_) return;
   if (!writing && !widened_) return Reading(read).CheckFile(path, false, read);
   const auto folders = [&] {
     std::string list;
@@ -367,7 +306,7 @@ auto HelperScope::CheckFile(const std::string& path, bool writing,
 auto HelperScope::Created(const std::string& id,
                           const std::string& project_path, const Reader& read)
     -> void {
-  if (!scoped_ || !ValidCard(id) || id.contains('/')) return;
+  if (!ValidCard(id) || id.contains('/')) return;
   std::string parent;
   if (!project_path.empty()) {
     for (const auto& card : writes_) {
@@ -396,7 +335,7 @@ auto HelperScope::Created(const std::string& id,
 }
 auto HelperScope::ProjectPrefix(const std::string& path, const Reader& read,
                                 bool writing) const -> std::string {
-  if (!writing && scoped_ && !widened_)
+  if (!writing && !widened_)
     return Reading(read).ProjectPrefix(path, read);
   if (path == "tsugumi.json") return "";
   for (const auto& card : writing ? writes_ : reads_) {
@@ -411,7 +350,6 @@ auto HelperScope::ProjectPrefix(const std::string& path, const Reader& read,
 }
 auto HelperScope::FailureResult(const std::string& result,
                                 const Reader& read) const -> std::string {
-  if (!scoped_) return result;
   if (!widened_) return Reading(read).FailureResult(result, read);
   std::map<std::string, std::set<std::string>> documents{{"tsugumi.json", {}}};
   for (const auto& card : reads_)
@@ -664,7 +602,6 @@ auto HelperScope::ExpandGraph(const std::string& path,
 
 auto HelperScope::ExpandSave(host::SavePlan plan, const Reader& read) const
     -> host::SavePlan {
-  if (!scoped_) return plan;
   if (!widened_) return Reading(read).ExpandSave(std::move(plan), read);
   for (auto& change : plan.changes) {
     auto& value = change->value;
@@ -687,7 +624,6 @@ auto HelperScope::ExpandSave(host::SavePlan plan, const Reader& read) const
 
 auto HelperScope::CheckCurrentSave(const host::SavePlan& plan,
                                    const Reader& read) const -> void {
-  if (!scoped_) return;
   if (!widened_) return Reading(read).CheckCurrentSave(plan, read);
   // Only graphs need a round trip through the helper's projection. Check
   // each complete document independently and leave all source bytes in place.
@@ -745,7 +681,6 @@ auto HelperScope::CheckSourceChange(const Tsugumi::HostSave::SaveValueUnion& v,
 
 auto HelperScope::Check(const std::string& tool, const json::Members& args,
                         const Reader& read) const -> void {
-  if (!scoped_) return;
   if (!widened_) return Reading(read).Check(tool, args, read);
   if (tool == "project_copy" || tool == "project_shell" ||
       tool == "attached_folder_read")
@@ -835,7 +770,6 @@ auto HelperScope::Restore(const std::string& receipt, const Reader& read)
 }
 auto HelperScope::CheckResult(const std::string& result,
                               const Reader& read) const -> void {
-  if (!scoped_) return;
   if (!widened_) return Reading(read).CheckResult(result, read);
   if (result.empty()) return;
   if (result.front() == '[') {
@@ -855,7 +789,6 @@ auto HelperScope::CheckResult(const std::string& result,
 }
 auto HelperScope::CheckPlan(const std::string& result, bool executing) const
     -> void {
-  if (!scoped_) return;
   const auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") != "RunPlanResult")
     Deny("run plan unavailable");
@@ -870,7 +803,7 @@ auto HelperScope::CheckPlan(const std::string& result, bool executing) const
 }
 auto HelperScope::SaveResult(const std::string& result,
                              const Reader& read) const -> std::string {
-  if (scoped_ && !widened_) return Reading(read).SaveResult(result, read);
+  if (!widened_) return Reading(read).SaveResult(result, read);
   auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") != "SaveResult") return result;
   auto value = json::Object(json::Get(envelope, "value", "{}"));
@@ -922,7 +855,6 @@ auto HelperScope::SaveResult(const std::string& result,
 
 auto HelperScope::Inspect(const std::string& result, const Reader& read) const
     -> std::string {
-  if (!scoped_) return result;
   if (!widened_) return Reading(read).Inspect(result, read);
   auto envelope = json::Object(result);
   if (json::Text(envelope, "reply") != "ProjectSnapshot") return result;

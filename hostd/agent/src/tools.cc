@@ -7,8 +7,7 @@
 #include <ranges>
 #include <set>
 
-#include "agent/context.hh"
-#include "agent/helpers.hh"
+#include "agent/tool_types.hh"
 #include "agent/tool_views.hh"
 #include "agent/wire.hh"
 #include "host/agent_policy.hh"
@@ -108,9 +107,6 @@ Tools::Tools(host::StateGate& gate, sql::Db& database, host::Settings& settings,
       decisions(decisions),
       dependencies(std::move(dependencies)) {}
 
-auto Tools::Specs(bool guide) -> std::vector<ToolSpec> {
-  return catalog.ModelSpecs(guide ? ModelRole::Guide : ModelRole::Main);
-}
 
 // Read the exact revision being saved; never clean up a newer client's layout.
 static auto ValidationFrame(host::ProjectSession& session,
@@ -564,20 +560,24 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
       throw Failure(FailureCode::not_found, "Artifact not found");
     check_artifact(json::Object(artifacts.front()), json::Text(args, "member"));
   }
-  if (name == "run") {
+  // A Code Card with no incoming wires starts fresh even if the caller
+  // supplied a Run that was deleted or is no longer visible.
+  if (name == "run" || (name == "run_plan" && args.contains("from_run"))) {
     json::Members plan;
     for (const auto* key : {"card", "propagate"})
       if (args.contains(key)) plan[key] = args.at(key);
     plan["at_rev"] = json::Get(inspected, "rev");
-    const auto base = json::Get(args, "base_rev");
-    const auto current = json::String(plan.at("at_rev"), plan.at("at_rev"));
-    if (base == "null")
-      throw Failure(FailureCode::invalid_request,
-                    "base_rev is required: the project's rev, now " + current);
-    if (json::String(base, base) != current)
-      throw Failure(FailureCode::revision_conflict,
-                    "The project is at rev " + current + ", not base_rev " +
-                        json::String(base, base));
+    if (name == "run") {
+      const auto base = json::Get(args, "base_rev");
+      const auto current = json::String(plan.at("at_rev"), plan.at("at_rev"));
+      if (base == "null")
+        throw Failure(FailureCode::invalid_request,
+                      "base_rev is required: the project's rev, now " + current);
+      if (json::String(base, base) != current)
+        throw Failure(FailureCode::revision_conflict,
+                      "The project is at rev " + current + ", not base_rev " +
+                          json::String(base, base));
+    }
     const auto full_plan =
         RawProjectCall(project, "run_plan", json::Encode(plan), stop);
     const auto answer = json::Object(full_plan);
@@ -746,10 +746,20 @@ auto Tools::ProjectCall(const std::string& project, const std::string& name,
           constexpr size_t kListedMembers = 20;
           const auto all = json::Array(json::Get(artifact, "members", "[]"));
           std::vector<std::string> members;
-          for (size_t i = 0; i < all.size() && i < kListedMembers; ++i)
-            members.push_back(json::Get(json::Object(all[i]), "path"));
+          const auto prefix = "artifact:" + json::Text(artifact, "artifact_id");
+          for (const auto& raw_member : all) {
+            const auto member = json::Text(json::Object(raw_member), "path");
+            try {
+              policy.CheckArtifact(artifact, member);
+            } catch (const Failure& error) {
+              if (error.code != FailureCode::not_found) throw;
+              continue;
+            }
+            members.push_back(json::Quote(prefix + "/" + member));
+            if (members.size() == kListedMembers) break;
+          }
           json::Members row{{"id", json::Get(artifact, "artifact_id")},
-                            {"members", json::Encode(members)}};
+                            {"read_paths", json::Encode(members)}};
           if (all.size() > kListedMembers)
             row["member_count"] = std::to_string(all.size());
           rows.push_back(json::Encode(row));
@@ -1101,8 +1111,7 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
     -> ToolResult {
   const auto call = catalog.ResolveCall(
       requested_call,
-      scope.scoped() ? ModelRole::ScopedHelper : ModelRole::Helper);
-  if (!scope.scoped() || call.name == "tool_result_read") return result;
+      ModelRole::ScopedHelper);
   if (result.is_error) {
     if (catalog.Find(call.name))
       result.text = scope.FailureResult(result.text, read);
@@ -1133,13 +1142,6 @@ auto Tools::ScopedResult(HelperScope& scope, const ToolCall& requested_call,
   return result;
 }
 
-auto Tools::RequireHelperPermission(const HelperScope& boundary) -> void {
-  if (!boundary.scoped() && !host_settings->AllowUnscopedHelpers())
-    throw Failure(FailureCode::permission_denied,
-                  "Unscoped helpers are disabled; ask the parent for "
-                  "explicit read_cards, write_cards and run_cards");
-}
-
 auto Tools::RunProjectTool(const ProjectToolCall& request,
                            const CallRecord& record, std::stop_token stop)
     -> ProjectToolOutcome {
@@ -1150,7 +1152,6 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   const auto scope = FindScope(conversation, request.scope);
   auto* boundary = scope.get();
   auto args = request.args;
-  const bool guide = request.role == ModelRole::Guide;
   if (call.name == "reference_read") {
     const auto path = json::Text(args, "path");
     const auto reference = [&](const unsigned char* bytes, unsigned long size) {
@@ -1216,7 +1217,10 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
                         HelperReader(project, stop, revision));
   };
   std::optional<host::SaveBase> inspected;
-  if (call.name == "run_plan") args.try_emplace("preview_reuse", "true");
+  if (call.name == "run_plan") {
+    args.try_emplace("preview_reuse", "true");
+    if (args.contains("from_run")) args.try_emplace("propagate", "false");
+  }
   if (call.name == "run") {
     const auto mode = json::Text(args, "mode");
     if (mode != "workflow" && mode != "experiment")
@@ -1239,15 +1243,14 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     }
     args.erase("mode");
     args["reuse_recorded"] = mode == "experiment" ? "true" : "false";
-    if (boundary && boundary->scoped() && !args.contains("card")) {
+    if (boundary && !args.contains("card")) {
       inspected = host::CaptureSaveBase(InspectProject(project, stop));
       args["card"] = WorkflowTrigger(*inspected);
     }
   }
   const bool evaluates_card =
       call.name == "evaluate_nix" || call.name == "card_dependencies";
-  if (boundary) RequireHelperPermission(*boundary);
-  if (boundary && boundary->scoped() && !IsGraphEdit(call.name)) {
+  if (boundary && !IsGraphEdit(call.name)) {
     std::string revision = json::Get(args, "base_rev", "");
     if (call.name == "project_file_list" || call.name == "project_file_read" ||
         call.name == "project_file_stat" || call.name == "project_validate" ||
@@ -1309,17 +1312,6 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   const bool view_tool = canvas || call.name == "view_windows" ||
                          call.name == "view_input" ||
                          call.name == "view_snapshot";
-  const bool execution =
-      call.name == "view_input" || call.name == "run" || call.name == "probe" ||
-      call.name == "run_cancel" ||
-      (call.name == "evaluate_nix" && json::Bool(json::Get(args, "build"))) ||
-      call.name == "project_shell";
-  const bool changes_project =
-      (!execution && spec->mutating) ||
-      call.name == "card_id";
-  if (guide && (changes_project || execution))
-    throw Failure(FailureCode::permission_denied,
-                  "The guide cannot change projects");
   std::string folder_resource;
   // read names an attached file by its absolute path: find its folder.
   if (call.name == "attached_folder_read" && json::Text(args, "folder").empty()) {
@@ -1416,13 +1408,13 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   // Keep the original scoped request across permission approval. Expansion and
   // binding checks are identical on the initial send and after approval.
   auto project_call = [&]() {
-    if (!boundary || !boundary->scoped() || call.name != "project_save")
+    if (!boundary || call.name != "project_save")
       return ProjectCall(
           project,
           (call.name == "project_copy" || call.name == "project_shell")
               ? "project_save"
               : call.name,
-          json::Encode(args), stop, nullptr, boundary && boundary->scoped());
+          json::Encode(args), stop, nullptr, boundary != nullptr);
     try {
       const auto before =
           HelperReader(project, stop, json::Get(args, "base_rev"));
@@ -1624,7 +1616,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     }
   }
   if ((call.name == "project_file_read" || call.name == "project_file_list") &&
-      !project.empty() && (!boundary || !boundary->scoped()))
+      !project.empty() && !boundary)
     result = OutsideProjectFiles(project, call.name, args, result, stop);
   // ProjectCall projects these replies from the inspected revision. Other
   // operations can change the policy or return data from a different state.
@@ -1714,7 +1706,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
     envelope["value"] = json::Encode(value);
     result = json::Encode(envelope);
   }
-  if (boundary && boundary->scoped() && call.name == "card_id" && !error) {
+  if (boundary && call.name == "card_id" && !error) {
     // Keep creation provenance with this helper's existing durable receipt,
     // rather than relying on a tool call remaining in compacted messages.
     auto owned = json::Object(result);
@@ -1722,7 +1714,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
         json::Get(args, "project_path", json::Quote(""));
     result = json::Encode(owned);
   }
-  if (boundary && boundary->scoped() && call.name == "run" && !error) {
+  if (boundary && call.name == "run" && !error) {
     auto owned = json::Object(result);
     owned["helper_run_card"] = json::Get(args, "card");
     result = json::Encode(owned);
@@ -1731,7 +1723,7 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
   // names its failed Cards with their failure and the end of their log, so
   // the caller rarely needs a separate log read.
   if ((call.name == "run" || call.name == "run_status") && !error &&
-      !(boundary && boundary->scoped()))
+      !boundary)
     result = WithRunCards(project, std::move(result), stop);
   {
     std::lock_guard lock(mutex);
@@ -1749,11 +1741,10 @@ auto Tools::RunProjectTool(const ProjectToolCall& request,
 
 auto Tools::OpenScope(const std::string& conversation,
                       const std::string& project, const std::string& identity,
-                      const Tsugumi::Agent::HelperTaskT& task, bool direct,
+                      const Tsugumi::Agent::HelperScopeT& cards,
                       const std::vector<std::string>& completed)
     -> std::shared_ptr<HelperScope> {
-  auto scope = std::make_shared<HelperScope>(task, direct, identity);
-  scope->identity = identity;
+  auto scope = std::make_shared<HelperScope>(cards, identity);
   const auto read = HelperReader(project, shutdown.get_token());
   for (const auto& result : completed) scope->Restore(result, read);
   std::lock_guard lock(mutex);
@@ -1777,24 +1768,6 @@ auto Tools::FindScope(const std::string& conversation,
     throw Failure(FailureCode::internal_error,
                   "The helper's scope is not open");
   return found->second;
-}
-
-auto Tools::ScopedReconcile(const std::string& conversation,
-                            const std::string& project,
-                            const std::string& identity, const ToolCall& call,
-                            std::optional<ToolResult> stored)
-    -> std::optional<ToolResult> {
-  const auto scope = FindScope(conversation, identity);
-  scope->Check(call.name, json::Object(call.arguments),
-               HelperReader(project, shutdown.get_token()));
-  if (!stored) return std::nullopt;
-  std::string revision;
-  if (call.name == "project_inspect" && !stored->is_error)
-    revision = json::Get(
-        json::Object(json::Get(json::Object(stored->text), "value", "{}")),
-        "rev", "");
-  return ScopedResult(*scope, call, std::move(*stored),
-                      HelperReader(project, shutdown.get_token(), revision));
 }
 
 auto Tools::WithRunCards(const std::string& project, std::string result,

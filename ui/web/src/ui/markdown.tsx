@@ -159,10 +159,9 @@ const safeHref = (href: string) => (/^(https?:|mailto:)/i.test(href) ? href : un
 
 type LinkRenderer = (href: string, label: ReactNode) => ReactNode | undefined
 
-type CodeRenderer = (code: string, language: string) => ReactNode
 
 class Walker {
-  constructor(readonly math: string[], readonly display: Set<number>, readonly code?: CodeRenderer, readonly link?: LinkRenderer) {}
+  constructor(readonly math: string[], readonly display: Set<number>, readonly link?: LinkRenderer) {}
 
   /** Puts the math placeholders of a text run back as math. */
   text(s: string, key: string): ReactNode[] {
@@ -248,8 +247,6 @@ class Walker {
       }
       case 'code': {
         const c = t as Tokens.Code
-        const lang = (c.lang ?? '').split(/\s/)[0]
-        if (this.code) return <div key={k}>{this.code(c.text, lang)}</div>
         return <pre key={k} className="md-code">{c.text}</pre>
       }
       case 'blockquote': return <blockquote key={k}>{this.blocks((t as Tokens.Blockquote).tokens, k)}</blockquote>
@@ -283,7 +280,6 @@ class Walker {
       case 'hr': return <hr key={k} />
       case 'html': {
         const h = t as Tokens.HTML
-        if (this.code) return <div key={k}>{this.code(h.text, 'html')}</div>
         return <pre key={k} className="md-code">{h.text}</pre>
       }
       default: {
@@ -295,11 +291,9 @@ class Walker {
   }
 }
 
-/** Markdown with math. `renderCode` draws code blocks (the chat's, with the
- *  language and a copy button); `fadeIn` fades new blocks in (an answer
- *  being written). */
-export function Markdown({ text, className, renderCode, renderLink, fadeIn }: { text: string; className?: string; renderCode?: CodeRenderer; renderLink?: LinkRenderer; fadeIn?: boolean }) {
+/** Markdown with math and optional code and link renderers. */
+export function Markdown({ text, className, renderLink }: { text: string; className?: string; renderLink?: LinkRenderer }) {
   const doc = parse(text)
-  const blocks = new Walker(doc.math, doc.displayed, renderCode, renderLink).blocks(doc.tokens, 'b')
-  return <div className={`markdown${fadeIn ? ' md-fade' : ''} ${className ?? ''}`}>{blocks}</div>
+  const blocks = new Walker(doc.math, doc.displayed, renderLink).blocks(doc.tokens, 'b')
+  return <div className={`markdown ${className ?? ''}`}>{blocks}</div>
 }

@@ -29,7 +29,7 @@ Dialog {
     modal: true; focus: true; anchors.centerIn: parent
     closePolicy: Popup.NoAutoClose
     width: Math.min(500,host.width-50); padding: 20
-    title: l(reloading ? "外部の変更が Card の権限を広げます" : "Agent がこの操作の承認を求めています")
+    title: reloading ? l("外部の変更が Card の権限を広げます") : l("{0} がこの操作の承認を求めています").replace("{0}","MCP")
     header: Label {
         text: prompt.title; font.pixelSize: 17; font.weight: Font.DemiBold
         topPadding: 18; leftPadding: 20; rightPadding: 20; color: prompt.host.ink; wrapMode: Text.Wrap

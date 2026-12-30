@@ -44,7 +44,7 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 
 | Term | Meaning |
 | --- | --- |
-| **`tsugumi-hostd`** | Host service owning Agent runs, settings, Skills, providers, execution authorization and project environment lifecycles ([Architecture](design/Architecture.md)) |
+| **`tsugumi-hostd`** | Host service owning MCP tool policy, settings, Skills, execution authorization and project environment lifecycles ([Architecture](design/Architecture.md)) |
 | **`tsugumid` (the core)** | A process, one per project, that handles the document, the scheduler, Nix evaluation and history |
 | **RPC** | The contract by which the UI, the Web and the Agent talk to `tsugumid` ([Protocol.md](design/Protocol.md)) |
 | **`op_id`** | The ID of a request that changes something. A resend with the same ID is applied only once |
@@ -66,8 +66,8 @@ The words used in Tsugumi's documents and screens. See each row's link for detai
 
 | Term | Meaning |
 | --- | --- |
-| **Agent** | A chat connected to a model that makes and runs Cards with tools derived from the RPC ([the Agent in Features](design/Agent.md)) |
-| **Helper** | A child Agent the Agent uses to split up independent work |
-| **The thrush (Tsugumi)** | The bird of the chat and the guide. Flies around the screen to explain |
-| **Approval (`approval_required`)** | Asking the user to confirm when an Agent's save widens a Card's permissions ([The Agent's permission boundary](design/security.md#the-agents-permission-boundary)) |
+| **Agent** | An external client that uses [MCP tools](design/Agent.md) to inspect, edit and run a project |
+| **Helper** | An external session limited to named Cards and operations |
+| **The thrush (Tsugumi)** | The bird that points to controls in a scripted guide |
+| **Approval (`decision_required`)** | Asking the user to confirm when an Agent's save widens a Card's permissions ([The Agent's permission boundary](design/security.md#the-agents-permission-boundary)) |
 | **Skill** | A bundle of instructions called with `$` |

@@ -5,7 +5,6 @@ import { canvasFor } from '../model/canvas'
 import { app, DetailWindow } from '../model/app'
 import { useObserve } from './useObserve'
 import { CardSettingsEditor } from './cardSettings'
-import { ChatPanel } from './chat'
 import { CardArtifactsView } from './history'
 import { ProjectCardViews } from './cardViews'
 import { Icon } from './icons'
@@ -26,7 +25,6 @@ function title(w: DetailWindow): string {
     case 'executions': return L('実行履歴 · {0}', name(w.what.card))
     case 'artifacts': return L('成果物 · {0}', name(w.what.card))
     case 'workflowSettings': return L('Workflow 設定 · {0}', s?.scopeName([]) ?? '')
-    case 'chat': return L('チャット')
     case 'appSettings': return L('設定')
   }
 }
@@ -45,7 +43,6 @@ function Content({ w }: { w: DetailWindow }) {
     case 'executions': return <CardSettingsEditor session={s} card={what.card} initial="executions" onClose={close} />
     case 'artifacts': return <CardArtifactsView session={s} cardKey={what.card} />
     case 'workflowSettings': return <WorkflowSettingsView session={s} />
-    case 'chat': return <ChatPanel session={s} chat={app.chat(s)} detached />
   }
 }
 

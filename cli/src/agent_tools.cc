@@ -87,13 +87,12 @@ auto AgentTools::Agent() -> std::shared_ptr<C::Connection> {
 }
 
 // External clients handle their own delegation. Publish only the Agent
-// operations for reading decisions and conversations alongside project tools.
+// operations for reading pending decisions alongside project tools.
 auto AgentTools::Catalog() -> std::vector<ToolInfo> {
   std::vector<ToolInfo> tools;
   const auto catalog = AgentCall<A::ToolCatalog>(*Agent(), A::ToolCatalogRequestT{});
   if (catalog.view->tools())
     for (const auto* tool : *catalog.view->tools()) {
-      if (tool->name()->string_view() == "delegate") continue;
       tools.push_back({tool->name()->str(), tool->description() ? tool->description()->str() : "",
                        tool->input_schema_json() ? tool->input_schema_json()->str() : "{}"});
     }
@@ -142,6 +141,17 @@ auto AgentTools::Projects() -> std::vector<Project> {
 auto AgentTools::Current() -> std::optional<Shown> {
   std::lock_guard lock(mutex_);
   return current_;
+}
+
+auto AgentTools::Handoffs(const std::string& project, std::optional<uint64_t> after)
+    -> A::HandoffPageT {
+  A::HandoffReadRequestT request;
+  request.project_id = project;
+  request.after = after;
+  auto reply = AgentCall<A::HandoffPage>(*Agent(), std::move(request));
+  A::HandoffPageT page;
+  reply.view->UnPackTo(&page);
+  return page;
 }
 
 auto AgentTools::Close() -> std::optional<Closed> {

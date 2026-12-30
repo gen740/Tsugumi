@@ -17,6 +17,7 @@ struct GraphCanvas: View {
   let session: ProjectSession
   @Bindable var tab: WorkflowTab
   let showsCardViews: Bool
+  private let onZoom: (Double) -> Void
   private struct PendingPosition {
     let operation: UUID
     let point: CGPoint
@@ -182,13 +183,14 @@ struct GraphCanvas: View {
   private let bottomControlsHeight: CGFloat
 
   init(workspace: Workspace, session: ProjectSession, tab: WorkflowTab, showsCardViews: Bool = false,
-       topControlsHeight: CGFloat = 0, bottomControlsHeight: CGFloat = 0) {
+       topControlsHeight: CGFloat = 0, bottomControlsHeight: CGFloat = 0, onZoom: @escaping (Double) -> Void = { _ in }) {
     self.workspace = workspace
     self.session = session
     self.tab = tab
     self.showsCardViews = showsCardViews
     self.topControlsHeight = topControlsHeight
     self.bottomControlsHeight = bottomControlsHeight
+    self.onZoom = onZoom
   }
   private var cam: CanvasCamera { CanvasCamera(x: camera.x, y: camera.y, zoom: camera.zoom) }
 
@@ -438,11 +440,11 @@ struct GraphCanvas: View {
       WireLayer(wires: routed.map {
         let path = $0.path.applying(toLayer)
         let count = $0.count.map { "×\($0)" } ?? ($0.executionList && $0.fork == nil && session.runActive ? "×?" : nil)
-        return WireDraw(path: path, style: $0.style, dotted: $0.dotted, executionList: $0.executionList,
+        return WireDraw(path: path, style: $0.style, emphasis: tab.selection.isEmpty ? .normal : $0.adjacent ? .near : .far, dotted: $0.dotted, executionList: $0.executionList,
                         countLabel: count, countAt: count == nil ? nil : path.midPoint, thread: $0.thread, fork: $0.fork?.applying(toLayer))
       },
                 animate: panelImages == nil && prefs.animateLines && session.runActive,
-                zoom: camera.zoom, presences: panelImages == nil ? session.presences : [])
+                zoom: camera.zoom, presence: panelImages == nil ? session.presence : nil)
       ZStack(alignment: .topLeading) { panned(routed) }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .coordinateSpace(name: "canvas")
@@ -463,12 +465,9 @@ struct GraphCanvas: View {
     }
     canvasCardViews
     // The Agent at work: threads being drawn and the tsugumi.
-    // (one bird per helper while the Agent has work delegated)
-    ForEach(Array((panelImages == nil ? session.presences : []).enumerated()), id: \.offset) { _, p in
-      // One Tsugumi: while the guide's bird is out here (demo mode), the Agent's bird is not drawn too.
-      PresenceLayer(presence: p, geometry: presenceGeometry(routed),
-                    avatar: GuideController.shared.birdAway(session.identity.url.path) ? .none : prefs.agentAvatar,
-                    lead: p === session.presence && !session.helperPresences.isEmpty)
+    if panelImages == nil {
+      PresenceLayer(presence: session.presence, geometry: presenceGeometry(routed),
+                    avatar: GuideController.shared.birdAway(session.identity.url.path) ? .none : prefs.agentAvatar)
     }
     if let i = tab.selectedConnection, let mid = routed.first(where: { $0.connection == i })?.path.applying(cam.transform).midPoint {
       Button { if session.isEditable { session.removeConnection(at: i, in: tab.scope); tab.selectedConnection = nil } } label: {
@@ -629,7 +628,8 @@ struct GraphCanvas: View {
     return rects
   }
 
-  private var interacting: Bool { drag != nil || junctionDrag != nil || pending != nil || marquee != nil || panStart != nil || zoomStart != nil || noteDrag != nil || selectionDrag != nil }
+  private var placing: Bool { drag != nil || junctionDrag != nil || boundaryDrag != nil || noteDrag != nil || selectionDrag != nil || pending != nil }
+  private var interacting: Bool { placing || marquee != nil || panStart != nil || zoomStart != nil }
 
   // MARK: - Data
 
@@ -702,6 +702,7 @@ struct GraphCanvas: View {
     var executionList = false
     var count: UInt32?
     var thread: AgentPresence.Wire? = nil  // a connection, as the Agent's thread knows it
+    var adjacent = false
     var trunk = false      // a shared segment, drawn once per output
     var fork: CGPoint? = nil
   }
@@ -728,8 +729,7 @@ struct GraphCanvas: View {
     return PresenceGeometry(card: { k in shown.contains(k) ? outlineRect(k) : nil },
                             wire: { w in routed.first { $0.thread == w }?.path },
                             dotted: { w in session.isDraftWire(from: w.from, to: w.to) },
-                            camera: base,
-                            obstacles: { cardKeys.map(cardRect) })
+                            camera: base)
   }
 
   /// Every wire of the scope, routed once per update and used for drawing,
@@ -763,7 +763,8 @@ struct GraphCanvas: View {
                             style: i == tab.selectedConnection ? .selected : style(from: fk, port: fp, to: tk),
                             dotted: session.isDraftWire(from: fk, to: tk),
                             executionList: batch.executionList, count: batch.count,
-                            thread: AgentPresence.Wire(from: fk, fromPort: fp, to: tk, toPort: tp)))
+                            thread: AgentPresence.Wire(from: fk, fromPort: fp, to: tk, toPort: tp),
+                            adjacent: tab.selection.contains(fk) || tab.selection.contains(tk)))
     }
     if let b {
       for p in b.inputs {
@@ -772,14 +773,14 @@ struct GraphCanvas: View {
         let upstream = session.boundaryInputSource(tab.scope, port: p.name)
         let batch = upstream.map { session.executionWire($0.0, $0.1) } ?? session.executionWire(inner.0, inner.1, output: false)
         out.append(RoutedWire(connection: nil, path: Path(), style: .normal, dotted: session.isDraftWire(from: inner.0, to: nil),
-                              executionList: batch.executionList, count: batch.count))
+                              executionList: batch.executionList, count: batch.count, adjacent: tab.selection.contains(inner.0)))
       }
       for p in b.outputs {
         guard let inner = p.inner, session.instance(inner.0) != nil else { continue }
         ends.append((portWorld(inner.0, inner.1, output: true), p.point))
         let batch = session.executionWire(inner.0, inner.1)
         out.append(RoutedWire(connection: nil, path: Path(), style: style(from: inner.0, port: inner.1, to: nil),
-                              dotted: session.isDraftWire(from: inner.0, to: nil), executionList: batch.executionList, count: batch.count))
+                              dotted: session.isDraftWire(from: inner.0, to: nil), executionList: batch.executionList, count: batch.count, adjacent: tab.selection.contains(inner.0)))
       }
     }
     for j in placed {
@@ -788,7 +789,8 @@ struct GraphCanvas: View {
       for (i, at) in zip(members, trunk.starts) { ends[i].a = at }
       let batch = session.executionWire(j.card, j.port)
       let wire = RoutedWire(connection: nil, path: Path(), style: style(from: j.card, port: j.port, to: nil),
-                            dotted: session.isDraftWire(from: j.card, to: nil), executionList: batch.executionList, trunk: true)
+                            dotted: session.isDraftWire(from: j.card, to: nil), executionList: batch.executionList,
+                            adjacent: members.contains { out[$0].adjacent }, trunk: true)
       ends.append((portWorld(j.card, j.port, output: true), j.at))
       out.append(wire)
       for segment in trunk.segments {
@@ -984,7 +986,7 @@ struct GraphCanvas: View {
   // MARK: - Layers
 
   private var background: some View {
-    CanvasDots(session: session, scope: scopeKey, shown: prefs.showGrid, spacing: prefs.gridSize)
+    CanvasDots(session: session, scope: scopeKey, shown: prefs.showGrid && placing, spacing: prefs.gridSize)
     .background(Color(nsColor: .textBackgroundColor))
     .contentShape(Rectangle())
     .gesture(backgroundDrag)
@@ -1021,7 +1023,7 @@ struct GraphCanvas: View {
   private func cardView(_ k: CardKey, card: MeasuredCard) -> some View {
     let data = card.data, g = card.geometry
     let zoom = camera.zoom, selected = tab.selection.contains(k)
-    let presence = session.presence(forCard: k)
+    let presence = session.presence
     let rootStart = data.kind == .trigger && !k.contains("/")
     let start: CardNodeView.StartButton? = !rootStart ? nil
       : session.runActive ? .stop(enabled: session.canStopRun)
@@ -1660,6 +1662,7 @@ struct GraphCanvas: View {
     // Keep the point under the cursor fixed.
     c.x = p.x - (p.x - c.x) * nz / c.zoom
     c.y = p.y - (p.y - c.y) * nz / c.zoom
+    if nz != c.zoom { onZoom(nz) }
     c.zoom = nz
     session.cameras[scopeKey] = c
   }
@@ -1697,7 +1700,7 @@ struct GraphCanvas: View {
     }
   }
 
-  /// A resize can hide Cards that were visible before the chat or sidebar moved.
+  /// A resize can hide Cards that were visible before the sidebar moved.
   private func frameAfterResize(from old: CGSize, to new: CGSize) {
     guard old != new, new.width > 0, new.height > 0, tab.framedScopes.contains(scopeKey) else { return }
     let cards = cardKeys.map(cardRect)
@@ -1766,7 +1769,7 @@ struct GraphCanvas: View {
       var frame = layout
       frame.layoutCamera = (camera.x, camera.y, camera.zoom)
       return frame.canvasLayer(wires)
-        .background(CanvasGrid(camera: camera, show: prefs.showGrid, size: prefs.gridSize))
+        .background(CanvasGrid(camera: camera, show: false, size: prefs.gridSize))
         .background(Color(nsColor: .textBackgroundColor))
         .environment(prefs)
         .environment(\.colorScheme, colorScheme)

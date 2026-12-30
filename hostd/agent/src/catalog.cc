@@ -10,7 +10,7 @@
 #include <optional>
 #include <set>
 
-#include "agent/runtime.hh"
+#include "agent/tool_types.hh"
 #include "agent/shared_catalog.hh"
 #include "host/agent_policy.hh"
 #include "host/failure.hh"
@@ -233,7 +233,7 @@ auto ObjectSchema(const reflection::Object& object, int depth, bool top)
   // How much of the snapshot a model reads (tool_views.hh).
   if (object.name()->str() == "Tsugumi.RPC.ProjectInspectRequest")
     properties["sections"] =
-        R"({"type":"array","items":{"type":"string","enum":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]},"description":"Default: first seven."})";
+        R"({"type":"array","items":{"type":"string","enum":["cards","wires","files","settings","notes","diagnostics","run","layout","definitions"]},"description":"Defaults to all except layout and definitions."})";
   if (object.name()->str() == "Tsugumi.RPC.CardIdRequest") {
     properties.erase("stem");
     properties["name"] =
@@ -715,17 +715,17 @@ Catalog::Catalog() {
         }
       if (tool.spec.name == "project_shell")
         tool.spec.description =
-            "Run bash in the project VM (staged copy; exit 0 saves atomically; "
-            "trackedPaths files are read-only and not saved). "
-            "Attached: attached/<sha256[:16]>/; scratch/ persists. "
-            "Extra tools: `nix shell nixpkgs#<pkg> -c <cmd>`.";
+            "Bash in a staged project VM. Exit 0 saves edits atomically. "
+            "trackedPaths are read-only. scratch/ persists. "
+            "See attached/<sha256[:16]>/. Use nix shell nixpkgs#<pkg> -c <cmd> "
+            "for extra tools, runs/probe for saved inputs.";
       if (tool.spec.name == "card_id")
         tool.spec.description =
             "Reserve a new permanent Card id derived from name; returns id. "
             "project_path: externals/<id>; omitted means the root.";
       if (tool.spec.name == "project_inspect")
         tool.spec.description =
-            "Read project revision and selected sections.";
+            "Read selected sections and current rev for base_rev.";
       if (tool.spec.name == "run_record")
         tool.spec.description +=
             " Values are decoded to JSON.";
@@ -746,12 +746,19 @@ Catalog::Catalog() {
       if (tool.spec.name == "project_save")
         tool.spec.description +=
             " " + (settings.saveNote() ? settings.saveNote()->str() : "");
-      if (tool.spec.name == "probe") {
+      if (tool.spec.name == "probe" || tool.spec.name == "run_plan") {
         auto schema = json::Object(tool.spec.input_schema);
         auto fields = json::Object(schema.at("properties"));
         fields["card"] = R"({"type":"string"})";
         schema["properties"] = json::Encode(fields);
-        schema["required"] = R"(["base_rev","card","run_id","script"])";
+        if (tool.spec.name == "probe") {
+          schema["required"] = R"(["base_rev","card","run_id","script"])";
+          tool.spec.description +=
+              " parameter_changes compares saved_json with current_json.";
+        } else {
+          tool.spec.description +=
+              " With from_run, propagation defaults to false. Otherwise true.";
+        }
         tool.spec.input_schema = json::Encode(schema);
       }
       if (tool.spec.name == "run" || tool.spec.name == "run_status") {
@@ -772,11 +779,11 @@ Catalog::Catalog() {
         tool.spec.input_schema = json::Encode(schema);
         tool.spec.description =
             (tool.spec.name == "run"
-                 ? "workflow runs fresh from the root trigger. experiment "
-                   "reuses matching outputs, or runs card fresh. Only connected "
-                   "inputs need history (from_run defaults to latest, invocation to last). "
-                   "Only propagate:true continues downstream."
-                 : "Get status of run_id, active run, or latest run.") +
+                 ? "Start at the root with workflow (fresh) or experiment "
+                   "(allow reuse). In experiment, card starts one Code Card "
+                   "fresh. Only wired inputs need history (from_run defaults to latest)."
+                 : "Follow a Run by full run_id. Omit for the active or latest "
+                   "Run. uses_partial_result indicates actual reuse.") +
             std::string(" ") + settings.runWait()->description()->str();
       }
       tool.mutating = OwnOperationId(object);
@@ -831,17 +838,6 @@ auto Catalog::AllSpecs() const -> std::vector<ToolSpec> {
       {"reference_read",
        "Read a bundled reference by file name.",
        R"({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})"});
-  {
-    const auto* definition = SharedCatalog().guide()->showTool();
-    specs.push_back({definition->name()->str(),
-                     definition->description()->str(),
-                     SharedToolSchema(definition->name()->str())});
-  }
-  {
-    const auto* definition = SharedCatalog().delegateTool();
-    specs.push_back({"delegate", definition->description()->str(),
-                     SharedToolSchema(definition->name()->str())});
-  }
   for (auto& spec : specs) spec.input_schema = CompactSchema(spec.input_schema);
   return specs;
 }
@@ -871,12 +867,6 @@ auto Families() -> std::map<std::string, std::map<std::string, std::string>> {
 }  // namespace
 
 auto Catalog::Allows(std::string_view name, ModelRole role) const -> bool {
-  if (role == ModelRole::Guide) {
-    return name == "guide_show" || name == "demo_list" || name == "demo_read" ||
-           name == "reference_read" || name == "tool_result_read" ||
-           ContainsName(SharedCatalog().guide()->tools(), name);
-  }
-  if (name == "guide_show") return false;
   if (role == ModelRole::ScopedHelper)
     return ContainsName(SharedCatalog().modelTools()->scoped(), name);
   return true;
@@ -1049,13 +1039,13 @@ auto Catalog::ResolveCall(const ToolCall& call, ModelRole role) const
   return resolved;
 }
 
-auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
+auto Catalog::ModelSpecs(ModelRole role) const
     -> std::vector<ToolSpec> {
   const auto all = AllSpecs();
   std::vector<ToolSpec> result;
   for (const auto* entry : *SharedCatalog().modelTools()->core()) {
     const auto name = entry->str();
-    if (!Allows(name, role) || (name == "delegate" && !can_delegate)) continue;
+    if (!Allows(name, role)) continue;
     const auto found =
         std::find_if(all.begin(), all.end(),
                      [&](const auto& tool) { return tool.name == name; });
@@ -1095,14 +1085,11 @@ auto Catalog::ModelSpecs(ModelRole role, bool can_delegate) const
       "Call grouped actions (omit action for schemas): " + family_index,
       schema};
   if (!families.empty()) result.push_back(index);
-  if (role == ModelRole::Guide)
-    for (const auto& tool : all)
-      if (tool.name == "guide_show") result.push_back(tool);
   return result;
 }
 
 auto Catalog::Offered(std::string_view name, ModelRole role) const -> bool {
-  return std::ranges::any_of(ModelSpecs(role, true), [&](const ToolSpec& spec) {
+  return std::ranges::any_of(ModelSpecs(role), [&](const ToolSpec& spec) {
     return spec.name == name;
   });
 }

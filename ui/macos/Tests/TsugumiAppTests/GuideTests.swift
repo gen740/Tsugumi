@@ -8,47 +8,31 @@ import TsugumiAgentClient
 import TsugumiLauncher
 import TsugumiRPC
 
-/// The guide's guide_show: what it points at and the buttons it offers.
 @Test func guideShowIsReadIntoButtons() {
-  let shown = GuideAction.parse(#"{"highlight": " run ", "actions": [{"kind": "run", "label": "実行する"},"#
-    + #"{"kind": "open_demo", "demo": "live-stream", "label": ""}, {"kind": "save", "label": "x"},"#
-    + #"{"kind": "open_card", "card": "summarize", "label": "設定"}, {"kind": "home", "label": "Home"}]}"#)
+  typealias Kind = Tsugumi_GuideScript_ActionKind
+  let shown = GuideAction.show(host: [
+    "highlight": " run ", "say": " CSV を作ります。 ", "choices": ["次へ", " ", "もっと詳しく", "a", "b", "c"],
+    "open": " card:archive/copy ", "endTour": true,
+    "actions": [["kind": Kind.run, "label": "実行する"],
+                ["kind": Kind.openDemo, "demo": "live-stream", "label": ""],
+                ["label": "unknown"],
+                ["kind": Kind.openCard, "card": "summarize", "label": "設定"],
+                ["kind": Kind.home, "label": "Home"]] as [[String: Any]],
+  ])
   #expect(shown.highlight == "run")
   // Unknown kinds are dropped; at most three buttons; an empty label falls back to the kind.
   #expect(shown.actions.map(\.kind) == [.run, .openDemo, .openCard])
   #expect(shown.actions[1].demo == "live-stream" && shown.actions[1].label == "open_demo")
   #expect(shown.actions[2].card == "summarize")
-  #expect(GuideAction.parse("{").actions.isEmpty && GuideAction.parse("{}").highlight == nil)
-  // What the bird says and the replies to tap (empty ones dropped, at most four).
-  let spoken = GuideAction.parse(#"{"highlight": "card:generate", "say": " CSV を作ります。 ", "choices": ["次へ", " ", "もっと詳しく", "a", "b", "c"]}"#)
-  #expect(spoken.say == "CSV を作ります。" && spoken.choices == ["次へ", "もっと詳しく", "a", "b"])
+  #expect(shown.say == "CSV を作ります。" && shown.choices == ["次へ", "もっと詳しく", "a", "b"])
+  #expect(shown.endTour && shown.open == "card:archive/copy")
+  #expect(GuideAction.show(host: [:]) == GuideShow())
 }
 
-/// The bubble says the opening of an answer that gave it no line: whole
-/// sentences up to about 120 characters.
-@Test func theBubbleSaysTheOpening() {
-  #expect(GuideController.firstSentence("**実行は成功**しました。全 Card が動きました。") == "実行は成功しました。全 Card が動きました。")
-  let long = "これは最初の文です。" + String(repeating: "い", count: 115) + "。"
-  #expect(GuideController.firstSentence(long) == "これは最初の文です。")
-  #expect(GuideController.firstSentence("\n## 見方\n- `heading` が見出しです") == "見方")
-  #expect(GuideController.firstSentence("   ") == nil)
-  let shortened = GuideController.firstSentence(String(repeating: "あ", count: 200)) ?? ""
-  #expect(!shortened.isEmpty && shortened.count < 200)
-  #expect(GuideAction.parse(#"{"endTour": true}"#).endTour && !GuideAction.parse("{}").endTour)
-  #expect(GuideAction.parse(#"{"open": " card:archive/copy ", "highlight": "param:rows"}"#).open == "card:archive/copy")
-}
-
-/// guide_show "open" names the panels under the canvas; the versions and a Card are no panel.
 @Test func theGuideOpensThePanelsByName() {
   #expect(GuideController.panel("logs") == .log && GuideController.panel("timeline") == .timeline)
   #expect(GuideController.panel("terminal") == .terminal)
   #expect(GuideController.panel("versions") == nil && GuideController.panel("card:summarize") == nil)
-}
-
-/// A long answer sends the user to the chat; one the bubble holds does not.
-@Test func aLongAnswerPointsToTheChat() {
-  #expect(GuideController.saysMore(String(repeating: "あ", count: 300), than: "要点です。"))
-  #expect(!GuideController.saysMore("要点です。少しだけ補足。", than: "要点です。"))
 }
 
 /// The tour's copy is recognised whichever spelling of its folder a window has.
@@ -101,26 +85,4 @@ import TsugumiRPC
   #expect(stage.perch?.id == "card:\(card)")
   #expect(stage.perch?.spot.zoom == 0.39)
   window.contentView = nil
-}
-
-/// Failed status reads are retried once and preserve the last known connection.
-@MainActor @Test func guideAvailabilityRecoversWithoutPolling() async {
-  var reads = 0
-  var failures = 1
-  let guide = GuideController(availability: {
-    reads += 1
-    if failures > 0 {
-      failures -= 1
-      throw URLError(.cannotConnectToHost)
-    }
-    return (true, .unspecified)
-  }, observeHost: false)
-  #expect(await guide.checkAvailability())
-  #expect(guide.connected)
-  #expect(reads == 2)
-  failures = 2
-  let before = reads
-  #expect(!(await guide.checkAvailability()))
-  #expect(reads - before == 2)
-  #expect(guide.connected)
 }

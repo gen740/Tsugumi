@@ -13,7 +13,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
   case openSettings, openArtifacts, openLog, duplicate, fitAll, actualSize, zoomIn, zoomOut, arrange, group
   case addDraft, generateDrafts
   // Panels and the rest
-  case toggleChat, toggleLog, toggleTimeline, toggleTerminal, showDetails, addNote, formatSource, toggleGuide
+  case toggleMcpActivity, toggleLog, toggleTimeline, toggleTerminal, showDetails, addNote, formatSource, toggleGuide
   var id: String { rawValue }
 
   var title: String {
@@ -36,15 +36,15 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case .arrange: return String(localized: "整列")
     case .group: return String(localized: "グループ操作")
     case .addDraft: return String(localized: "Draft Card を追加")
-    case .generateDrafts: return String(localized: "Draft から Card を生成")
-    case .toggleChat: return String(localized: "チャットの表示切替")
+    case .generateDrafts: return String(localized: "Draft の実装を依頼…")
+    case .toggleMcpActivity: return String(localized: "MCP の操作履歴")
     case .toggleLog: return String(localized: "ログの表示切替")
     case .toggleTimeline: return String(localized: "タイムラインの表示切替")
     case .toggleTerminal: return String(localized: "ターミナルの表示切替")
     case .showDetails: return String(localized: "選択した Card の詳細")
     case .addNote: return String(localized: "付箋を追加")
     case .formatSource: return String(localized: "ソースコードを整形")
-    case .toggleGuide: return String(localized: "ガイドのツグミに聞く")
+    case .toggleGuide: return String(localized: "デモガイドを表示")
     }
   }
 
@@ -69,7 +69,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case .group: return KeyBinding(key: "g")
     case .addDraft: return KeyBinding(key: "e")
     case .generateDrafts: return KeyBinding(key: "d", shift: true)
-    case .toggleChat: return KeyBinding(key: "j", command: true, option: true)
+    case .toggleMcpActivity: return KeyBinding(key: "j", command: true, option: true)
     case .toggleLog: return KeyBinding(key: "l", command: true, option: true)
     case .toggleTimeline: return KeyBinding(key: "t", command: true, option: true)
     case .toggleTerminal: return KeyBinding(key: "`", control: true)
@@ -207,12 +207,6 @@ final class AppPreferences {
     }
   }
 
-  enum SendKey: String, CaseIterable, Identifiable {
-    case returnKey, commandReturn
-    var id: String { rawValue }
-    var label: String { self == .returnKey ? String(localized: "Return で送信（⇧Return で改行）") : String(localized: "⌘Return で送信（Return で改行）") }
-  }
-
   private(set) var languageRestart: LanguageRestart
   var language: Language {
     didSet {
@@ -222,7 +216,6 @@ final class AppPreferences {
     }
   }
   var quitAfterLastWindowClosed: Bool { didSet { d.set(quitAfterLastWindowClosed, forKey: "app.quitAfterLastWindowClosed") } }
-  var sendKey: SendKey { didSet { d.set(sendKey.rawValue, forKey: "chat.sendKey") } }
   var theme: Theme { didSet { d.set(theme.rawValue, forKey: "app.theme"); applyTheme() } }
   var showGrid: Bool { didSet { d.set(showGrid, forKey: "canvas.grid") } }
   var gridSize: Double { didSet { d.set(gridSize, forKey: "canvas.gridSize") } }
@@ -259,7 +252,6 @@ final class AppPreferences {
     language = selectedLanguage
     languageRestart = LanguageRestart(running: selectedLanguage)
     quitAfterLastWindowClosed = d.bool(forKey: "app.quitAfterLastWindowClosed")
-    sendKey = SendKey(rawValue: d.string(forKey: "chat.sendKey") ?? "") ?? .returnKey
     theme = Theme(rawValue: d.string(forKey: "app.theme") ?? "") ?? .system
     showGrid = d.object(forKey: "canvas.grid") as? Bool ?? true
     gridSize = d.object(forKey: "canvas.gridSize") as? Double ?? 20

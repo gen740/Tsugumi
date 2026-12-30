@@ -1,3 +1,4 @@
+import { Handoff, type HandoffKind } from './toolCall'
 import { Observable } from './observable'
 import type { Stage } from './canvasKit'
 import { uuid } from '../wire/rpc'
@@ -58,21 +59,22 @@ export class WorkflowTab extends Observable {
   }
 }
 
-export type BottomPanel = 'log' | 'timeline' | 'terminal'
-export const BOTTOM_PANELS: BottomPanel[] = ['log', 'timeline', 'terminal']
-export const BOTTOM_TITLES: Record<BottomPanel, string> = { log: L('ログ'), timeline: L('タイムライン'), terminal: L('ターミナル') }
-export const BOTTOM_ICONS: Record<BottomPanel, string> = { log: 'text.alignleft', timeline: 'chart.bar.xaxis', terminal: 'terminal' }
+export const BOTTOM_PANELS = ['timeline', 'log', 'artifacts', 'terminal'] as const
+export type BottomPanel = typeof BOTTOM_PANELS[number]
+export const BOTTOM_TITLES: Record<BottomPanel, string> = { log: L('ログ'), timeline: L('タイムライン'), artifacts: L('成果物'), terminal: L('ターミナル') }
+export const BOTTOM_ICONS: Record<BottomPanel, string> = { log: 'text.alignleft', timeline: 'chart.bar.xaxis', artifacts: 'shippingbox', terminal: 'terminal' }
 
 /** State of one main window: which project is open, its tabs and panels. */
 export class Workspace extends Observable {
   session?: ProjectSession
   tabs: WorkflowTab[] = []
   activeTab?: string
-  showChat = true
+  showMcpActivity = false
+  handoff?: Handoff
   /** The sidebar column (NavigationSplitView's columns: all / detail only). */
-  showSidebar = true
+  showSidebar = false
   showBottom = false
-  bottomPanel: BottomPanel = 'log'
+  bottomPanel: BottomPanel = 'timeline'
   /** Log filter chosen from elsewhere (an issue, a Card menu, a stage icon). */
   logCard?: CardKey
   logRunId?: string
@@ -89,6 +91,9 @@ export class Workspace extends Observable {
 
   open(s: ProjectSession, scope?: string[]) {
     if (this.session !== s) {
+      this.handoff = undefined
+      this.showMcpActivity = false
+      this.logCard = this.logStage = undefined
       this.logRunId = undefined
       this.logInvocation = undefined
     }
@@ -100,6 +105,8 @@ export class Workspace extends Observable {
   }
 
   close() {
+    this.handoff = undefined
+    this.showMcpActivity = false
     this.session = undefined
     this.tabs = []
     this.activeTab = undefined
@@ -132,7 +139,14 @@ export class Workspace extends Observable {
     this.changed()
   }
 
-  set<K extends 'showChat' | 'showSidebar' | 'showBottom' | 'bottomPanel' | 'logCard' | 'logRunId' | 'logInvocation' | 'logStage'>(k: K, v: Workspace[K]) {
+  previewRequest(kind: HandoffKind, scope: string[], cards: CardKey[]) {
+    if (!this.session || !cards.length) return
+    this.handoff = new Handoff(this.session, kind, scope, cards)
+    this.showMcpActivity = true
+    this.changed()
+  }
+
+  set<K extends 'handoff' | 'showMcpActivity' | 'showSidebar' | 'showBottom' | 'bottomPanel' | 'logCard' | 'logRunId' | 'logInvocation' | 'logStage'>(k: K, v: Workspace[K]) {
     ;(this as Workspace)[k] = v
     this.changed()
   }

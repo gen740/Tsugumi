@@ -7,9 +7,8 @@
 #include "tsugumi/util/fs.hh"
 
 namespace tsugumi::host {
-ProjectRegistry::ProjectRegistry(StateGate& g, sql::Db& database,
-                                 ConversationPath opened)
-    : gate(g), db(database), conversation_path(std::move(opened)) {}
+ProjectRegistry::ProjectRegistry(StateGate& g, sql::Db& database)
+    : gate(g), db(database) {}
 
 auto ProjectRegistry::ValidateLocation(const std::string& project,
                                        const std::filesystem::path& path)
@@ -18,11 +17,6 @@ auto ProjectRegistry::ValidateLocation(const std::string& project,
     if ((id == project) != (location.folder == path))
       throw Failure(FailureCode::conflict,
                     "This project identity or folder is being started");
-  if (auto opened = conversation_path(project);
-      opened && *opened != path / ".tsugumi")
-    throw Failure(
-        FailureCode::conflict,
-        "This project identity has conversations open in another folder");
   auto old = db.prepare("SELECT path FROM project_paths WHERE id=?");
   old.bind(1, project);
   if (old.step() && std::filesystem::is_directory(old.text(0)) &&

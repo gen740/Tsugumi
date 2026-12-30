@@ -25,7 +25,7 @@ Each call copies the report source into a scratch folder and renders there. Cach
 
 The `report` Artifact holds the rendered HTML, the source, `tsugumi-params.json` with the parameters it rendered with, `metadata.json` naming the entry, and related files. The page shows its source in a collapsible section that works without JavaScript. The `html` Artifact contains the rendered entry. Both outputs can feed downstream Cards. The demo records input and output values; Run History says which run produced it, and later edits and runs do not change it. While rendering, the Card shows a short note in its `markdown` view; the view is live and not saved.
 
-HTML embeds figures, styles and other resources, including relative source assets. Open `index.html` in **Card settings → Artifacts** to view it, also after a restart. The Mac and Web previews are static: scripts and network requests are disabled. Download the HTML to inspect script-dependent widgets outside Tsugumi. The preview supports HTML up to 32 MiB; larger files remain exportable.
+HTML embeds figures, styles and other resources, including relative source assets. Open `index.html` in **Card settings → Run results → Artifacts** to view it, also after a restart. The Mac and Web previews are static: scripts and network requests are disabled. Download the HTML to inspect script-dependent widgets outside Tsugumi. The preview supports HTML up to 32 MiB; larger files remain exportable.
 
 Renderer output in the Card's log keeps chunk names and source lines. A rendering error fails the call and returns no outputs. Cancelling, stopping the project or reaching the deadline ends the renderer's process tree; the next run starts fresh.
 

@@ -232,7 +232,7 @@ def test_agent_rpc_reaches_the_authenticated_agent_listener(web, tmp_path):
             return result["payload"]["value_type"]
 
         assert call(1, "HelloRequest", {"token": token}) == "HelloResult"
-        assert call(2, "ConversationListRequest", {}) == "ConversationList"
+        assert call(2, "ToolCatalogRequest", {}) == "ToolCatalog"
 
 
 @pytest.mark.skipif(not TSUGUMID.exists(), reason="needs tsugumid")

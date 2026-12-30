@@ -102,7 +102,7 @@ def stop_services(root, group=None):
                 if pid != os.getpid() and (own in command or
                     (pid in recorded and any(binary in command for binary in
                      ('tsugumi-hostd', 'tsugumid', 'server.js', 'tsugumi-vmctl', 'tsugumi-vmhost'))) or
-                    (any(name in command for name in ('server.js', 'mcp.js', 'model_fixture.py',
+                    (any(name in command for name in ('server.js', 'mcp.js',
                         'test-binary-cache.py', 'tsugumi_document_edit_driver')) and marked_service_process(pid, root)))}
     pending = set()
     for sig in (signal.SIGTERM, signal.SIGKILL):

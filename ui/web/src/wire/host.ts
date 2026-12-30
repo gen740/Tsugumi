@@ -2,7 +2,7 @@ import { Builder, ByteBuffer } from 'flatbuffers'
 import * as H from '../../shared/gen/tsugumi/host'
 import { HelloRequestT } from '../../shared/gen/tsugumi/service/hello-request'
 import { Client } from '../../shared/gen/tsugumi/trace/client'
-import { L, modelErrorMessage } from '../i18n'
+import { L, hostErrorMessage } from '../i18n'
 import { RPCError, s, webSocketTransport, type Transport } from './rpc'
 
 export class HostConnection {
@@ -18,7 +18,7 @@ export class HostConnection {
     const reply = H.Message.getRootAsMessage(new ByteBuffer(response)).unpack().payload as H.ReplyT
     if (reply.valueType === H.ReplyPayload.Failure) {
       const failure = reply.value as import('../../shared/gen/tsugumi/service/failure').FailureT
-      throw new Error(modelErrorMessage(s(failure.message), failure.code))
+      throw new Error(hostErrorMessage(s(failure.message), failure.code))
     }
     if (reply.valueType !== expected) throw new RPCError('protocol', 'Unexpected Host RPC reply')
     return reply.value as T

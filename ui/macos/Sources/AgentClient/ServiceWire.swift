@@ -3,13 +3,20 @@ import Foundation
 import TsugumiRPC
 
 /// Generated FlatBuffers objects are adapted to the application's presentation
-/// values. Only the model's open-ended content blocks are decoded from JSON.
+/// values.
 enum ServiceWire {
   static func hostMethod(_ method: String) -> Bool {
     return hostMethods.contains(method)
   }
   private static let hostMethods: Set<String> = [
-"IdentifierReserveRequest", "DemoListRequest", "DemoReadRequest", "GuideGetRequest", "GuideAdvanceRequest", "EnvironmentRequest", "HostTerminalRequest", "ExecutionServicesRequest", "ExecutionProbeRemeasureRequest", "ExecutionServicePutRequest", "ExecutionServiceRemoveRequest", "ExecutionProjectAuthorizeRequest", "ExecutionProjectRevokeRequest", "RegisterProjectRequest", "RegisterFolderRequest", "SkillsListRequest", "ProjectTrustRequest", "SettingsGetRequest", "SettingsUpdateRequest", "ProviderSetRequest", "ProviderStatusRequest", "SignInBeginRequest", "SignInActionRequest", "SignInStatusRequest", "HostProjectDefaultsRequest", "HostProjectInfoRequest", "HostProjectCreateRequest", "HostProjectDuplicateRequest", "HostDemoListRequest", "HostDemoCopyRequest", "HostRecentListRequest", "HostRecentRememberRequest", "HostRecentForgetRequest"]
+    "IdentifierReserveRequest", "DemoListRequest", "DemoReadRequest", "GuideGetRequest", "GuideAdvanceRequest",
+    "EnvironmentRequest", "HostTerminalRequest", "ExecutionServicesRequest", "ExecutionProbeRemeasureRequest",
+    "ExecutionServicePutRequest", "ExecutionServiceRemoveRequest", "ExecutionProjectAuthorizeRequest",
+    "ExecutionProjectRevokeRequest", "RegisterProjectRequest", "SkillsListRequest", "ProjectTrustRequest",
+    "SettingsGetRequest", "SettingsUpdateRequest", "HostProjectDefaultsRequest", "HostProjectInfoRequest",
+    "HostProjectCreateRequest", "HostProjectDuplicateRequest", "HostDemoListRequest", "HostDemoCopyRequest",
+    "HostRecentListRequest", "HostRecentRememberRequest", "HostRecentForgetRequest",
+  ]
 
   /// The host's language for a request field: the enum itself, or the
   /// language code the app keeps in its settings ("en"; anything else is Japanese).
@@ -44,7 +51,7 @@ enum ServiceWire {
         e.demo = f["demo"] as? String; e.title = f["title"] as? String
         e.connected = f["connected"] as? Bool ?? false; e.active = f["active"] as? Bool ?? false
         e.run = f["run"] as? String; e.state = f["state"] as? Tsugumi_Data_RunState ?? .unspecified
-        e.scripted = f["scripted"] as? Bool ?? true; e.expectedStep = f["expected_step"] as? String
+        e.expectedStep = f["expected_step"] as? String
         v.event = e
         return (Tsugumi_Host_RequestPayload.guideadvancerequest.rawValue, v)
       case "EnvironmentRequest":
@@ -77,42 +84,7 @@ enum ServiceWire {
           setting.setDocument(try JSONValue.settingValue(item["value"] ?? NSNull()))
           return setting
         }
-        // The object API starts with an empty account guard; only onboarding sends one.
-        v.chatgptAccount = nil
         return (Tsugumi_Host_RequestPayload.settingsupdaterequest.rawValue, v)
-      case "ProviderSetRequest":
-        let v = Tsugumi_Host_ProviderSetRequestT()
-        v.profile = fields["profile"] as? String ?? "desktop"
-        v.id = fields["id"] as? Tsugumi_Service_ProviderId ?? .none_
-        v.provider = fields["provider"] as? Tsugumi_Host_ProviderInputT
-        v.remove = fields["remove"] as? Bool ?? false
-        return (Tsugumi_Host_RequestPayload.providersetrequest.rawValue, v)
-      case "ProviderStatusRequest":
-        let v = Tsugumi_Host_ProviderStatusRequestT()
-        v.profile = fields["profile"] as? String ?? "desktop"
-        v.id = fields["id"] as? Tsugumi_Service_ProviderId ?? .none_
-        return (Tsugumi_Host_RequestPayload.providerstatusrequest.rawValue, v)
-      case "SignInBeginRequest":
-        let v = Tsugumi_Host_SignInBeginRequestT()
-        v.profile = fields["profile"] as? String ?? "desktop"
-        v.clientId = fields["client_id"] as? String
-        v.consent = fields["consent"] as? Bool ?? false
-        v.issuer = fields["issuer"] as? String
-        v.resource = fields["resource"] as? String
-        v.replacePending = fields["replace_pending"] as? Bool ?? false
-        return (Tsugumi_Host_RequestPayload.signinbeginrequest.rawValue, v)
-      case "SignInActionRequest":
-        let v = Tsugumi_Host_SignInActionRequestT()
-        v.profile = fields["profile"] as? String ?? "desktop"
-        v.attemptId = fields["attempt_id"] as? String
-        v.action = fields["action"] as? Tsugumi_Host_SignInAction ?? .unspecified
-        v.clientId = fields["client_id"] as? String
-        return (Tsugumi_Host_RequestPayload.signinactionrequest.rawValue, v)
-      case "SignInStatusRequest":
-        let v = Tsugumi_Host_SignInStatusRequestT()
-        v.profile = fields["profile"] as? String ?? "desktop"
-        v.attemptId = fields["attempt_id"] as? String
-        return (Tsugumi_Host_RequestPayload.signinstatusrequest.rawValue, v)
       case "ExecutionServicesRequest": return (Tsugumi_Host_RequestPayload.executionservicesrequest.rawValue, Tsugumi_Host_ExecutionServicesRequestT())
       case "ExecutionServicePutRequest":
         let v = Tsugumi_Host_ExecutionServicePutRequestT()
@@ -163,13 +135,6 @@ enum ServiceWire {
         v.title = fields["title"] as? String
         v.path = fields["path"] as? String
         return (Tsugumi_Host_RequestPayload.registerprojectrequest.rawValue, v)
-      case "RegisterFolderRequest":
-        let v = Tsugumi_Host_RegisterFolderRequestT()
-        v.projectId = fields["project_id"] as? String ?? ""
-        v.resourceId = fields["resource_id"] as? String ?? ""
-        v.folder = fields["folder"] as? String ?? ""
-        v.title = fields["title"] as? String
-        return (Tsugumi_Host_RequestPayload.registerfolderrequest.rawValue, v)
       case "ProjectTrustRequest":
         let v = Tsugumi_Host_ProjectTrustRequestT()
         v.path = fields["path"] as? String ?? ""
@@ -177,7 +142,6 @@ enum ServiceWire {
         return (Tsugumi_Host_RequestPayload.projecttrustrequest.rawValue, v)
       case "SkillsListRequest":
         let v = Tsugumi_Host_SkillsListRequestT()
-        v.conversationId = fields["conversation_id"] as? String
         v.projectPath = fields["project_path"] as? String
         v.folders = fields["folders"] as? [String] ?? []
         return (Tsugumi_Host_RequestPayload.skillslistrequest.rawValue, v)
@@ -223,80 +187,23 @@ enum ServiceWire {
         let v = Tsugumi_Agent_CallIdRequestT()
         v.conversationId = fields["conversation_id"] as? String ?? ""
         return (Tsugumi_Agent_RequestPayload.callidrequest.rawValue, v)
-      case "ToolCatalogRequest": return (Tsugumi_Agent_RequestPayload.toolcatalogrequest.rawValue, Tsugumi_Agent_ToolCatalogRequestT())
       case "HelloRequest":
         let v = Tsugumi_Service_HelloRequestT()
         v.token = fields["token"] as? String ?? ""
         v.client = .macos
         return (Tsugumi_Agent_RequestPayload.hellorequest.rawValue, v)
-      case "ConfigureRequest":
-        let v = Tsugumi_Agent_ConfigureRequestT()
-        guard let provider = fields["provider"] as? Tsugumi_Service_ProviderSelectionT else {
-          throw CoreHostFailure(code: .invalidRequest, message: "A provider configuration is required")
-        }
-        v.provider = provider
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        return (Tsugumi_Agent_RequestPayload.configurerequest.rawValue, v)
-      case "ConversationCreateRequest":
-        let v = Tsugumi_Agent_ConversationCreateRequestT()
-        v.conversationId = fields["conversation_id"] as? String
-        v.projectId = fields["project_id"] as? String
-        v.role = fields["role"] as? Tsugumi_Agent_ConversationRole ?? .worker
-        return (Tsugumi_Agent_RequestPayload.conversationcreaterequest.rawValue, v)
-      case "ConversationListRequest":
-        let v = Tsugumi_Agent_ConversationListRequestT()
-        v.projectId = fields["project_id"] as? String
-        return (Tsugumi_Agent_RequestPayload.conversationlistrequest.rawValue, v)
-      case "ConversationGetRequest":
-        let v = Tsugumi_Agent_ConversationGetRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        return (Tsugumi_Agent_RequestPayload.conversationgetrequest.rawValue, v)
-      case "ConversationDeleteRequest":
-        let v = Tsugumi_Agent_ConversationDeleteRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        return (Tsugumi_Agent_RequestPayload.conversationdeleterequest.rawValue, v)
-      case "ConversationSendRequest":
-        let v = Tsugumi_Agent_ConversationSendRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        v.turnId = fields["turn_id"] as? String ?? ""
-        v.text = fields["text"] as? String ?? ""
-        v.display = fields["display"] as? String
-        v.selectedCards = fields["selected_cards"] as? [String] ?? []
-        v.selectedDisplays = fields["selected_displays"] as? [String] ?? []
-        v.skillNames = fields["skill_names"] as? [String] ?? []
-        v.scopedSkill = fields["scoped_skill"] as? String
-        v.intent = fields["intent"] as? String
-        v.attachedResources = fields["attached_resources"] as? [String] ?? []
-        return (Tsugumi_Agent_RequestPayload.conversationsendrequest.rawValue, v)
-      case "ConversationActionRequest":
-        let v = Tsugumi_Agent_ConversationActionRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        v.action = Tsugumi_Agent_Action(rawValue: (fields["action"] as? NSNumber)?.uint8Value ?? (["Resume": UInt8(0), "Retry": UInt8(1), "Continue": UInt8(2), "Compact": UInt8(3), "Reset": UInt8(4)][fields["action"] as? String ?? ""] ?? 0)) ?? .resume
-        v.focus = fields["focus"] as? String
-        return (Tsugumi_Agent_RequestPayload.conversationactionrequest.rawValue, v)
-      case "ConversationCancelRequest":
-        let v = Tsugumi_Agent_ConversationCancelRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        return (Tsugumi_Agent_RequestPayload.conversationcancelrequest.rawValue, v)
-      case "ConversationRunWakeRequest":
-        let v = Tsugumi_Agent_ConversationRunWakeRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        v.runWake = fields["run_wake"] as? Bool ?? true
-        return (Tsugumi_Agent_RequestPayload.conversationrunwakerequest.rawValue, v)
+      case "HandoffRequest":
+        let v = Tsugumi_Agent_HandoffRequestT()
+        v.projectId = fields["project_id"] as? String ?? ""
+        v.kind = fields["kind"] as? String ?? ""
+        v.cards = (fields["cards"] as? [String] ?? []).map(Optional.some)
+        return (Tsugumi_Agent_RequestPayload.handoffrequest.rawValue, v)
       case "EventsRequest":
         let v = Tsugumi_Agent_EventsRequestT()
         v.conversationId = fields["conversation_id"] as? String ?? ""
         v.afterSeq = (fields["after_seq"] as? NSNumber)?.uint64Value ?? 0
         v.limit = (fields["limit"] as? NSNumber)?.uint32Value ?? 200
         return (Tsugumi_Agent_RequestPayload.eventsrequest.rawValue, v)
-      case "ToolCallRequest":
-        let v = Tsugumi_Agent_ToolCallRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        v.projectId = fields["project_id"] as? String
-        v.name = fields["name"] as? String ?? ""
-        v.argumentsJson = fields["arguments_json"] as? String ?? ""
-        v.opId = fields["op_id"] as? String ?? ""
-        return (Tsugumi_Agent_RequestPayload.toolcallrequest.rawValue, v)
       case "DecisionResolveRequest":
         let v = Tsugumi_Agent_DecisionResolveRequestT()
         v.requestId = fields["request_id"] as? String ?? ""
@@ -310,14 +217,6 @@ enum ServiceWire {
         v.pendingOnly = fields["pending_only"] as? Bool ?? false
         v.cursor = (fields["cursor"] as? NSNumber)?.int64Value ?? 0
         return (Tsugumi_Agent_RequestPayload.decisionlistrequest.rawValue, v)
-      case "ConversationSummarizeRequest":
-        let v = Tsugumi_Agent_ConversationSummarizeRequestT()
-        v.conversationId = fields["conversation_id"] as? String ?? ""
-        guard let provider = fields["provider"] as? Tsugumi_Service_ProviderSelectionT else {
-          throw CoreHostFailure(code: .invalidRequest, message: "A provider configuration is required")
-        }
-        v.provider = provider
-        return (Tsugumi_Agent_RequestPayload.conversationsummarizerequest.rawValue, v)
       default: throw CoreHostFailure(code: .protocolError, message: "Unknown Agent request: \(method)")
       }
     }
@@ -363,10 +262,7 @@ enum ServiceWire {
     }
     guard let value else { throw CoreHostFailure(code: .protocolError, message: "Missing service reply") }
     if let failure = value as? Tsugumi_Service_FailureT {
-      if failure.code == .busy, let lock = failure.conversationLock {
-        throw CoreHostFailure.conversationLock(application: lock.application, pid: lock.pid)
-      }
-      throw CoreHostFailure(code: failure.code, message: failure.message, providerCode: failure.providerCode)
+      throw CoreHostFailure(code: failure.code, message: failure.message)
     }
     return value
   }
@@ -396,8 +292,6 @@ enum ServiceWire {
     case is Tsugumi_Host_EnvironmentStateT: return ["type": "EnvironmentState", "value": try view(value)]
     case is Tsugumi_Host_HostRuntimeT: return ["type": "HostRuntime", "value": value]
     case is Tsugumi_Host_HostTerminalDataT: return ["type": "HostTerminalData", "value": try view(value)]
-    case let changed as Tsugumi_Host_ProviderChangedT: return ["type": "ProviderChanged", "profile": changed.profile]
-    case let changed as Tsugumi_Host_SignInChangedT: return ["type": "SignInChanged", "profile": changed.profile]
     case let changed as Tsugumi_Host_SettingsChangedT: return ["type": "SettingsChanged", "revision": changed.revision]
     case let changed as Tsugumi_Host_ConversationChangedT: return ["type": "ConversationChanged", "conversation": changed.conversationId ?? ""]
     case let show as Tsugumi_Host_PageShowT: return ["type": "PageShow", "project": show.project, "card": show.card ?? "", "page": show.page ?? ""]
@@ -406,17 +300,6 @@ enum ServiceWire {
       return ["type": "ViewActionDispatch", "viewCommand": command]
     default: throw RPCError.disconnected
     }
-  }
-
-  static func conversation(_ v: Tsugumi_Agent_ConversationT) throws -> Conversation {
-    var result = Conversation()
-    result.rows = v.rows.compactMap { $0.map(ChatRow.init) }
-    result.id = v.id
-    if let context = v.context {
-      result.context.tokens = Int(clamping: context.tokens)
-      result.context.windowTokens = Int(clamping: context.windowTokens)
-    }
-    return result
   }
 
   static func view(_ value: NativeObject) throws -> Any {
@@ -429,7 +312,7 @@ enum ServiceWire {
         "text": v.text ?? "", "say": v.say ?? "", "highlight": v.highlight ?? "",
         "choices": v.choices.compactMap { $0 }, "actions": try v.actions.compactMap { try $0.map(view) },
         "open": v.open_ ?? "", "endTour": v.endTour, "present": v.present,
-        "note": v.note, "asked": v.asked ?? "", "project": v.project ?? ""]
+        "project": v.project ?? ""]
       if let tour = v.tour { out["tour"] = try view(tour) }
       return out
     case let v as Tsugumi_Host_GuideTourT:
@@ -479,7 +362,6 @@ enum ServiceWire {
     case let v as Tsugumi_Service_FailureT:
       var out: [String: Any] = [:]
       out["code"] = v.code
-      out["provider_code"] = v.providerCode
       out["message"] = v.message
       out["request_id"] = v.requestId
       return out
@@ -487,83 +369,12 @@ enum ServiceWire {
       var out: [String: Any] = [:]
       out["accepted"] = v.accepted
       return out
-    case let v as Tsugumi_Service_UsageT:
-      var out: [String: Any] = [:]
-      out["inputTokens"] = v.inputTokens
-      out["outputTokens"] = v.outputTokens
-      out["cacheReadTokens"] = v.cacheReadTokens
-      out["cacheWriteTokens"] = v.cacheWriteTokens
-      return out
-    case let v as Tsugumi_Agent_ConversationT:
-      return v
-    case let v as Tsugumi_Agent_ConversationEntryT:
-      var out: [String: Any] = [:]
-      out["id"] = v.id
-      out["project_id"] = v.projectId
-      out["title"] = v.title ?? ""
-      out["updatedAt"] = Double(v.updatedAt)
-      out["busy"] = v.busy
-      return out
-    case let v as Tsugumi_Agent_ConversationListT:
-      return try v.conversations.compactMap { item in try item.map { try view($0) } }
-    case let v as Tsugumi_Agent_EventT:
-      var out: [String: Any] = [:]
-      out["code"] = v.code
-      out["provider_code"] = v.providerCode
-      out["kind"] = v.kind
-      out["call_id"] = v.callId
-      out["text"] = v.text ?? ""
-      out["message"] = v.message
-      out["input"] = v.inputJson
-      out["id"] = v.id
-      out["name"] = v.name
-      out["ok"] = v.ok
-      out["index"] = Int(v.index)
-      out["asked"] = v.asked
-      out["event"] = try v.event.map { try view($0) }
-      return out
-    case let v as Tsugumi_Agent_ToolT:
-      var out: [String: Any] = [:]
-      out["name"] = v.name
-      out["description"] = v.description
-      out["inputSchema"] = try JSONSerialization.jsonObject(with: Data((v.inputSchemaJson ?? "{}").utf8))
-      return out
-    case let v as Tsugumi_Agent_ToolCatalogT:
-      return try v.tools.compactMap { item in try item.map { try view($0) } }
-    case let v as Tsugumi_Agent_ImageT:
-      var out: [String: Any] = [:]
-      out["media_type"] = v.mediaType
-      out["data"] = v.data
-      return out
-    case let v as Tsugumi_Agent_ToolResultT:
-      var out: [String: Any] = [:]
-      out["text"] = v.text ?? ""
-      out["isError"] = v.isError
-      out["images"] = try v.images.compactMap { try $0.map { try view($0) } }
-      return out
     case let v as Tsugumi_Agent_CallIdT: return ["id": v.id]
-    case let v as Tsugumi_Agent_DecisionT:
-      var out: [String: Any] = [:]
-      out["asked"] = v.asked
-      out["id"] = v.id
-      out["project_id"] = v.projectId
-      out["project_path"] = v.projectPath
-      out["conversation_id"] = v.conversationId
-      out["unavailable_reason"] = v.unavailableReason
-      out["state"] = v.state
-      out["call_id"] = v.callId
-      return out
-    case let v as Tsugumi_Agent_DecisionListT:
-      var out: [String: Any] = [:]
-      out["decisions"] = try v.decisions.compactMap { try $0.map { try view($0) } }
-      out["next_cursor"] = v.nextCursor
-      return out
     case let v as Tsugumi_Host_DemoPathsT:
       return v.paths
     case let v as Tsugumi_Service_TextResultT:
       var out: [String: Any] = [:]
       out["text"] = v.text ?? ""
-      out["usage"] = try v.usage.map { try view($0) }
       return out
     case let v as Tsugumi_Host_ProjectDefaultsT:
       var out: [String: Any] = [:]
@@ -608,37 +419,6 @@ enum ServiceWire {
       var out: [String: Any] = [:]
       out["revision"] = v.revision
       out["values"] = try v.values.compactMap { try $0.map { try view($0) } }
-      return out
-    case let v as Tsugumi_Host_ProviderStatusT:
-      var out: [String: Any] = [:]
-      out["id"] = v.id
-      out["configured"] = v.configured
-      out["source"] = v.source
-      out["message"] = v.message
-      return out
-    case let v as Tsugumi_Host_SignInBeginT:
-      var out: [String: Any] = [:]
-      out["attempt_id"] = v.attemptId
-      out["url"] = v.url
-      return out
-    case let v as Tsugumi_Host_AccountT:
-      var out: [String: Any] = [:]
-      out["clientId"] = v.clientId
-      out["email"] = v.email
-      out["signedIn"] = v.signedIn
-      out["planEnabled"] = v.planEnabled
-      out["active"] = v.active
-      return out
-    case let v as Tsugumi_Host_SignInStatusT:
-      var out: [String: Any] = [:]
-      out["attempt_id"] = v.attemptId
-      out["state"] = v.state
-      out["message"] = v.message
-      out["welcome"] = v.welcome
-      out["revoked"] = v.revoked
-      out["client_id"] = v.clientId
-      out["plan_enabled"] = v.planEnabled
-      out["accounts"] = try v.accounts.compactMap { try $0.map { try view($0) } }
       return out
     case let v as Tsugumi_Host_ProjectTrustT:
       return ["decision": Int(v.decision.rawValue), "trusted_folder": v.trustedFolder ?? ""]

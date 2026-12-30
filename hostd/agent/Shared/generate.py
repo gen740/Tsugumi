@@ -12,14 +12,7 @@ PROMPT = HERE / "system-prompt.md"
 def swift() -> str:
     catalog = json.loads((HERE / "agent.json").read_text())
     texts = {
-        "guide": {k: v for k, v in catalog["guide"].items() if isinstance(v, str)},
         "requests": {k: catalog[k] for k in ("draftRequest", "commentRequest")},
-        # The Mac app's table: by connection, with Fast prices by model.
-        "connections": {
-            c["provider"]: {"effort": c["effort"],
-                        "fast": {f["model"]: f["price"] for f in c["fast"]}}
-            for c in catalog["modelOptions"]["connections"]
-        },
     }
     data = json.dumps(texts, ensure_ascii=False, indent=2)
     assert '\"\"\"#' not in data
@@ -33,7 +26,7 @@ def swift() -> str:
 
 def mcp_cpp() -> str:
     shared = PROMPT.read_text()
-    rules = shared[:shared.index("<!-- End of shared MCP rules -->\n")]
+    rules = shared
     transport = (HERE / "mcp-transport.md").read_text()
     assert ")TSUGUMI\"" not in transport + rules
 

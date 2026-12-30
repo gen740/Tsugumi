@@ -44,6 +44,27 @@ auto CardName(const std::string& card) -> std::string {
   return out;
 }
 
+// Add navigation only to the bounded pages the caller can see. A whole
+// graph's latest-invocation snapshot can contain thousands of rows.
+void LinkInvocations(json::Members& page, const char* field,
+                     const std::string& run) {
+  if (!page.contains(field) || run.empty()) return;
+  auto rows = json::Array(page.at(field));
+  for (auto& raw : rows) {
+    auto row = json::Object(raw);
+    const auto n = json::Get(row, "invocation");
+    if (n == "null") continue;
+    const auto path = "run:" + run + "/" + CardName(row.at("card")) + "#" +
+                      json::String(n, n);
+    row["read_path"] = json::Quote(path);
+    if (row.contains("log_stream"))
+      row["log_path"] = json::Quote(
+          path + (json::Text(row, "log_stream") == "build" ? ".build" : ".log"));
+    raw = json::Encode(row);
+  }
+  page[field] = json::Encode(rows);
+}
+
 // A decoded value longer than this shows its beginning in a run record; read
 // takes the whole value by lines (RecordValueRead).
 constexpr size_t kValueBytes = 4096;
@@ -420,6 +441,24 @@ auto ModelView(std::string_view tool, const json::Members& arguments,
     value = SaveSummary(value);
   if (const auto save = json::Get(value, "save"); save != "null")
     value["save"] = json::Encode(SaveSummary(json::Object(save)));
+  if (reply == "RunPage") {
+    auto runs = json::Array(json::Get(value, "runs", "[]"));
+    for (auto& raw : runs) {
+      auto row = json::Object(raw);
+      const auto id = json::Text(json::Object(row.at("status")), "run_id");
+      row["read_path"] = json::Quote("run:" + id);
+      raw = json::Encode(row);
+    }
+    value["runs"] = json::Encode(runs);
+  } else if (reply == "InvocationPage" && tool == "run_invocations") {
+    LinkInvocations(value, "records", json::Text(arguments, "run_id"));
+  } else if (reply == "RunAccepted" || reply == "RunStatus") {
+    const auto id = reply == "RunAccepted"
+                        ? json::Text(json::Object(json::Get(value, "run", "{}")), "run_id")
+                        : json::Text(value, "run_id");
+    LinkInvocations(*envelope, "finished_cards", id);
+    LinkInvocations(*envelope, "failed_cards", id);
+  }
   if (reply == "RecordResult" && value.contains("record")) {
     auto record = json::Object(value.at("record"));
     const auto summary = json::Object(json::Get(record, "summary", "{}"));

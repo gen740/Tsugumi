@@ -3,7 +3,7 @@
 #include <map>
 #include <set>
 
-#include "agent/context.hh"
+#include "agent/tool_types.hh"
 #include "agent/tools.hh"
 #include "host/failure.hh"
 #include "host/save.hh"
@@ -70,6 +70,26 @@ auto TrackedDataPaths(const std::string& project_json)
 }
 
 // Shape only the provider view. The saved transcript keeps the original bytes.
+auto ClipMiddle(std::string_view text, size_t limit, std::string_view reference)
+    -> std::string {
+  if (text.size() <= limit) return std::string(text);
+  const auto overhead = 128 + reference.size();
+  const auto room = limit > overhead ? limit - overhead : 0;
+  size_t head = room / 2;
+  size_t tail = text.size() - (room - head);
+  while (head && (static_cast<unsigned char>(text[head]) & 0xc0) == 0x80)
+    --head;
+  while (tail < text.size() &&
+         (static_cast<unsigned char>(text[tail]) & 0xc0) == 0x80)
+    ++tail;
+  const auto exact = "\n[Omitted bytes [" + std::to_string(head) + "," +
+                     std::to_string(tail) + ") (" +
+                     std::to_string(tail - head) + " bytes); " +
+                     std::string(reference) + "]\n";
+  return std::string(text.substr(0, head)) + exact +
+         std::string(text.substr(tail));
+}
+
 auto FileResultForModel(std::string_view raw, size_t limit,
                         std::string_view reference) -> std::string {
   auto envelope = json::Object(raw);
@@ -262,7 +282,7 @@ auto Tools::FileOperation(const std::string& conversation,
     context.origin = "agent";
     context.authorize_file = [&](const auto& path, const auto& base) {
       host::AgentExclude(root, base.files.at("tsugumi.json")).Check(path);
-      if (version_card && boundary && boundary->scoped() &&
+      if (version_card && boundary &&
           (path.starts_with("definitions/") || path.starts_with("externals/")))
         boundary->CheckFile(path, false,
                             HelperReader(project, stop, revision, &base));
@@ -273,7 +293,7 @@ auto Tools::FileOperation(const std::string& conversation,
       if (args.contains("approved_permissions"))
         for (const auto& p : json::Array(args.at("approved_permissions")))
           plan.approved_permissions.push_back(json::String(p));
-      if (boundary && boundary->scoped())
+      if (boundary)
         boundary->CheckCurrentSave(
             plan, HelperReader(project, stop,
                                std::to_string(base.revision), &base));
@@ -418,7 +438,7 @@ auto Tools::FileOperation(const std::string& conversation,
           "This shell workspace already exists; inspect its previous outcome");
     std::filesystem::create_directories(work / "attached");
     std::filesystem::create_directories(work / "scratch");
-    if (!boundary || !boundary->scoped()) {
+    if (!boundary) {
       fs::write_atomic(work / "tsugumi.json",
                        json::Text(snapshot, "project_json"));
     }
@@ -474,7 +494,7 @@ auto Tools::FileOperation(const std::string& conversation,
     // definitions/ and externals/ are saved back. attached/ and scratch/ are
     // the workspace's own folders.
     std::set<std::string> staged_data;
-    if (!boundary || !boundary->scoped())
+    if (!boundary)
       for (const auto& tracked :
            TrackedDataPaths(json::Text(snapshot, "project_json"))) {
         const auto first = *std::filesystem::path(tracked).begin();
@@ -585,7 +605,7 @@ auto Tools::FileOperation(const std::string& conversation,
       }
     const auto project_json = json::Text(snapshot, "project_json");
     const bool project_changed =
-        (!boundary || !boundary->scoped()) &&
+        !boundary &&
         fs::read_file(work / "tsugumi.json").value_or(project_json) !=
             project_json;
     if (structural || project_changed) {

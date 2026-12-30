@@ -79,11 +79,12 @@ def reply(request):
         elif (name == "run_status" and arguments == {"run_id": RUN_ID}) or (
                 name == "read" and arguments == {"path": f"run:{RUN_ID}"}):
             result = {"reply": "RunStatus", "value": STATUS, "finished_cards": [
-                {"card": {"segments": ["verify"]}, "invocation": "1", "state": "succeeded"}]}
+                {"card": {"segments": ["verify"]}, "invocation": "1", "state": "succeeded",
+                 "read_path": f"run:{RUN_ID}/verify#1"}]}
         elif name == "read" and arguments in ({"path": f"run:{RUN_ID}/verify"}, {"path": f"run:{RUN_ID}/verify#1"}):
             result = {"reply": "RecordResult", "value": {
                 "exists": True, "run": {"status": STATUS}, "selected_invocation": "1",
-                "status": {"state": "succeeded"}, "artifacts": [{"id": CHECK_ID, "members": ["checks.json"]}]}}
+                "status": {"state": "succeeded"}, "artifacts": [{"id": CHECK_ID, "read_paths": [CHECK_PATH]}]}}
         elif name == "read" and arguments == {"path": CHECK_PATH}:
             return {"isError": False, "content": [{"type": "text", "text": CHECK_TEXT}]}
         elif name == "read" and arguments in ({"path": f"run:{RUN_ID}/verify.log"}, {"path": f"run:{RUN_ID}/verify#1.log"}):

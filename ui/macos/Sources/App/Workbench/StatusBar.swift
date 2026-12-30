@@ -19,28 +19,36 @@ enum WorkbenchNotice: Equatable {
   }
 }
 
-/// Diagnostics, revision and the log, timeline and console toggles.
+/// The project navigator owns revision details. Only exceptions stay on the canvas.
 struct StatusBar: View {
   @Bindable var workspace: Workspace
   let session: ProjectSession
   let tab: WorkflowTab
+  var projectInfo = false
   @State private var showSync = false
   @State private var showIssues = false
   @State private var confirmDiscard = false
   @Environment(\.openWindow) private var openWindow
 
   var body: some View {
-    ViewThatFits(in: .horizontal) {
-      bar(compact: false)
-      bar(compact: true)
+    let list = IssueList(workspace: workspace, session: session, tab: tab)
+    let issues = projectInfo ? [] : list.issues
+    let revisionVisible = projectInfo ? session.syncState == .saved : session.syncState != .saved || showSync
+    ZStack {
+      if revisionVisible || !issues.isEmpty {
+        ViewThatFits(in: .horizontal) {
+          bar(compact: false, revisionVisible: revisionVisible, issues: issues)
+          bar(compact: true, revisionVisible: revisionVisible, issues: issues)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(.regularMaterial, in: Capsule())
+      }
     }
-    .sheet(item: Binding(get: { session.reloadApproval }, set: { session.reloadApproval = $0 })) { request in
-      PermissionPromptView(prompt: ChatController.PermissionPrompt(raw: request.permissions, answer: { _ in }),
+    .sheet(item: Binding(get: { projectInfo ? nil : session.reloadApproval }, set: { session.reloadApproval = $0 })) { request in
+      PermissionPromptView(prompt: PermissionPrompt(raw: request.permissions),
                            answer: { allow, selected in Task { await session.answerReloadApproval(allow, selected: selected) } }, reload: true)
     }
     .font(.callout)
-    .padding(.horizontal, 12).padding(.vertical, 5)
-    .background(.regularMaterial, in: Capsule())
     .fixedSize(horizontal: false, vertical: true)
     .confirmationDialog("保存できない変更を破棄して、保存済みの内容に戻しますか？", isPresented: $confirmDiscard) {
       Button("変更を破棄", role: .destructive) { session.discardDraft() }
@@ -48,54 +56,12 @@ struct StatusBar: View {
     } message: { Text("破棄した変更は取り消せません。") }
   }
 
-  private func bar(compact: Bool) -> some View {
+  private func bar(compact: Bool, revisionVisible: Bool, issues: [IssueList.Issue]) -> some View {
     HStack(spacing: 6) {
-      if session.restartingEnvironment {
-        restarting(compact: compact)
-        Divider().frame(height: 14)
-      }
-      counts(compact: compact)
-      Divider().frame(height: 14)
-      revision(compact: compact)
-      Divider().frame(height: 14)
-      panelPicker
+      if !issues.isEmpty { counts(compact: compact, issues: issues) }
+      if revisionVisible { revision(compact: compact) }
     }
     .fixedSize(horizontal: true, vertical: false)
-  }
-
-  /// The environment restarts to share attached folders; the project stays shown.
-  private func restarting(compact: Bool) -> some View {
-    HStack(spacing: 4) {
-      ProgressView().controlSize(.mini)
-      if !compact { Text("実行環境を再起動しています…").foregroundStyle(.secondary) }
-    }
-    .help(String(localized: "共有するフォルダが変わるため、実行環境を再起動しています"))
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(String(localized: "実行環境を再起動しています…"))
-  }
-
-  /// Log, timeline and terminal icons: each opens its panel, a second click closes
-  /// it, and only the open one is highlighted.
-  private var panelPicker: some View {
-    HStack(spacing: 2) {
-      panelButton(.log, symbol: "text.alignleft", shortcut: .toggleLog)
-      panelButton(.timeline, symbol: "chart.bar.xaxis", shortcut: .toggleTimeline)
-      panelButton(.terminal, symbol: "terminal", shortcut: .toggleTerminal)
-    }
-  }
-
-  private func panelButton(_ p: BottomPanel, symbol: String, shortcut: ShortcutAction) -> some View {
-    let open = workspace.showBottom && workspace.bottomPanel == p
-    return Button { workspace.togglePanel(p) } label: {
-      Image(systemName: symbol)
-        .frame(width: 22, height: 16)
-        .foregroundStyle(open ? Color.white : Color.primary)
-    }
-    .buttonStyle(StatusButtonStyle(selected: open))
-    .help("\(p.title)（\(AppPreferences.shared.shortcut(shortcut).label)）")
-    .accessibilityLabel(p.title)
-    .accessibilityAddTraits(open ? .isSelected : [])
-    .guideTarget(p == .log ? "logs" : p.rawValue)
   }
 
   private var syncLabel: String {
@@ -145,7 +111,7 @@ struct StatusBar: View {
       if case .failed(let m) = session.syncState {
         Text(m).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
       }
-      Text("変更は操作するたびに保存されます。チャットや別のウインドウでの変更もすぐに反映されます。")
+      Text("変更は操作するたびに保存されます。外部クライアントや別のウインドウでの変更もすぐに反映されます。")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack {
         Button("外部の変更を再読込") { Task { await session.reloadExternal() } }
@@ -162,17 +128,16 @@ struct StatusBar: View {
     .frame(width: 440)
   }
 
-  private func counts(compact: Bool) -> some View {
+  private func counts(compact: Bool, issues: [IssueList.Issue]) -> some View {
     let list = IssueList(workspace: workspace, session: session, tab: tab)
-    let issues = list.issues
     let errors = issues.filter(\.error).count
     let warnings = issues.count - errors
     return Button { showIssues.toggle() } label: {
       HStack(spacing: 4) {
-        if compact || issues.isEmpty {
-          Image(systemName: issues.isEmpty ? "checkmark.seal" : "exclamationmark.triangle.fill")
+        if compact {
+          Image(systemName: "exclamationmark.triangle.fill")
             .foregroundStyle(errors > 0 ? .red : warnings > 0 ? .orange : .secondary)
-          if !issues.isEmpty { Text("\(issues.count)").monospacedDigit() }
+          Text("\(issues.count)").monospacedDigit()
         } else {
           Label("\(errors)", systemImage: "xmark.octagon")
             .foregroundStyle(errors > 0 ? .red : .secondary)
@@ -205,7 +170,10 @@ struct IssueList: View {
 
   var issues: [Issue] {
     var out: [Issue] = []
-    for (k, s) in session.cardStates.sorted(by: { $0.key < $1.key }) where s.state == .failed || s.state == .blocked {
+    let affected = session.cardStates.filter { $0.value.state == .failed || $0.value.state == .blocked }
+    for (k, s) in affected.sorted(by: {
+      $0.value.state == $1.value.state ? $0.key < $1.key : $0.value.state == .failed
+    }) {
       out.append(Issue(error: s.state == .failed, title: "\(session.displayName(k)): \(s.state.label)",
                        detail: s.failure ?? "", card: path(k), isRunFailure: true))
     }
@@ -241,7 +209,10 @@ struct IssueList: View {
           Spacer()
           if let c = i.card {
             Button("表示") { reveal(c) }.buttonStyle(.borderless)
-            if i.isRunFailure { Button("ログ") { workspace.showLog(for: key(c)) }.buttonStyle(.borderless) }
+          }
+          if i.isRunFailure {
+            Button("ログ") { workspace.showLog(for: i.card.map { key($0) }, runId: session.currentRunId) }
+              .buttonStyle(.borderless)
           }
         }
         .textSelection(.enabled)

@@ -62,6 +62,7 @@ export function mountTimeline(root: HTMLElement, options: TimelineOptions) {
   let hover: Pt | undefined
   const rows = new Map<CardKey, TimelineEntry[]>()
   let keys: CardKey[] = []
+  let labelRevision = session.rev
   let indexed = 0
   const head = html('div', 'timeline-head')
   const left = html('span', 'caption2 secondary mono-digits')
@@ -184,12 +185,12 @@ export function mountTimeline(root: HTMLElement, options: TimelineOptions) {
     attr(r, 'opacity', stage ? 0.85 : 0.35)
     attr(r, 'rx', stage ? 0 : 2)
   }
-  function label(k: CardKey) {
+  function label(k: CardKey, name: string) {
     const el = html('div', 'timeline-label caption')
     el.style.height = ROW_HEIGHT + 'px'
     el.title = k
     el.onclick = () => onSelect(k)
-    el.append(html('span', 'ellipsis flex1'), html('span', 'secondary mono-digits'))
+    el.append(html('span', 'ellipsis flex1', name), html('span', 'secondary mono-digits'))
     return el
   }
   const markers = new Map<Checkpoint, HTMLButtonElement>()
@@ -250,11 +251,15 @@ export function mountTimeline(root: HTMLElement, options: TimelineOptions) {
       if (!items) rows.set(item.card, items = [])
       items.push(item)
     }
-    if (rows.size !== keys.length) {
+    if (rows.size !== keys.length || labelRevision !== session.rev) {
+      labelRevision = session.rev
       keys = [...rows.keys()].sort()
-      const names = document.createDocumentFragment()
-      for (const key of keys) names.append(label(key))
-      labels.replaceChildren(names)
+      const names = keys.map(k => session.displayName(k))
+      const counts = new Map<string, number>()
+      for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1)
+      const fragment = document.createDocumentFragment()
+      keys.forEach((k, i) => fragment.append(label(k, counts.get(names[i]) === 1 ? names[i] : k)))
+      labels.replaceChildren(fragment)
       const height = ROW_HEIGHT * keys.length
       chart.style.height = height + 'px'
       attr(plot, 'height', height)
@@ -280,7 +285,6 @@ export function mountTimeline(root: HTMLElement, options: TimelineOptions) {
     keys.forEach((k, i) => {
       const items = rows.get(k)!
       const el = labels.children[i]
-      text(el.firstElementChild!, session.displayName(k))
       text(el.lastElementChild!, items.length > 1 ? '×' + items.length : '')
       const y = i * ROW_HEIGHT + 3
       for (const e of items) {

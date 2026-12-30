@@ -53,9 +53,6 @@ table EnsureReply {
   outcome:EnsureOutcome;
 }
 
-// Secret input is accepted only by the human-only Host ProviderSet request.
-table ProviderInput { api_key:string (trace_secret); }
-
 // Host settings are patched against a revision, never overwritten blindly.
 // Human-owned pull caches; validation and persistence belong to hostd. A
 // stored password never leaves hostd: the reply says only that one is kept.
@@ -98,7 +95,6 @@ table CachePushTarget {
   has_credentials:bool;
 }
 
-table ProviderChanged { profile:string (required); }
 
 /// One StructuredValue FlatBuffer. Its bytes are redacted together in traces,
 /// including scalar values and the keys of objects.
@@ -107,14 +103,9 @@ table Setting { key:string (required); value:[ubyte] (required, trace_secret); }
 // host-wide or surface storage. Revisions are store-bound strings ordered
 // within that store.
 table SettingsGetRequest { profile:string (required); }
-table ExpectedAccount { profile:string (required); client_id:string (required); }
-table SettingsUpdateRequest { profile:string (required); revision:string (required); changes:[Setting]; chatgpt_account:ExpectedAccount; }
+table SettingsUpdateRequest { profile:string (required); revision:string (required); changes:[Setting]; }
 table Settings { revision:string (required); values:[Setting]; }
-// hostd stores API keys itself on every platform; clients save and read them
-// only through it.
-table ProviderSetRequest { profile:string (required); id:Tsugumi.Service.ProviderId; provider:ProviderInput; remove:bool; }
-// Card secrets are a second kind of entry in the same hostd secret store as
-// API keys: one value per project id and name, delivered only to the Card
+// The host stores one secret per project id and name, delivered only to the Card
 // invocations of that project that declare the name (`secrets` in
 // _card.json). Write-only: replies list the names that are set, never a value.
 table CardSecretListRequest { project_id:string (required); }
@@ -162,28 +153,6 @@ table HostDeviceSetRequest {
   remove:bool;
 }
 table HostDevices { bindings:[HostDeviceBinding]; available:[HostDevice]; }
-// Availability uses exactly the same key policy as model requests.
-table ProviderStatusRequest { profile:string (required); id:Tsugumi.Service.ProviderId; }
-// Model choices for guide/summary are read from host settings and catalogs.
-// purpose is guide or summary. The reply contains no credentials.
-table ModelSelectionRequest { profile:string (required); purpose:Tsugumi.Service.ModelPurpose; }
-table ModelSelection { provider:Tsugumi.Service.ProviderSelection (required); }
-/// Where a configured provider's credential comes from: hostd (a stored key)
-/// or oauth (a signed-in ChatGPT plan); none when it is not configured.
-enum ProviderSource:ubyte { none, hostd, oauth }
-table ProviderStatus { id:Tsugumi.Service.ProviderId; configured:bool; source:ProviderSource; message:string; code:Tsugumi.Service.FailureCode; }
-table SignInBeginRequest { profile:string (required); client_id:string; consent:bool; issuer:string; resource:string; replace_pending:bool; }
-table SignInBegin { attempt_id:string (required); url:string (required, trace_secret); }
-/// cancel: stop the attempt; select: make client_id the active account;
-/// welcomed: the welcome for client_id was shown; signout: sign client_id out.
-enum SignInAction:ubyte { unspecified, cancel, select, welcomed, signout }
-table SignInActionRequest { profile:string (required); attempt_id:string; action:SignInAction; client_id:string; }
-table SignInStatusRequest { profile:string (required); attempt_id:string; }
-table Account { client_id:string (required); email:string; signed_in:bool; plan_enabled:bool; active:bool; }
-// client_id and plan_enabled describe the completed attempt, separate from the current accounts.
-/// A sign-in attempt's state; idle when the profile has none.
-enum SignInState:ubyte { idle, pending, complete, failed, cancelled }
-table SignInStatus { attempt_id:string; state:SignInState; message:string; accounts:[Account]; welcome:string; revoked:bool; client_id:string; plan_enabled:bool; }
 // Environments outlive clients and hostd restarts. Stop is explicit, except
 // that a start finding every shared VM slot taken stops an idle project no
 // page or Agent client holds. Start updates origins only; folders change
@@ -301,8 +270,7 @@ table HostRuntime { vm_state:VMState; store_path:string; store_exists:bool;
 /// CPUs, memory (GiB) and store disk (GiB) of the shared VM.
 table VMResources { cpus:uint; memory_gib:uint; store_gib:uint; }
 table SettingsChanged { revision:string (required); }
-table SignInChanged { profile:string (required); }
-// The durable event and its presentation are read with Agent EventsRequest.
+// Read recent activity with Agent EventsRequest. Query pending decisions separately.
 table ConversationChanged { conversation_id:string; answered_decision:string; }
 // A page (a Web page, a window of the Mac app) reports on its Host connection
 // what it shows (none: Home). page names it among the pages of one connection
@@ -387,7 +355,7 @@ table ViewActionCompleteRequest {
   error:string;
 }
 
-union EventPayload { EnvironmentState, EnvironmentProgress, EnvironmentStopped, HostRuntime, HostTerminalData, SettingsChanged, ProviderChanged, SignInChanged, TraceChanged:Tsugumi.Trace.TraceChanged, ConversationChanged, PageShow, PageClosed, ViewActionDispatch }
+union EventPayload { EnvironmentState, EnvironmentProgress, EnvironmentStopped, HostRuntime, HostTerminalData, SettingsChanged, TraceChanged:Tsugumi.Trace.TraceChanged, ConversationChanged, PageShow, PageClosed, ViewActionDispatch }
 table Event { value:EventPayload; }
 table RegisterProjectRequest { project_id:string (required); endpoint:string (required); token:string (trace_secret); title:string; path:string; }
 // One host operation: validate the batch, update shares, await the new core,
@@ -398,19 +366,15 @@ table FolderAttachment { folder:string (required); resource:string (required); }
 table AttachedFolders { state:EnvironmentState (required); folders:[FolderAttachment]; }
 table RegisterFolderRequest { project_id:string (required); resource_id:string (required); folder:string (required); title:string; }
 // Listing metadata never grants permission to put a skill in a prompt.
-// conversation_id records ordered sources for that send; omission only previews.
 enum ProjectTrustDecision:ubyte { Unknown, Trusted, Untrusted }
 table ProjectTrustRequest { path:string (required); decision:ProjectTrustDecision; }
 table ProjectTrust { decision:ProjectTrustDecision; trusted_folder:string; }
-table SkillsListRequest { project_path:string; folders:[string]; conversation_id:string; }
+table SkillsListRequest { project_path:string; folders:[string]; }
 /// Whether a Skill (or a Skill folder: ready or unreadable) can be used.
 enum SkillStatus:ubyte { unspecified, ready, unreadable, too_large, invalid_scope }
 table Skill { name:string (required); description:string; path:string (required); source_folder:string; attachment_folder:string; status:SkillStatus; scope:[string]; scoped:bool; }
 table SkillFolder { path:string (required); status:SkillStatus; }
 table SkillsList { skills:[Skill]; folders:[SkillFolder]; }
-// provider_id keeps the existing per-connection catalogs. Only refresh needs
-// a provider configuration; ordinary reads never need credentials.
-table ModelsListRequest { provider_id:Tsugumi.Service.ProviderId; refresh:bool; profile:string; account_profile:string; }
 table HostProjectDefaultsRequest {}
 // Binary file payload used by guarded operation inverses.
 table ProjectFile { path:string (required); bytes:[ubyte]; }
@@ -574,19 +538,15 @@ enum GuideInputKind:ubyte { unspecified, connection, setup, introduction, offere
 // (unspecified when there is none).
 table GuideInput {
   kind:GuideInputKind; text:string; project:string; demo:string; title:string;
-  connected:bool; active:bool; run:string; state:Tsugumi.Data.RunState; scripted:bool = true;
+  connected:bool; active:bool; run:string; state:Tsugumi.Data.RunState;
   expected_step:string;
 }
-/// The model-mode cue of a guide answer: none, or what just happened.
-enum GuideNote:ubyte { none, start, resume, disconnected, reconnected, run }
 table GuideAdvanceRequest { session_id:string (required); language:Language; event:GuideInput (required); }
 table GuideState {
   session_id:string (required); revision:ulong; answer_revision:ulong; setup_done:bool; demo_answered:bool;
   tour:GuideTour; step:string; text:string; say:string; choices:[string];
   actions:[GuideAction]; highlight:string; open:string; end_tour:bool;
-  // present is true only for a new answer; note is the model-mode cue, with
-  // its display text in asked.
-  present:bool; note:GuideNote; asked:string; project:string;
+  present:bool; project:string;
 }
 
 // Execution services contain public pins only. Private TLS keys never cross RPC.
@@ -624,8 +584,6 @@ table RecentProject { path:string (required); name:string (required); opened_at:
 table RecentList { projects:[RecentProject]; }
 table Demo { id:string (required); path:string (required); title:string (required); description:string (required); tags:[string]; field:string; }
 table DemoList { demos:[Demo]; }
-table Model { id:string; name:string; }
-table ModelList { models:[Model]; }
 // ---- Layout ----------------------------------------------------------------------
 // Canvas measurements used for placing Cards and ordering their ports.
 table LayoutPort {
@@ -825,15 +783,14 @@ table McpConnections { connections:[McpConnection]; }
 
 union RequestPayload {
   VersionCommentsRequest,
-  BinaryCachesGetRequest, BinaryCachesPutRequest, GuideGetRequest, GuideAdvanceRequest, HelloRequest:Tsugumi.Service.HelloRequest, EnvironmentRequest, HostRuntimeRequest, HostTerminalRequest, SettingsGetRequest, SettingsUpdateRequest, ProviderSetRequest, ProviderStatusRequest, SignInBeginRequest, SignInActionRequest, SignInStatusRequest,
+  BinaryCachesGetRequest, BinaryCachesPutRequest, GuideGetRequest, GuideAdvanceRequest, HelloRequest:Tsugumi.Service.HelloRequest, EnvironmentRequest, HostRuntimeRequest, HostTerminalRequest, SettingsGetRequest, SettingsUpdateRequest,
   ExecutionServicesRequest, ExecutionServicePutRequest, ExecutionServiceRemoveRequest, ExecutionProjectAuthorizeRequest, ExecutionProjectRevokeRequest,
-  RegisterProjectRequest, RegisterFolderRequest, AttachFoldersRequest, SkillsListRequest, ProjectTrustRequest, ModelsListRequest, HostProjectDefaultsRequest, HostProjectInfoRequest, HostProjectCreateRequest, HostProjectDuplicateRequest, HostDemoListRequest, HostDemoCopyRequest, HostRecentListRequest, HostRecentRememberRequest, HostRecentForgetRequest,
+  RegisterProjectRequest, RegisterFolderRequest, AttachFoldersRequest, SkillsListRequest, ProjectTrustRequest, HostProjectDefaultsRequest, HostProjectInfoRequest, HostProjectCreateRequest, HostProjectDuplicateRequest, HostDemoListRequest, HostDemoCopyRequest, HostRecentListRequest, HostRecentRememberRequest, HostRecentForgetRequest,
   LayoutValidateRequest, VersionCanvasRequest,
   FileFormatRequest, HostVersionGraphRequest,
   PermissionKindsRequest,
   ProjectOperateRequest,
 
-  ModelSelectionRequest,
   DemoListRequest, DemoReadRequest, VersionNoteRequest, LayoutCompleteRequest, IdentifierReserveRequest, InputTypesRequest, HostActivityRequest, EnvironmentListRequest,
   HostTraceRequest:Tsugumi.Trace.HostTraceRequest, HostPageRequest,
   HostHomeRequest, HostRevealRequest, HostFolderListRequest, HostFolderCreateRequest,
@@ -854,12 +811,12 @@ union ReplyPayload {
   ProjectOperationResult,
   VersionComments:Tsugumi.RPC.VersionComments,
   HelloResult:Tsugumi.Service.HelloResult, Acknowledgement:Tsugumi.Service.Acknowledgement,
-  BinaryCaches, GuideState, EnvironmentState, AttachedFolders, HostRuntime, HostTerminal, ExecutionServices, ExecutionAuthorization, Settings, ProviderStatus, SignInBegin, SignInStatus, ProjectDefaults, ProjectInfo, ProjectLocation, RecentProject,
-  RecentList, DemoList, SkillsList, ProjectTrust, ModelList, Failure:Tsugumi.Service.Failure,
+  BinaryCaches, GuideState, EnvironmentState, AttachedFolders, HostRuntime, HostTerminal, ExecutionServices, ExecutionAuthorization, Settings, ProjectDefaults, ProjectInfo, ProjectLocation, RecentProject,
+  RecentList, DemoList, SkillsList, ProjectTrust, Failure:Tsugumi.Service.Failure,
   LayoutValidated, VersionCanvas,
   FileFormatResult, VersionGraph:Tsugumi.RPC.VersionGraph,
   PermissionKinds,
-  ModelSelection, DemoPaths, TextResult:Tsugumi.Service.TextResult, Identifier, InputTypes, HostActivity,
+  DemoPaths, TextResult:Tsugumi.Service.TextResult, Identifier, InputTypes, HostActivity,
   HostTrace:Tsugumi.Trace.HostTrace, EnvironmentList, HostHome, FolderListing,
   CardSecretList, HostPathBindings,
   RunCategoryDeleteResult:Tsugumi.RPC.RunCategoryDeleteResult,

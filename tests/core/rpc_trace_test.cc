@@ -168,19 +168,18 @@ TEST_F(RpcTrace, CaptureDecodesSparseProjectUnionTags) {
   EXPECT_TRUE(Text(entries[0].content).contains("ProjectActivityRequest"));
 }
 
-TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
+TEST_F(RpcTrace, CaptureRedactsTokensCardSecretsAndOpaqueSettings) {
   SetMode(Mode::Capture);
   S::HelloRequestT hello;
   hello.token = "private-host-token";
   hello.client = Tsugumi::Trace::Client::MacOS;
   ObserveFrame(Request(hello));
 
-  H::ProviderSetRequestT provider;
-  provider.profile = "desktop";
-  provider.id = Tsugumi::Service::ProviderId::openai;
-  provider.provider = std::make_unique<H::ProviderInputT>();
-  provider.provider->api_key = "private-api-key";
-  ObserveFrame(Request(provider));
+  H::CardSecretSetRequestT card;
+  card.project_id = "demo-project";
+  card.name = "api_key";
+  card.value = "private-api-key";
+  ObserveFrame(Request(card));
 
   H::SettingsUpdateRequestT settings;
   settings.profile = "desktop";
@@ -200,7 +199,7 @@ TEST_F(RpcTrace, CaptureRedactsTokensNestedCredentialsAndOpaqueSettings) {
   const auto entries = Entries();
   ASSERT_EQ(entries.size(), 3);
   EXPECT_TRUE(Text(entries[0].content).contains("MacOS"));
-  EXPECT_TRUE(Text(entries[1].content).contains("desktop"));
+  EXPECT_TRUE(Text(entries[1].content).contains("demo-project"));
   EXPECT_TRUE(Text(entries[2].content).contains("credential"));
   EXPECT_FALSE(entries[0].content.bytes.contains("private-host-token"));
   EXPECT_FALSE(entries[1].content.bytes.contains("private-api-key"));
