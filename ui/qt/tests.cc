@@ -318,6 +318,14 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) args.append(QString::fromLocal8Bit(argv[i]));
     return Reply(args);
   }
+#ifdef _WIN32
+  // CI runs without a debugger. Keep diagnostics on stderr and the CLI
+  // fixture's binary stdout untouched.
+  qInstallMessageHandler([](QtMsgType, const QMessageLogContext&,
+                            const QString& message) {
+    std::fprintf(stderr, "%s\n", message.toUtf8().constData());
+  });
+#endif
   const auto doctype = QStringLiteral("\ufeff <!--report--> <!DOCTYPE html>");
   const auto html = tsugumi::qt::StaticHtml(doctype + "<img src='bad'>");
   if (!html.startsWith(doctype + "<meta") ||
@@ -1394,11 +1402,14 @@ int main(int argc, char** argv) {
       return item ? item->property("text").toString() : QString();
     };
     QTest::keyClick(win, Qt::Key_J, Qt::ControlModifier | Qt::AltModifier);
-    if (!shown("mcpState:c") || state("c") != session.label("実行中") ||
+    // ListView can lay out the remaining delegates after the first row.
+    if (!shown("mcpState:c") || !shown("mcpState:b") || !shown("mcpState:a") ||
+        state("c") != session.label("実行中") ||
         state("b") != session.label("失敗") ||
         state("a") != session.label("成功") || !state("d").isEmpty() ||
         win->property("approving").toBool()) {
-      qCritical() << "MCP history did not reflect the latest tool states";
+      qCritical() << "Unexpected MCP history states" << state("a") << state("b")
+                  << state("c") << state("d");
       snap("mcp-error");
       return 1;
     }
